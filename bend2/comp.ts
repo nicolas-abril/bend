@@ -4398,6 +4398,9 @@ ${segs}
     WL_DYN(f);
   }}
 
+  // A task's continuation is a heap task, made by code running in turns:
+  // on the host it runs so, as a scheduler that took it would (a drain
+  // task's sequence ends with the task).
   WL_CASE(FID_EXIT)
     if (err_seen(e.mem)) {
       return 0;
@@ -4406,6 +4409,7 @@ ${segs}
     Term cont = STK(0);
     Term rv[] = WL_SAVE;
     if (cont != TERM_HOLE && fid_resw(term_aux(cont))) {
+      seq = DEVICE ? seq & 1 : 0;
       WL_RUN(cont, WL_TAKE)
     }
     return task_deliver(e.mem, cont, (u32)STK(1), rv, rn);
