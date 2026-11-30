@@ -1584,8 +1584,10 @@ function def_fix(k: Name): boolean {
 // body nodes: kmeans' U32.show(rbatch!(..)), the whole benchmark, copied 72M
 // in 0.8 s (1.2 GB) before its fuel ran out; the most a value folded took is
 // 3.3M (tests/compile/record_wide_boxed_params), 1.2M in the benchmarks.
+// 2^13 unfoldings: 2^16 folded more in 12 of 269 programs, none in a hot
+// path, and its calls that ran out took ~5 s of the 244 benchmarks' emit.
 
-const CF_FUEL = 1 << 16;
+const CF_FUEL = 1 << 13;
 const CF_NODES = 1 << 23;
 const CF_ALL = 1 << 22;
 const CF_SIZE = 64;
