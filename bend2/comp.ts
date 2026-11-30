@@ -1159,6 +1159,7 @@ function file_new(book: Bend.Book, js: boolean) {
     names: new Map<number, string>(),
     facts: new Set<string>(),
     heat: new Set<string>(),
+    deep: js,
     when: new Map<string, (() => void)[]>(),
     units: new Map<string, Unit>(),
     unit: null as Unit | null,
@@ -2292,10 +2293,11 @@ function far_call(t: HTerm): boolean {
 // last into that def). There a flat argument folds to its end, an op on
 // constants is its constant, a def with no match of its own unfolds if its
 // body's call does, and an argument that calls a def not flat is bound
-// first, so no later one is held across it.
+// first, so no later one is held across it. In C it waits for the facts to
+// settle (c_units), so it is not tried again in every round.
 function emit_deep(sc: Scope, x: HTerm): HTerm | null {
   const k = term_spine(x).k;
-  if (!far_call(x) || FL.spent.has(k!) || !term_spine(x).args.some((a) =>
+  if (!FL.deep || !far_call(x) || FL.spent.has(k!) || !term_spine(x).args.some((a) =>
     term_const(emit_fold(sc, a) ?? a))) {
     return null;
   }
@@ -2801,6 +2803,12 @@ function c_units(): Unit[] {
     for (const [k] of done_defs()) {
       brw_of(k).forEach((b, i) => b && !lent.has(arg_key(k, i))
         && fact_add("own", arg_key(k, i)));
+    }
+    // statement unfolds start in the second round, once the first has
+    // found most facts (one more round with them reaches the fixed point)
+    if (!FL.deep) {
+      FL.deep = true;
+      was = -1;
     }
   } while (was !== FL.facts.size);
   return [...FL.units.values()];
