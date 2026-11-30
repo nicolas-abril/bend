@@ -41,6 +41,10 @@ type Seg = {
   st: number[];
   pre: string[];
   lane?: Name;
+  // a lazy fork's noted-frame return: drops the note, then its continuation
+  pass?: string;
+  // a two-copy spin: the mask-free copy's lines, right after the head
+  ix?: number;
   sw?: number[];
 };
 
@@ -133,7 +137,8 @@ type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 // terms, its callees' included, is inlined there (HOT): clang would call it;
 // so is a call, in a loop or a def a loop calls, to a spin that loops or
 // calls one (nest_of): clang calls tar's chain walk, at 1.4x the cycles;
-// a node past WIDE pads to its size class.
+// but not one that would grow its caller, inlined HOT callees included, past
+// HOT_MAX lines (hot_cap); a node past WIDE pads to its size class.
 
 const CLO_APPLY = "Clo~apply";
 
@@ -146,6 +151,8 @@ const ROWS = new Map<string, (...xs: unknown[]) => Cell>();
 const SPIN_FAR = 8192;
 
 const HOT_SIZE = 1024;
+
+const HOT_MAX = 16384;
 
 const BASE_MAX = 8;
 
@@ -577,12 +584,12 @@ function term_uses(tm: HTerm): Bend.PMap<number> {
   });
 }
 
-// The least uses of p along any path: a match takes its least arm.
-function path_use(tm: HTerm, p: Of<"Var">): number {
+// Every path uses p or fails: a match on each arm, else at one part.
+function path_pos(tm: HTerm, p: Of<"Var">): boolean {
   const t = term_force(tm);
-  const ns = term_kids(t).map((x) => path_use(x, p));
-  return t.$ === "Var" ? Number(t.i === p.i) : t.$ === "Efq" ? Infinity
-    : t.$ === "Mat" ? Math.min(...ns) : ns.reduce((a, b) => a + b, 0);
+  return t.$ === "Var" ? t.i === p.i : t.$ === "Efq" ? true
+    : t.$ === "Mat" ? term_kids(t).every((x) => path_pos(x, p))
+    : term_kids(t).some((x) => path_pos(x, p));
 }
 
 function rest_use(rest: HTerm[], p: Of<"Var">): number {
@@ -892,7 +899,10 @@ function lay_arr(lay: Lay) {
 function ctr_adt(x: Of<"Ctr">, ty: HTerm | null): [Of<"ADT">, number | null] {
   const f = FL.book.ctrs[x.k].f;
   if (!ty && tld_of(f).n) die("a constructor outside a datatype");
-  const adt = adt_of(ty ?? Bend.ADT(f, []));
+  // a folded constant's field can reach an arm annotated with a level the
+  // fold's raise left unbound (tests/run/fold_poly_unfold): a datatype
+  // with no parameters is then its constructor's own
+  const adt = adt_of(ty && (ty_adt(ty) || tld_of(f).n) ? ty : Bend.ADT(f, []));
   return [adt, adt.k === "U32" || adt.k === "F32"
     ? Bend.u32_from_term(x, adt.k) : null];
 }
@@ -984,8 +994,9 @@ function mat_arms(t: HTerm) {
   return { arms, end };
 }
 
+// Which levels of x answer for themselves does not hang on self: the walk
+// is kept with x (FL.wlits) and each call re-forms its own rows from it.
 function mat_lits(x: HTerm, k: Name, self: HTerm): Row[] {
-  const ws: Row[] = [];
   const back = (bits: number, val: number) => (ps: HTerm[]) => {
     let w = ps.length === 2 ? Bend.Ctr("WCon", ps) : ps[0];
     for (let i = bits - 1; i >= 0; i--) {
@@ -993,36 +1004,67 @@ function mat_lits(x: HTerm, k: Name, self: HTerm): Row[] {
     }
     return Bend.Ctr(k, [w]);
   };
-  const walk = (t: HTerm, bits: number, val: number,
-    cov: ((w: HTerm) => HTerm) | null) => {
-    const h = mat_arms(t).arms[0]?.[1];
-    if (h && bits === 32) {
-      ws.push([h, bits, val, 0]);
-      return;
+  const plan = memo(memo(FL.wlits, x, () => new Map()), k, () => {
+    const ws: [HTerm, number, number, number][] = [];
+    const walk = (t: HTerm, bits: number, val: number,
+      cov: ((w: HTerm) => HTerm) | null) => {
+      const h = mat_arms(t).arms[0]?.[1];
+      if (h && bits === 32) {
+        ws.push([h, bits, val, 0]);
+        return;
+      }
+      const { arms, end } = mat_arms(h ?? t);
+      const inst = (w: HTerm) => (h ? (w as Of<"Ctr">).x : [w])
+        .reduce((f, a) => Bend.term_apply(f, a), end);
+      const w = arms.length < 2 && cov
+        && Bend.Ctr("WCon", [probe("b"), probe("t")]) as HTerm;
+      const own = arms.length < 2 && !(w && term_same(cov!(w), inst(w)));
+      const sub = own ? inst : cov;
+      for (const [c, a] of arms) {
+        walk(a, bits + 1, val + (c === "True" ? 2 ** bits : 0), sub && ((v) =>
+          sub(Bend.Ctr("WCon", [Bend.Ctr(c, []), v]))));
+      }
+      if (own) {
+        ws.push([end, bits, val, h ? 2 : 1]);
+      }
+    };
+    walk(mat_arms(x).arms[0][1], 0, 0, null);
+    return ws;
+  });
+  return plan.map(([a, bits, val, n]): Row => {
+    if (n === 0) {
+      return [a, bits, val, 0];
     }
-    const { arms, end } = mat_arms(h ?? t);
-    const inst = (w: HTerm) => (h ? (w as Of<"Ctr">).x : [w])
-      .reduce((f, a) => Bend.term_apply(f, a), end);
-    const w = arms.length < 2 && cov
-      && Bend.Ctr("WCon", [probe("b"), probe("t")]) as HTerm;
-    const own = arms.length < 2 && !(w && term_same(cov!(w), inst(w)));
-    const sub = own ? inst : cov;
-    for (const [c, a] of arms) {
-      walk(a, bits + 1, val + (c === "True" ? 2 ** bits : 0), sub && ((v) =>
-        sub(Bend.Ctr("WCon", [Bend.Ctr(c, []), v]))));
-    }
-    if (own) {
-      const [arm, flds] = arm_self(end, h ? 2 : 1, self, back(bits, val));
-      ws.push([arm, bits, val, flds]);
-    }
-  };
-  walk(mat_arms(x).arms[0][1], 0, 0, null);
-  return ws;
+    const [arm, flds] = arm_self(a, n, self, back(bits, val));
+    return [arm, bits, val, flds];
+  });
 }
 
+// An arm in which no node is re-formed comes out as it went in, whatever
+// self is: its walk is kept with the arm (FL.selfs), with the node back
+// built for each length of ps it compared against, and a later call whose
+// back builds the same nodes takes it (mat_rows, mat_lits and emit_match
+// ask again for the same arms in every round).
 function arm_self(arm: HTerm, n: number, self: HTerm,
-  back: (ps: HTerm[]) => HTerm, box?: (j: number) => boolean): [HTerm, number] {
+  back: (ps: HTerm[]) => HTerm, box?: (j: number) => boolean):
+  [HTerm, number, boolean] {
+  const was = FL.selfs.get(arm)?.find((w) => w.n === n && w.bks.every(([l,
+    t]) => term_same(back(w.ps.slice(0, l)), t)));
+  const [ps, out, b, on] = was ? [was.ps, arm, was.b, was.on]
+    : arm_walk(arm, n, self, back, box);
+  // the last: self is nowhere in the arm
+  return box && (ps.length < n || on.some((u, j) => u && box(j)))
+    ? [arm, -1, true] : ps.length < n || on.includes(true)
+    ? [out, n, out === arm] : [b, 0, out === arm];
+}
+
+function arm_walk(arm: HTerm, n: number, self: HTerm,
+  back: (ps: HTerm[]) => HTerm, box?: (j: number) => boolean):
+  [Of<"Var">[], HTerm, HTerm, boolean[]] {
   const ps: Of<"Var">[] = [];
+  const bks: [number, HTerm][] = [];
+  // ps only grows, so back's node is built once per length
+  let bk = self, bn = 0;
   const go = (t: HTerm, top: boolean): HTerm => {
     const s = Bend.term_force(t);
     const lam = s.$ === "Lam";
@@ -1030,7 +1072,8 @@ function arm_self(arm: HTerm, n: number, self: HTerm,
     if (term_const(s)) {
       return s;
     }
-    if (s.$ === "Ctr" && ps.length && term_same(s, back(ps))) {
+    if (s.$ === "Ctr" && ps.length && term_same(s, bn === ps.length ? bk
+      : (bn = ps.length, bk = back(ps), bks.push([bn, bk]), bk))) {
       return self;
     }
     if (lam || s.$ === "Let") {
@@ -1062,8 +1105,10 @@ function arm_self(arm: HTerm, n: number, self: HTerm,
   const out = go(arm, true);
   const b = ps.reduce((t) => term_open(Bend.term_strip(t) as Of<"Lam">).b, out);
   const on = ps.map((p) => rest_use([b], p) > 0);
-  return box && (ps.length < n || on.some((u, j) => u && box(j))) ? [arm, -1]
-    : ps.length < n || on.includes(true) ? [out, n] : [b, 0];
+  if (out === arm) {
+    memo(FL.selfs, arm, () => []).push({ n, ps, bks, b, on });
+  }
+  return [ps, out, b, on];
 }
 
 function mat_rows(sc: Scope, x: HTerm, ty: HTerm | null, self: HTerm) {
@@ -1307,6 +1352,11 @@ function acc_def(d: Name): void {
   const { T, u } = tld_of(d) as Bend.Def;
   const R = ty_adt(tele_fill(T, Array(f.n).fill(DUMMY)));
   const ops = ACC_OPS[R?.k ?? ""] ?? {};
+  // the checks the walk for op does not feed, first
+  if (FL.js || f.lays.length >= WIDE || Object.keys(ops).length === 0
+    || !term_any(f.h!, (s, tail) => !tail && term_spine(s).k === d)) {
+    return;
+  }
   let op = "";
   term_any(f.h!, (s, tail) => {
     const m = term_spine(s);
@@ -1321,9 +1371,7 @@ function acc_def(d: Name): void {
   const uv = (t: HTerm) => t.$ === "Ctr" && /^(True|False)$/.test(t.k) ? t.k
     : Bend.u32_from_term(t) ?? nat_peel(t)[1];
   const w = d + "~acc";
-  if (FL.js || !op || !intr_of(op) || f.lays.length >= WIDE
-    || !term_any(f.h!, (s, tail) => !tail && term_spine(s).k === d)
-    || loop_of(d).length > 1) {
+  if (!op || !intr_of(op) || loop_of(d).length > 1) {
     return;
   }
   const go = (t: HTerm, a: HTerm, env: Map<number, Spine>): any => {
@@ -1416,9 +1464,18 @@ function flat_of(k: Name): boolean {
 // the call still runs in each arm that reached it, and in no other.
 
 function lt_any(t: any, p: (t: any) => boolean): boolean {
-  return !!t && typeof t === "object" && (p(t)
-    || Object.entries(t).some(([j, x]) => j !== "s" && j !== "T"
-      && lt_any(x, p)));
+  if (!t || typeof t !== "object") {
+    return false;
+  }
+  if (p(t)) {
+    return true;
+  }
+  for (const j in t) {
+    if (j !== "s" && j !== "T" && lt_any(t[j], p)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function def_fix(k: Name): boolean {
@@ -1578,8 +1635,15 @@ function def_fix(k: Name): boolean {
 // one open argument calls a def that answers a closed constant from every
 // arm of its match (word(k) in textstats) calls a copy of that def whose
 // arms answer the outer call's values (score(word(k)): one Nat an arm).
+// An unfolding copies its def's body, so a call also stops past CF_NODES
+// body nodes: kmeans' U32.show(rbatch!(..)), the whole benchmark, copied 72M
+// in 0.8 s (1.2 GB) before its fuel ran out; the most a value folded took is
+// 3.3M (tests/compile/record_wide_boxed_params), 1.2M in the benchmarks.
+// 2^13 unfoldings: 2^16 folded more in 12 of 269 programs, none in a hot
+// path, and its calls that ran out took ~5 s of the 244 benchmarks' emit.
 
-const CF_FUEL = 1 << 16;
+const CF_FUEL = 1 << 13;
+const CF_NODES = 1 << 23;
 const CF_ALL = 1 << 22;
 const CF_SIZE = 64;
 const CF_OUT = { lit: true };
@@ -1602,7 +1666,7 @@ function cf_book(roots: Name[]): void {
       FL.funs.has(k) ? fun_of(k).h = Bend.term_higher(e)
         : FL.cfh.set(k, Bend.term_higher(e));
     }
-    clo_vars(e, (y) => y.$ === "Ref" && todo.push(y.k));
+    clo_refs(e, todo);
   }
 }
 
@@ -1632,6 +1696,23 @@ function cf_walk(t: any): any {
     }
   }
   return out;
+}
+
+// The nodes of a def's body, each once, types aside.
+function cf_nodes(d: Bend.Def): number {
+  return memo(FL.cfn, d, () => {
+    const seen = new Set<object>();
+    const go = (t: any): void => {
+      if (t && typeof t === "object" && !seen.has(t)) {
+        seen.add(t);
+        for (const j in t) {
+          j !== "s" && j !== "T" && go(t[j]);
+        }
+      }
+    };
+    go(d.e);
+    return seen.size;
+  });
 }
 
 // A full call's head def and arguments, under its annotations.
@@ -1719,12 +1800,23 @@ function cf_call(t: any): any | null {
 
 // A closed call's value, as a constant term, or null. Only what is read is
 // evaluated, one weak head at a time, so a shared result is not expanded.
+// The evaluator is pure and fuel only falls, so a call that failed fails
+// again: it answers null at once and spends what it would have spent,
+// its unfoldings or all the fuel there is, whichever is less (cfno holds
+// one more than the fuel for a call that ran out). A call cf_low proves
+// needs more unfoldings than the fuel is not run either.
 function cf_eval(t: any): any | null {
   const n = Math.min(CF_FUEL, FL.cffuel);
-  let fuel = n;
+  const key = Bend.term_key(t);
+  const no = FL.cfno.get(key) ?? (cf_low(t) > n ? n + 1 : undefined);
+  if (no !== undefined) {
+    FL.cffuel -= Math.min(no, n);
+    return null;
+  }
+  let fuel = n, nodes = CF_NODES, out = true;
   const tlds = new Proxy(FL.book.tlds, { get: (o, k) => {
     const d = o[k as Name];
-    if (--fuel < 0 || (d?.$ === "Def" && d.u)) {
+    if (--fuel < 0 || (d?.$ === "Def" && (d.u || (nodes -= cf_nodes(d)) < 0))) {
       throw CF_OUT;
     }
     return d;
@@ -1787,12 +1879,76 @@ function cf_eval(t: any): any | null {
     return xs.every((x) => x) ? Bend.Ctr(s.k, xs) : null;
   };
   try {
-    return go(Bend.term_higher(t));
+    const v = go(Bend.term_higher(t));
+    v === null && FL.cfno.set(key, n - fuel);
+    return v;
   } catch (x) {
+    x === CF_OUT && FL.cfno.set(key, n - fuel);
     return null;
   } finally {
     FL.cffuel -= n - Math.max(fuel, 0);
   }
+}
+
+// A lower bound on the unfoldings a closed Nat sum, product or difference
+// of literals takes to read in full (cf_eval reads a Nat to its end), from
+// Base's unary definitions (CF_ARITH, checked once): an add unfolds once
+// for each Succ of its left side and once more, a mul once for each of its
+// left side, and once more, and it adds its right side as often. Every
+// Succ is read, so each side is read in full, but sub's right side only
+// when the left is larger. A def without parameters adds its unfolding.
+// The fuel runs out before the node cap: these defs are small. 0 when t is
+// not such a term.
+const CF_ARITH: Record<Name, string> = {
+  "Nat.add": "Zero(\\0,Succ(\\\\Succ(((Nat.add 0) 1)),!))",
+  "Nat.mul": "Zero(\\Nat0,Succ(\\\\((Nat.add 1) ((Nat.mul 0) 1)),!))",
+  "Nat.sub": "Zero(\\Nat0,Succ(\\Zero(Succ(0),Succ(\\((Nat.sub 0) 1),!)),!))",
+};
+
+function cf_low(t: any): number {
+  const sk = (t: any): string => t.$ === "Ann" ? sk(t.x)
+    : t.$ === "Lam" ? "\\" + sk(t.f) : t.$ === "Mat" ? `${t.k}(${sk(t.h)},${sk(t.m)})`
+    : t.$ === "App" ? `(${sk(t.f)} ${sk(t.x)})` : t.$ === "Var" ? `${t.i}`
+    : t.$ === "Ref" ? t.k : t.$ === "Lit" ? t.k + t.v : t.$ === "Efq" ? "!"
+    : t.$ === "Ctr" ? `${t.k}(${t.x.map(sk)})` : "?";
+  FL.cfok ??= Object.keys(CF_ARITH).every((k) => {
+    const d = tld_of(k);
+    return d?.$ === "Def" && d.e && !d.u && cf_nodes(d) * CF_FUEL < CF_NODES / 2
+      && sk(d.e) === CF_ARITH[k];
+  });
+  let nodes = 0;
+  // [value, unfoldings] or null
+  const go = (t: any, deep: number): [bigint, bigint] | null => {
+    for (; t.$ === "Ann"; t = t.x);
+    if (t.$ === "Lit") {
+      return t.k === "Nat" ? [BigInt(t.v), 0n] : null;
+    }
+    if (t.$ === "Ctr" && (t.k === "Zero" || t.k === "Succ")) {
+      const r = t.k === "Zero" ? [0n, 0n] as [bigint, bigint] : go(t.x[0], deep);
+      return r && [r[0] + BigInt(t.k === "Succ"), r[1]];
+    }
+    const m = deep < 16 ? cf_spine(t) : null;
+    const d = m && tld_of(m.k) as Bend.Def;
+    if (m && m.xs.length === 0 && d.e && !d.u) {
+      nodes += cf_nodes(d);
+      const r = go(d.e, deep + 1);
+      return r && [r[0], r[1] + 1n];
+    }
+    const [a, b] = m && m.xs.length === 2 && m.k in CF_ARITH
+      ? m.xs.map((x) => go(x, deep)) : [null, null];
+    if (!a || !b) {
+      return null;
+    }
+    const [[va, pa], [vb, pb]] = [a, b];
+    return m!.k === "Nat.add" ? [va + vb, va + 1n + pa + pb]
+      : m!.k === "Nat.mul" ? [va * vb, va + 1n + va * (vb + 1n) + pa
+        + (va > 0n ? pb : 0n)]
+      : [va > vb ? va - vb : 0n, (va < vb ? va : vb) + 1n + pa
+        + (va > vb ? pb : 0n)];
+  };
+  const r = FL.cfok ? go(t, 0) : null;
+  return r && nodes < CF_NODES / 2 ? Number(r[1] < 1n << 40n ? r[1] : 1n << 40n)
+    : 0;
 }
 
 // Clo
@@ -1805,9 +1961,12 @@ function cf_eval(t: any): any | null {
 // same lambda (k passing it on unchanged, or through a def k calls) is
 // called again, so a recursion keeps one copy. One copy per def and lambda,
 // CLO_MAX per def, none of a def over CLO_SIZE terms, and a copy of k that
-// passes k a new lambda leaves it a closure, so copies stop. A lambda
-// applied in place is reduced: a variable or a constant in place, any other
-// argument bound by a let. C only; it runs before file_book reads a body.
+// passes k a new lambda leaves it a closure, so copies stop: so does one
+// made further down from a copy of k (k and a def it calls passing each
+// other a new lambda each step), and one of a copy of k, whose captures
+// can be lambdas in turn. A lambda applied in place is reduced: a variable
+// or a constant in place, any other argument bound by a let. C only; it
+// runs before file_book reads a body.
 
 const CLO_MAX = 64;
 const CLO_SIZE = 4096;
@@ -1834,7 +1993,7 @@ function clo_book(roots: Name[]): void {
     const strip = (t: any): any => t.$ === "Ann" ? strip(t.x) : t;
     if (tld.e && !lt_any(tld.e, (t) => t.$ === "App"
       && (strip(t.f).$ === "Lam" || strip(t.x).$ === "Lam"))) {
-      clo_vars(tld.e, (y) => y.$ === "Ref" && todo.push(y.k));
+      clo_refs(tld.e, todo);
       continue;
     }
     const c: CloDef = { d: k, env: [], hit: false };
@@ -1842,8 +2001,34 @@ function clo_book(roots: Name[]): void {
     if (c.hit) {
       f.h = Bend.term_higher(e);
     }
-    clo_vars(e, (y) => y.$ === "Ref" && todo.push(y.k));
+    clo_refs(e, todo);
   }
+}
+
+// Pushes the Ref names of an LTerm, types included, as a walk of every node
+// pushing each Ref would leave them to pops: each name once, ordered by its
+// last occurrence. The walk runs backwards and passes a shared node once.
+function clo_refs(t: any, todo: Name[]): void {
+  const seen = new Set<object>();
+  const ks = new Set<Name>();
+  const go = (t: any): void => {
+    if (t && typeof t === "object" && !seen.has(t)) {
+      seen.add(t);
+      if (Array.isArray(t)) {
+        for (let i = t.length - 1; i >= 0; i--) {
+          go(t[i]);
+        }
+        return;
+      }
+      const js = Object.keys(t);
+      for (let i = js.length - 1; i >= 0; i--) {
+        js[i] !== "s" && go(t[js[i]]);
+      }
+      t.$ === "Ref" && ks.add(t.k);
+    }
+  };
+  go(t);
+  todo.push(...[...ks].reverse());
 }
 
 // Every node of an LTerm, types included.
@@ -1982,9 +2167,14 @@ function clo_site(c: CloDef, k: Name, all: HTerm[], is: number[], d: number):
   const mine = memo(FL.clos, k, () => new Map<string, Name | null>());
   if (!mine.has(key)) {
     const n = key.length;
-    const of = FL.clo_of.get(c.d);
+    // a copy of k's source made below a copy of it, its key no shorter
+    const src = (g: Name): Name => FL.clo_of.get(g)?.src ?? g;
+    const grows = (d: Name): boolean => {
+      const of = FL.clo_of.get(d);
+      return !!of && ((of.src === src(k) && n >= of.n) || grows(of.from));
+    };
     mine.set(key, (mine.size + 1) * clo_size(k) > CLO_GROW
-      || mine.size >= CLO_MAX || (of?.k === k && n >= of.n)
+      || mine.size >= CLO_MAX || grows(c.d)
       || clo_size(k) > CLO_SIZE ? null
       : clo_make(c, k, ks, xs, cs, qs, tys, n));
   }
@@ -2009,9 +2199,12 @@ function clo_live(t: HTerm, d: number, n: number, out: Set<number>): void {
 }
 
 function clo_size(k: Name): number {
-  let n = 0;
-  clo_vars((tld_of(k) as Bend.Def).e, () => n++);
-  return n;
+  const e = (tld_of(k) as Bend.Def).e;
+  return memo(FL.csize, e, () => {
+    let n = 0;
+    clo_vars(e, () => n++);
+    return n;
+  });
 }
 
 // k's body and type are lowered and raised again first: a cell's levels
@@ -2048,7 +2241,7 @@ function clo_make(c: CloDef, k: Name, ks: number[], xs: Bend.LTerm[],
     }
     return null;
   }
-  FL.clo_of.set(g, { k, n });
+  FL.clo_of.set(g, { src: FL.clo_of.get(k)?.src ?? k, n, from: c.d });
   return g;
 }
 
@@ -2117,6 +2310,13 @@ function arg_key(k: Name, i: number): string {
   return k + "~" + i;
 }
 
+// A unit's emission builds terms (instantiated arms, arm_self's copies) that
+// die with it, but a memo keyed by a term keeps them: the memos whose values
+// hold terms or probes are weak, and the pure ones over MEMO_MAX entries
+// (ground, uses, spines; as WeakMaps, millions of entries slow each GC) are
+// cleared when a unit starts.
+const MEMO_MAX = 1 << 18;
+
 function file_new(book: Bend.Book, js: boolean) {
   PROBES.length = 1;
   return {
@@ -2129,19 +2329,24 @@ function file_new(book: Bend.Book, js: boolean) {
     flats: new Map<Name, boolean>(),
     inner: new Set<Name>(),
     nests: new Map<Name, number>(),
+    bigs: new Map<Name, boolean>(),
     made: Object.create(null) as Record<Name, Bend.Def>,
     cfk: new Map<string, Name | null>(),
     cffuel: CF_ALL,
+    cfn: new Map<Bend.Def, number>(),
+    cfno: new Map<string, number>(),
+    cfok: undefined as boolean | undefined,
     cfh: new Map<Name, HTerm>(),
     clos: new Map<Name, Map<string, Name | null>>(),
-    clo_of: new Map<Name, { k: Name; n: number }>(),
+    clo_of: new Map<Name, { src: Name; n: number; from: Name }>(),
+    csize: new WeakMap<object, number>(),
     trees: new Map<Name, boolean>(),
     funs: new Map<Name, Fun>(),
     nodes: new Map<Name, Lay>(),
     packs: new Map<Name, { n: number; at: number[][] } | null>(),
     fixed: new Set<Name>(),
     lays: new Map<string, Lay>(),
-    teles: new Map<HTerm, { doms: Dom[]; ret: HTerm }>(),
+    teles: new WeakMap<HTerm, { doms: Dom[]; ret: HTerm }>(),
     keys: new WeakMap<HTerm, string>(),
     ids: new Map<string, string>(),
     taken: new Set("FID_EXIT FID_ENTER FID_T CID_T $pc".split(" ")),
@@ -2155,16 +2360,17 @@ function file_new(book: Bend.Book, js: boolean) {
     ix: null as Ix | null,
     nv: null as NvBook | null,
     heat: new Set<string>(),
+    deep: js,
     when: new Map<string, (() => void)[]>(),
     units: new Map<string, Unit>(),
     unit: null as Unit | null,
     tabs: new Map<string, number>(),
     lits: new Map<string, number>(),
-    consts: new Map<Lay, Map<HTerm, Val>>(),
+    consts: new Map<Lay, WeakMap<HTerm, Val>>(),
     img: [] as string[],
     tails: new Map<Name, Set<Name>>(),
     entries: new Set<Name>(),
-    opens: new Map<Of<"Lam"> | Of<"Let">, Open>(),
+    opens: new WeakMap<Of<"Lam"> | Of<"Let">, Open>(),
     uses: new Map<HTerm, Bend.PMap<number>>(),
     folds: new Map<HTerm, HTerm | null>(),
     deeps: new Map<HTerm, HTerm | null>(),
@@ -2179,8 +2385,12 @@ function file_new(book: Bend.Book, js: boolean) {
     effs: new Map<string, [string, string]>(),
     hold: new Map<string, boolean>(),
     cnts: new Map<Name, number[]>(),
-    cols: new Map<HTerm, Map<string, Cols>>(),
-    etas: new Map<HTerm, [HTerm, HTerm | null][]>(),
+    cols: new WeakMap<HTerm, Map<string, Cols>>(),
+    etas: new WeakMap<HTerm, [HTerm, HTerm | null][]>(),
+    dead: new WeakMap<HTerm, boolean>(),
+    wlits: new WeakMap<HTerm, Map<Name, [HTerm, number, number, number][]>>(),
+    selfs: new WeakMap<HTerm, { n: number; ps: Of<"Var">[]; bks: [number, HTerm][];
+      b: HTerm; on: boolean[] }[]>(),
     dst: false,
   };
 }
@@ -2811,6 +3021,8 @@ function unit_new(name: string, emit: () => void): Unit {
 }
 
 function unit_emit(u: Unit): void {
+  [FL.ground, FL.uses, FL.spines].forEach((m: Map<HTerm, unknown>) =>
+    m.size > MEMO_MAX && m.clear());
   FL.folds.clear();
   FL.deeps.clear();
   FL.spent.clear();
@@ -3333,7 +3545,8 @@ function emit_spin(sc: Scope, ck: Spine): Val {
       ++n > HOT_SIZE || y.$ === "Ref" && y.k !== d && !intr_of(y.k)
         && flat_of(y.k) && big(y.k));
     const hot = loop_of(sc.def).length > 0 && loop_of(k).length === 0
-      && FL.sites.get(k)! > 1 && big(k) || nest_of(k) === 1
+      && FL.sites.get(k)! > 1 && memo(FL.bigs, k, () => big(k))
+      || nest_of(k) === 1
       && (loop_of(sc.def).length > 0 || inner_of().has(sc.def)) ? "HOT " : "";
     emit_lanes(sc, k, ws, ls, o);
     block(sc, `${hot}if (${name}(${["e", o, ...xs].join(", ")}) == 0) {`, () =>
@@ -3342,6 +3555,28 @@ function emit_spin(sc: Scope, ck: Spine): Val {
   bind_dead(sc, sc.rest,
     ck.xs.map(term_strip).filter((x) => x.$ === "Var").map(probe_of));
   return out;
+}
+
+// A HOT call has clang inline its spin with the spin's own HOT calls, so
+// nested sites multiply: kostya/json's number parser grew to 47M lines,
+// past clang's memory. Each segment keeps its HOT calls, in order, while
+// its lines with theirs inlined stay within HOT_MAX (a cycle inlines none).
+function hot_cap(segs: Seg[]): void {
+  const by = new Map(segs.map((s) => [s.fid, s]));
+  const size = new Map<string, number>();
+  const grow = (s: Seg): number => memo(size, s.fid, () => {
+    size.set(s.fid, Infinity);
+    let n = 0;
+    s.lines = s.lines.map((x) => {
+      const c = /^\s*HOT if \((\w+)\(/.exec(x)?.[1];
+      const k = c === undefined ? 0 : by.has(c) ? grow(by.get(c)!) : 0;
+      const keep = n + k <= HOT_MAX;
+      n += x.split("\n").length + (keep ? k : 0);
+      return keep ? x : x.replace("HOT ", "");
+    });
+    return n;
+  });
+  segs.forEach(grow);
 }
 
 // Whether k, or a def it calls, loops (1) or does F32 math (2: SLP
@@ -3698,6 +3933,7 @@ function emit_native(sc: Scope, k: Name, to?: Name,
       to ? fun_of(to).lays.flatMap((l) => l.ks).map((kd, i) =>
         `, THR ${lay_c(kd)}* lq${i}`).join("") : ""})`;
     FL.unit!.segs.push({ ...seg, head, lines: [head + " {", ...body],
+      ix: body.length - top.length - loop(seg, 1).length - 2,
       sw: to || FL.js || !seg.spin ? [] : spin_flags(k, seg, body) });
     const st = [...seg.st].map((x) => x ?? 0);
     if (to) {
@@ -3740,13 +3976,14 @@ function spins_split(all: Seg[]): Seg[] {
     const cs = [...Array(1 << sw.length).keys()].map((c) => {
       const fid = `${s.fid}_u${c}`;
       const head = s.head!.replace(/^\w+ Term \w+\(/, `SPLIT Term ${fid}(`);
+      // the flags ride the head's line: ix_cap counts the lines after it
       return { ...s, fid, head, sw: [], refs: new Set(s.refs), lines: [
-        head + " {", ...sw.map((i, b) => `  r${i} = ${c >> b & 1};`),
-        ...s.lines.slice(1)] };
+        [head + " {", ...sw.map((i, b) => `  r${i} = ${c >> b & 1};`)]
+          .join("\n"), ...s.lines.slice(1)] };
     });
     cs.forEach((c) => s.refs.add(c.fid));
-    return [{ ...s, lines: [s.head + " {", `  switch (${sw.map((i, b) =>
-      `(r${i} != 0) << ${b}`).join(" | ")}) {`, ...cs.map((c, j) =>
+    return [{ ...s, ix: undefined, lines: [s.head + " {", `  switch (${sw.map(
+      (i, b) => `(r${i} != 0) << ${b}`).join(" | ")}) {`, ...cs.map((c, j) =>
       `  ${j < cs.length - 1 ? `case ${j}` : "default"}: return ${call(c.fid)};`),
     "  }", "}"] }, ...cs];
   });
@@ -3789,6 +4026,27 @@ let LANE_SITES: Lane[] = [];
 const IX_ANY: Iv = { lo: "0ull", hi: IX_MAX };
 
 const IX_INL = 32;
+
+const IX_HOST = 8192;
+
+// A function past IX_HOST lines, with the spins it inlines (HOT calls),
+// runs their loops masked: the copies doubled the code clang allocates
+// registers over, and tar's inflate block, 10k lines with them (46% copies),
+// spilled the heap base in its decode loop (+7% instructions).
+function ix_cap(segs: Seg[]): void {
+  const by = new Map(segs.map((s) => [s.fid, s]));
+  const hot = (x: string) => by.get(/^\s*HOT if \((\w+)\(/.exec(x)?.[1] ?? "");
+  const size = new Map<Seg, number>();
+  const grow = (s: Seg): number => memo(size, s, () => (size.set(s, 0),
+    s.lines.reduce((n, x) => n + x.split("\n").length + (hot(x) ? grow(hot(x)!)
+      : 0), 0)));
+  const big = new Set<Seg>();
+  const mark = (s: Seg): void => {
+    big.has(s) || (big.add(s), s.lines.forEach((x) => hot(x) && mark(hot(x)!)));
+  };
+  segs.filter((s) => grow(s) > IX_HOST).forEach(mark);
+  big.forEach((s) => s.ix && s.lines.splice(1, s.ix));
+}
 
 function ix_tmp(ex: string): string {
   const ix = FL.ix!;
@@ -4212,11 +4470,19 @@ function nv_book(): void {
     st.R.set(k, null);
   }
   ["main", ...FL.fids].forEach((k) => nv_escape(k));
-  // the relations first, read off calls alone, until no walk changes one
+  // the relations first, read off calls alone, until no walk changes one;
+  // such a walk reads no state but the def's own relations, so one whose
+  // relations are as its last walk found them is not walked again
   st.rels = true;
+  const saw = new Map<Name, (NvRel | null)[] | undefined>();
   for (let n = 0; ; n++) {
     st.moved = false;
-    defs.forEach((k) => nv_def(k));
+    defs.forEach((k) => {
+      if (!saw.has(k) || saw.get(k) !== st.rel.get(k)) {
+        saw.set(k, st.rel.get(k));
+        nv_def(k);
+      }
+    });
     if (!st.moved) {
       break;
     }
@@ -4856,7 +5122,7 @@ function emit_ctr(sc: Scope, x: Of<"Ctr">, ty: HTerm | null,
     fact_when("ctr", x.k, () => facts_ctr(d, ctr, adt.x));
   }
   const pos = at ?? lay_of(adt);
-  const seen = memo(FL.consts, pos, () => new Map<HTerm, Val>());
+  const seen = memo(FL.consts, pos, () => new WeakMap<HTerm, Val>());
   if (seen.has(x)) {
     return seen.get(x)!;
   }
@@ -4963,10 +5229,11 @@ function far_call(t: HTerm): boolean {
 // last into that def). There a flat argument folds to its end, an op on
 // constants is its constant, a def with no match of its own unfolds if its
 // body's call does, and an argument that calls a def not flat is bound
-// first, so no later one is held across it.
+// first, so no later one is held across it. In C it waits for the facts to
+// settle (c_units), so it is not tried again in every round.
 function emit_deep(sc: Scope, x: HTerm): HTerm | null {
   const k = term_spine(x).k;
-  if (!far_call(x) || FL.spent.has(k!) || !term_spine(x).args.some((a) =>
+  if (!FL.deep || !far_call(x) || FL.spent.has(k!) || !term_spine(x).args.some((a) =>
     term_const(emit_fold(sc, a) ?? a))) {
     return null;
   }
@@ -5285,14 +5552,13 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
   // A two-call fork run in sequence notes its first frame on the thread's
   // fork list; a hungry pool turns the oldest noted frame's second call into
   // a task (the s segment, on that frame) and the frame's continuation into
-  // the w segment, which waits for the task's result.
+  // the w segment, which waits for the task's result. A noted frame returns
+  // through its d segment (pass), which drops the note: the continuation
+  // itself tests nothing.
   const lazy = !FL.js && calls.length === 2 && !calls.some((c) => c.b);
   const sname = lazy ? seg_name("s") : "";
   let k1: [Scope, Seg["frame"], [Of<"Var">, Bind][], Val, HTerm[]] | null = null;
   calls.forEach((c, i) => {
-    if (lazy && i === 1) {
-      file_push(sc, "WL_FKDROP");
-    }
     const cvs = emit_args({ ...sc, rest: [chain[i]] }, c, !!hole);
     const cargs = cvs.flatMap((v) => v.ws);
     const rr = ret_root(c.k!, cvs);
@@ -5314,10 +5580,19 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
         return emit_dest({ ...sc, uses: new Map(sc.uses),
           spares: spares.slice() }, x, hole.at);
       }
-      const fr = [...ws, seg_ref(sc, kf)];
-      file_push(sc, ...lazy && i === 0 ? [`WL_FKNOTE(${ws.length}, ${
-        seg_ref(sc, seg_fid(sname))})`] : [], `WL_ROOM(${fr.length});`,
-        ...fr.map((w, j) => `STK(${j}) = ${w};`), `WL_PUSHN(${fr.length});`);
+      const note = lazy && i === 0;
+      const kd = note ? seg_new(seg_name("d"), sc.seg.ret, []) : null;
+      if (kd) {
+        kd.pass = kf;
+        kd.lines = [`WL_FKPASS(${kf});`];
+        kd.refs.add(kf);
+        FL.unit!.segs.push(kd);
+      }
+      const fr = [...ws, kd ? `WL_FKID(${seg_ref(sc, kf)})` : seg_ref(sc, kf)];
+      file_push(sc, ...kd ? [`u32 wl_fk = WL_FKNOTE(${ws.length}, ${
+        seg_ref(sc, seg_fid(sname))}, ${kf}, ${seg_ref(sc, kd.fid)});`] : [],
+        `WL_ROOM(${fr.length});`, ...fr.map((w, j) => `STK(${j}) = ${w};`),
+        `WL_PUSHN(${fr.length});`);
     }], ...fork ? [] : [["", () => (spare_flush({ ...sc, spares }),
       file_push(sc, `WL_CONT = term_tsk(${kf}, ${emit_task(sc, kf, 1, ws)});`,
         `WL_IDX = ${ws.length};`))] as [string, () => void]]]);
@@ -5517,10 +5792,14 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
       const lays = lay_node(k).arms![k];
       const arm = (cond: string, a: HTerm, skip: HTerm[]): typeof lv[0] => {
         const m = skip.length;
-        const [c, g] = !ctr ? [a, -1] : arm_self(a, ctr.n - m, self, (ps) =>
-          Bend.Ctr(k, [...skip, ...ps]), (j) => dom_live(ds[m + j]) && lays[
-          ds.slice(0, m + j).filter(dom_live).length].ks.includes("box"));
-        const [b, f] = path_use(c, self) > 0 ? [c, g] : [a, -1];
+        const [c, g, free] = !ctr ? [a, -1, true] : arm_self(a, ctr.n - m,
+          self, (ps) => Bend.Ctr(k, [...skip, ...ps]), (j) =>
+          dom_live(ds[m + j]) && lays[ds.slice(0, m + j).filter(dom_live)
+            .length].ks.includes("box"));
+        // self, made here, is in c only where arm_self put it: else c
+        // passes the test only if every path fails, whatever self is
+        const [b, f] = (free ? memo(FL.dead, c, () => path_pos(c, self))
+          : path_pos(c, self)) ? [c, g] : [a, -1];
         return [cond, b, (al) => {
           const fs = node_fields(al, sw, f < 0 ? u.rs[0] : u.rs[0] ?? "s", k,
             true).slice(f ? m : lays.length);
@@ -5657,7 +5936,7 @@ function mat_eta1(x: Of<"Mat">, adt: Of<"ADT">, lent: boolean,
   const [rt, rn, rb] = fs.find(([, n]) => n > 0) ?? [];
   const [b, e0] = rn ? arm_self(rt!, rn, self, rb!) : [self, 1];
   return e0 || rest_use([b], probe_of(self)) > 1
-    || !lent && path_use(b, probe_of(self)) < 1 || !fs.every(([t, n, at]) => {
+    || !lent && !path_pos(b, probe_of(self)) || !fs.every(([t, n, at]) => {
       const [g, e] = n > 0 ? arm_self(t, n, self, at) : [t, 0];
       return !e && term_same(g, n ? b : arm_self(rt!, rn!, at([]), rb!)[0]);
     }) ? [self, null] : [self, b];
@@ -5790,6 +6069,12 @@ function c_units(): Unit[] {
       brw_of(k).forEach((b, i) => b && !lent.has(arg_key(k, i))
         && fact_add("own", arg_key(k, i)));
     }
+    // statement unfolds start in the second round, once the first has
+    // found most facts (one more round with them reaches the fixed point)
+    if (!FL.deep) {
+      FL.deep = true;
+      was = -1;
+    }
   } while (was !== FL.facts.size);
   return [...FL.units.values()];
 }
@@ -5897,17 +6182,22 @@ function segs_base(segs: Seg[], dev: Set<string>): void {
         i = r;
         continue;
       }
+      // a lazy fork's first call: its frame's id is the note's (WL_FKID),
+      // and an answer drops a note before the continuation (WL_FKARM)
+      const id = m && ls.some((x) => x.trim() === `STK(${m[4]}) = WL_FKID(${
+        m[3]});`) ? `WL_FKID(${m[3]})` : m?.[3];
       if (m) {
         ls.splice(i, 1, ...b ? seg_text([`if (!DEVICE && ${m[5]}) {`,
           ...b.map((x) => "  " + x.replace(/WL_RETN\(\d+\);/,
-            `${own ? "WL_POPN(1); " : ""}WL_JMP(${m[3]});`)), "}",
+            `${own ? "WL_POPN(1); " : ""}${id === m[3] ? "WL_JMP" : "WL_FKARM"
+            }(${m[3]});`)), "}",
           ...own ? [] : [...gpu ? ["#if !DEVICE"] : [], `if (${m[5]}) {`,
-            `  STK(0) = ${m[3]};`, "  WL_PUSHN(1);", "}",
+            `  STK(0) = ${id};`, "  WL_PUSHN(1);", "}",
             ...gpu ? ["#endif"] : []]], m[1].length / 2) : []);
       }
       if (b && !own) {
         let at = i;
-        while (ls[--at].trim() !== `STK(${m![4]}) = ${m![3]};`);
+        while (ls[--at].trim() !== `STK(${m![4]}) = ${id};`);
         const host = ls[at + 1].replace(/\d+/, m![4]);
         ls.splice(at, 2, ...gpu
           ? ["#if DEVICE", ls[at], ls[at + 1], "#else", host, "#endif"] : [host]);
@@ -5996,26 +6286,36 @@ function c_header(segs: Seg[], clos: string[]): string {
 
 // Continuations alike but for their locals' names and their own id (WL_SEQ
 // names it) are one segment: a return through one target predicts.
-function segs_fuse(segs: Seg[], dev: Set<string>): Seg[] {
+// A segment's code with its locals renumbered, kept across rounds until a
+// round renames an id in its lines.
+function segs_fuse(segs: Seg[], dev: Set<string>,
+  keys = new Map<Seg, string>()): Seg[] {
   const seen = new Map<string, string>();
   const dup = new Map<string, string>();
   const to = (w: string) => dup.get(w) ?? w;
   for (const s of segs.filter((s) => s.frame !== null)) {
-    const ids = new Map<string, number>();
-    dup.set(s.fid, memo(seen, [...seg_take(s), s.spin, ...s.lines].join("\n")
-      .replace(/\b(_\w*_\d+|FID_\w+)\b/g, (m) => m === s.fid ? ""
-        : m[0] === "F" ? m : "_" + memo(ids, m, () => ids.size)),
-    () => s.fid));
+    dup.set(s.fid, memo(seen, memo(keys, s, () => {
+      const ids = new Map<string, number>();
+      return [...seg_take(s), s.spin, ...s.lines].join("\n")
+        .replace(/\b(_\w*_\d+|FID_\w+)\b/g, (m) => m === s.fid ? ""
+          : m[0] === "F" ? m : "_" + memo(ids, m, () => ids.size));
+    }), () => s.fid));
     if (dev.has(s.fid)) {
       dev.add(to(s.fid));
     }
   }
   const out = segs.filter((s) => to(s.fid) === s.fid);
   for (const s of out) {
-    s.lines = s.lines.map((l) => l.replace(/\bFID_\w+/g, to));
+    let moved = false;
+    s.lines = s.lines.map((l) => {
+      const r = l.includes("FID_") ? l.replace(/\bFID_\w+/g, to) : l;
+      moved ||= r !== l;
+      return r;
+    });
+    moved && keys.delete(s);
     s.refs = new Set([...s.refs].map(to));
   }
-  return out.length < segs.length ? segs_fuse(out, dev) : out;
+  return out.length < segs.length ? segs_fuse(out, dev, keys) : out;
 }
 
 // A grow runs what precedes a fork on few threads; where a def that forks
@@ -6029,17 +6329,31 @@ function segs_fuse(segs: Seg[], dev: Set<string>): Seg[] {
 function leaf_defer(segs: Seg[], spins: Seg[], dev: Set<string>): void {
   const forks = new Set(segs.filter((s) => s.lines.some((l) =>
     l.includes("WL_FKNOTE("))).map((s) => s.def));
+  // the spins a segment's lines call, from its first line or its second
+  // on: each name a call's name ends in, as a test of "f(" in a line reads
+  const named = new Map<Seg, Set<string>[]>();
+  const called = (s: Seg, from: number): Set<string> => memo(named, s, () =>
+    [0, 1].map((j) => new Set(s.lines.slice(j).flatMap((l) =>
+      !/spin_|lane_/.test(l) ? []
+        : [...l.matchAll(/(\w+)\(/g)].flatMap(([, w]) =>
+          [...w.matchAll(/spin_|lane_/g)].map((m) => w.slice(m.index)))))))[from];
   const calls = (ss: Seg[], f: string) => ss.some((s) => s.fid !== f
-    && s.lines.some((l) => l.includes(f + "(")));
+    && called(s, 0).has(f));
   const loops = (s: Seg) => s.lines.some((l) => /\bWL_SPIN\b/.test(l));
   const inner = (s: Seg) => spins.filter((t) => t.fid !== s.fid
-    && s.lines.slice(1).some((l) => l.includes(t.fid + "(")));
+    && called(s, 1).has(t.fid));
   const heavy = new Map<string, boolean>();
   const runs = (s: Seg): boolean => heavy.get(s.fid) ?? (heavy.set(s.fid,
     false), heavy.set(s.fid, loops(s) || inner(s).some(runs)).get(s.fid)!);
-  const leaves = new Set(spins.filter((s) => calls(segs, s.fid)
-    && !calls(spins, s.fid) && loops(s) && inner(s).some(runs))
-    .map((s) => s.fid));
+  // a leaf: a spin a segment calls, no spin calls, that loops over a
+  // spin that runs; tested only for the spins the pattern below names
+  const byFid = new Map(spins.map((s) => [s.fid, s]));
+  const leaf = new Map<string, boolean>();
+  const isLeaf = (f: string) => memo(leaf, f, () => {
+    const s = byFid.get(f);
+    return !!s && calls(segs, f) && !calls(spins, f) && loops(s)
+      && inner(s).some(runs);
+  });
   const pure = (l: string) => /^(\} else )?if \(.*\) \{$|^\}( else \{)?$|^(Term|u32|u64) _\w+ = [^;]*;$/
     .test(l.trim()) && [...l.matchAll(/\b(\w+)\(/g)].every(([, f]) =>
     /^(U32_BIN|if|nat_\w+|u64|u32)$/.test(f));
@@ -6048,7 +6362,7 @@ function leaf_defer(segs: Seg[], spins: Seg[], dev: Set<string>): void {
     for (let i = 0; i < h.lines.length; i += 1) {
       const m = h.lines[i].match(/^(\s*)Term (_o_\d+)\[\d+\];$/);
       const c = h.lines[i + 1]?.match(/^\s*if \((spin_\w+)\(e, (_o_\d+), /);
-      if (!m || !c || c[2] !== m[2] || !leaves.has(c[1])
+      if (!m || !c || c[2] !== m[2] || !isLeaf(c[1])
         || !h.lines.slice(0, i).every(pure) || h.lines.slice(0, i).some((l) =>
           h.params.some((p) => l.trim().startsWith(p + " = ")))) {
         continue;
@@ -6092,12 +6406,18 @@ export function compile_book(book: Bend.Book): string {
   leaf_defer(segs, spins, dev);
   lane_check(spins);
   segs_base(segs, dev);
+  hot_cap([...spins, ...segs]);
+  ix_cap([...spins, ...segs]);
   const tabs = c_header(segs, clos);
   // a spin may call one defined after it
   const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
     spins.map((s) => s.head + ";").join("\n"),
     ...spins.map((s) => s.lines.join("\n"))].join("\n\n");
   const text = segs.map((seg) => {
+    if (seg.pass) {
+      return ["#if !DEVICE", `  WL_CASE(${seg.fid})`, `    ${seg.lines[0]}`,
+        "  }", "#endif"].join("\n");
+    }
     const out = [`  WL_CASE(${seg.fid})`, ...seg_text([...seg_take(seg),
       "WL_OPEN", ...seg.spin ? ["WL_SPIN", ...seg.lines, "WL_SPUN"]
         : seg.lines], 2), "  }}"];
@@ -6622,16 +6942,24 @@ using namespace metal;
   STK(-2) = (term_loc(R) + (J)) | ((u64)(S) << 63); \
 } while (0)
 // A task run in sequence by a thread with a fork list (seq's FK_SEQ bit)
-// notes each two-call fork, so that a hungry pool can split the oldest (Lazy
-// forks).
+// may note a two-call fork, so that a hungry pool can split the oldest (Lazy
+// forks). wl_fk is the frame's id: K, or its D segment (pass) if noted; a
+// first call answered in place drops the note itself (WL_FKARM).
+#define WL_FKID(K) wl_fk
 #if DEVICE
-#define WL_FKNOTE(N, S)
-#define WL_FKDROP
+#define WL_FKNOTE(N, S, K, D) (K)
+#define WL_FKARM(K) WL_JMP(K)
 #define WL_FKWAIT   (err_post(e.mem, ERR_FIDS), e.mem)
 #define WL_FKFREE(V)
 #else
-#define WL_FKNOTE(N, S) if (seq & FK_SEQ) { fk_note(e, sp + (N), S); }
-#define WL_FKDROP       if (seq & FK_SEQ) { fk_drop(e); }
+#define WL_FKNOTE(N, S, K, D) \
+  ((seq & FK_SEQ) ? fk_note(e, sp + (N), S, K, D, FK_WIN(N)) : (K))
+#define WL_FKARM(K) \
+  if (__builtin_expect(wl_fk != (K), 0)) { \
+    fk_drop(e); \
+  } \
+  __attribute__((musttail)) return WL_##K(WL_ALL)
+#define WL_FKPASS(K)    fk_drop(e); __attribute__((musttail)) return WL_##K(WL_ALL)
 #define WL_FKWAIT       fk_wait(e, sp)
 #define WL_FKFREE(V)    heap_free(e, cls_fit(fid_arity(FID(Fk~fut)) + 2), \
   (u64)((V) - e.mem))
@@ -6743,6 +7071,7 @@ enum { ERR_RING = 1, ERR_TAGS, ERR_HEAP, ERR_FIDS, ERR_NATS, ERR_RFCS,
 #define FK_BITS (FK_TOP + 2)
 #define FK_ME   (FK_TOP + 3)
 #define FK_NEXT (FK_TOP + 4)
+#define FK_SPIN (FK_TOP + 5)
 
 // Globals
 // =======
@@ -7822,11 +8151,12 @@ FAR Term work_loop(Env e, DEV Term* sp, Term t, u32 seq);
 // Lazy forks
 // ==========
 
-// A drain runs its tasks in sequence. Each two-call fork there notes its
+// A drain runs its tasks in sequence. A two-call fork there may note its
 // first call's frame on the thread's fork list (FK_TOP; the frame's id word
-// and its s segment); its first continuation drops the note. While threads
-// hunt (fk_hungry, past their claims) and fewer tasks wait than hunt, a note
-// turns the thread's oldest unsplit frame into a task: the s segment reads
+// and its s segment; see fk_note): a noted frame's id is its d segment,
+// which drops the note and continues. While threads hunt (fk_hungry, past
+// their claims) and fewer tasks wait than hunt, a fork turns the thread's
+// oldest unsplit noted frame into a task: the s segment reads
 // the second call's arguments off that frame into a task whose result goes
 // to a future, in a slot of the thread's box, and puts the w segment in the
 // frame's id word. Returning there, w takes the task back and runs it, or
@@ -7907,19 +8237,21 @@ static Term fk_take(Env e) {
   return 0;
 }
 
-// The thread's oldest unsplit frame with FK_DEEP notes above it (the newest's
-// frame may not be written yet) becomes a task, at most once per FK_GAP ns
-// of a thread: tasks too small to be worth a split would otherwise be split
-// at every fork while a drain's tail is hungry.
+// The thread's oldest unsplit frame becomes a task when the polling fork's
+// frame (at) is FK_DEEP words above it (a frame near the top of the stack
+// holds little) and it is not the newest note (whose frame may not be
+// written yet), at most once per FK_GAP ns of a thread: tasks too small to
+// be worth a split would otherwise be split at every fork while a drain's
+// tail is hungry.
 #define FK_GAP  20000
-#define FK_DEEP 4
+#define FK_DEEP 16
 static u64 io_tick(void);
 
-FAR void fk_poll(Env e) {
+FAR void fk_poll(Env e, DEV Term* at) {
   FkEnt* lo   = (FkEnt*)e.alc[FK_LOW];
   FkEnt* hi   = (FkEnt*)e.alc[FK_TOP] - 1;
   u64    bits = e.alc[FK_BITS];
-  if (lo + FK_DEEP > hi || ~bits == 0 || err_seen(e.mem)) {
+  if (lo >= hi || at < lo->at + FK_DEEP || ~bits == 0 || err_seen(e.mem)) {
     return;
   }
   u64 now = io_tick();
@@ -7946,8 +8278,16 @@ FAR void fk_poll(Env e) {
   }
 }
 
-// A hunter that found nothing for a while sleeps until a task is boxed or
-// the drain's claims end (or a millisecond passes).
+// A hunter that found nothing for its spin (FK_SPIN ns) sleeps until a task
+// is boxed or the drain's claims end (or a millisecond passes). The spin is
+// timed, not counted (4096 empty rounds took 25 us on idle cores and 170 us
+// with 10 threads yielding), and adapts like POOL_WAIT's: a hunt whose drain
+// ended within a spin of its sleep doubles it (up to FK_IDLE_MAX), a longer
+// sleep halves it (down to FK_IDLE). A sleeper costs the drain's end its
+// wake: ocaml-nbody-imm's tails, near the fixed limit, slept ~800 times a run
+// (3% at 10 threads); a fixed 200 us cost the BFS ports up to 9% more CPU.
+#define FK_IDLE     25000
+#define FK_IDLE_MAX 1000000
 static void fk_sleep(void) {
   struct timespec ts;
   clock_gettime(CLOCK_REALTIME, &ts);
@@ -7969,26 +8309,53 @@ static void fk_wake(void) {
   pthread_mutex_unlock(&fk_lock);
 }
 
-INLINE void fk_note(Env e, DEV Term* at, u32 site) {
+// A fork is noted only while threads hunt or when its frame is within FK_WIN
+// of its thread's stack base (stacks are FK_ALIGN-aligned, so the test is a
+// mask of sp): a split takes the oldest frame, so a task's first FK_LEVELS
+// levels of forks are enough until a thread is hungry. A note at every fork
+// cost a fork every ~38 instructions (osprey fib) +48% instructions at 2+
+// threads. Noted frames return through their d segment, which drops the
+// note; the first continuation tests nothing. Every fork polls. The tests
+// are laid out as unlikely: a taken branch per fork cost fib 30% at 2
+// threads.
+#define FK_ALIGN  (1ull << 24)
+#define FK_LEVELS 8
+#define FK_WIN(N) (FK_LEVELS * ((N) + 2) * sizeof(Term))
+
+// The note itself is out of line: inlined, it cost the code around a fork
+// (osprey pascal +5% cycles at 1 thread, where it never runs).
+FAR u32 fk_noted(Env e, DEV Term* at, u32 site, u32 d, bool want) {
   FkEnt* t = (FkEnt*)e.alc[FK_TOP];
   t->at   = at;
   t->site = site;
   e.alc[FK_TOP] = (u64)(t + 1);
-  if (a32_load(&fk_hungry) > a32_load(&fk_boxed)) {
-    fk_poll(e);
+  if (want) {
+    fk_poll(e, at);
   }
+  return d;
 }
 
+INLINE u32 fk_note(Env e, DEV Term* at, u32 site, u32 k, u32 d, u64 win) {
+  bool want = a32_load(&fk_hungry) > a32_load(&fk_boxed);
+  if (__builtin_expect(((u64)at & (FK_ALIGN - 1)) < win || want, 0)) {
+    return fk_noted(e, at, site, d, want);
+  }
+  return k;
+}
+
+// A noted frame's return: the frames below LOW are split, so only fk_wait
+// (a split frame's) moves LOW down.
 INLINE void fk_drop(Env e) {
-  u64 t = e.alc[FK_TOP] - sizeof(FkEnt);
-  e.alc[FK_TOP] = t;
-  e.alc[FK_LOW] = e.alc[FK_LOW] > t ? t : e.alc[FK_LOW];
+  e.alc[FK_TOP] -= sizeof(FkEnt);
 }
 
 // Runs others' tasks until *c is 0 (with c NULL, until the drain's claims
 // are done).
 static void fk_help(Env e, DEV Term* sp, DEV u32* c) {
   a32_add(&fk_hungry, 1);
+  u64 spin  = e.alc[FK_SPIN] < FK_IDLE ? FK_IDLE : e.alc[FK_SPIN];
+  u64 idle  = 0;
+  u64 slept = 0;
   for (u32 n = 0; (c ? a32_load_acq(c) : a32_load_acq(&pool_done)) != 0
     && !err_seen(e.mem);) {
     Term t = fk_take(e);
@@ -7998,10 +8365,21 @@ static void fk_help(Env e, DEV Term* sp, DEV u32* c) {
       a32_add(&fk_hungry, 1);
       n = 0;
     } else if (++n % 64 == 0) {
-      n < 64 * 64 || c != NULL ? (void)sched_yield() : fk_sleep();
+      u64 now = c == NULL ? io_tick() : 0;
+      idle = n == 64 ? now : idle;
+      if (now - idle < spin) {
+        sched_yield();
+      } else {
+        slept = slept != 0 ? slept : now;
+        fk_sleep();
+      }
     } else {
       fk_relax();
     }
+  }
+  if (slept != 0) {
+    e.alc[FK_SPIN] = io_tick() - slept >= spin ? spin / 2
+      : spin < FK_IDLE_MAX ? 2 * spin : spin;
   }
   a32_sub(&fk_hungry, 1);
 }
@@ -8009,6 +8387,8 @@ static void fk_help(Env e, DEV Term* sp, DEV u32* c) {
 // w's wait: the second call's result words.
 FAR DEV Term* fk_wait(Env e, DEV Term* sp) {
   fk_drop(e);
+  e.alc[FK_LOW] = e.alc[FK_LOW] > e.alc[FK_TOP] ? e.alc[FK_TOP]
+    : e.alc[FK_LOW];
   FkEnt* t   = (FkEnt*)e.alc[FK_TOP];
   u32    me  = (u32)e.alc[FK_ME];
   Term   tk  = t->task;
@@ -8413,10 +8793,12 @@ static void alc_open(u64* alc) {
   }
 }
 
+// A stack starts FK_ALIGN-aligned (Lazy forks).
 static Term* pool_stack(void) {
   u64   len = 1ull << 31;
   u64   alt = 4 * SIGSTKSZ;
-  char* p   = pool_mmap(len + 16384 + alt);
+  char* p   = pool_mmap(len + 16384 + alt + FK_ALIGN);
+  p = (char*)(((uintptr_t)p + FK_ALIGN - 1) & ~(uintptr_t)(FK_ALIGN - 1));
   if (mprotect(p + len, 16384, PROT_NONE)) {
     err_fail("stack guard failed");
   }

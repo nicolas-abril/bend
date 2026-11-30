@@ -33,7 +33,10 @@ def psum(+k: Nat, xs: List<Nat>, +n: Nat, +i: Nat) -> Nat:
       a b = psum(kp, [kp, n], n, i)  psum(kp, [i, kp], n, Nat.add(i, len(xs)))
       Nat.add(a, b)
 
-def main() -> Nat:
+def run() -> Nat:
   psum(4n, [1n, 2n, 3n], 30000n, 1n)
 
-#|1422336n
+def main() -> IO(Unit):
+  IO.print(Nat.show(run()))
+
+#|1422336
