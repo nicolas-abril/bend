@@ -2194,9 +2194,12 @@ function clo_live(t: HTerm, d: number, n: number, out: Set<number>): void {
 }
 
 function clo_size(k: Name): number {
-  let n = 0;
-  clo_vars((tld_of(k) as Bend.Def).e, () => n++);
-  return n;
+  const e = (tld_of(k) as Bend.Def).e;
+  return memo(FL.csize, e, () => {
+    let n = 0;
+    clo_vars(e, () => n++);
+    return n;
+  });
 }
 
 // k's body and type are lowered and raised again first: a cell's levels
@@ -2330,6 +2333,7 @@ function file_new(book: Bend.Book, js: boolean) {
     cfh: new Map<Name, HTerm>(),
     clos: new Map<Name, Map<string, Name | null>>(),
     clo_of: new Map<Name, { src: Name; n: number; from: Name }>(),
+    csize: new WeakMap<object, number>(),
     trees: new Map<Name, boolean>(),
     funs: new Map<Name, Fun>(),
     nodes: new Map<Name, Lay>(),
