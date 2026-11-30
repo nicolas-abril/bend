@@ -6943,6 +6943,7 @@ enum { ERR_RING = 1, ERR_TAGS, ERR_HEAP, ERR_FIDS, ERR_NATS, ERR_RFCS,
 #define FK_BITS (FK_TOP + 2)
 #define FK_ME   (FK_TOP + 3)
 #define FK_NEXT (FK_TOP + 4)
+#define FK_SPIN (FK_TOP + 5)
 
 // Globals
 // =======
@@ -8139,8 +8140,16 @@ FAR void fk_poll(Env e, DEV Term* at) {
   }
 }
 
-// A hunter that found nothing for a while sleeps until a task is boxed or
-// the drain's claims end (or a millisecond passes).
+// A hunter that found nothing for its spin (FK_SPIN ns) sleeps until a task
+// is boxed or the drain's claims end (or a millisecond passes). The spin is
+// timed, not counted (4096 empty rounds took 25 us on idle cores and 170 us
+// with 10 threads yielding), and adapts like POOL_WAIT's: a hunt whose drain
+// ended within a spin of its sleep doubles it (up to FK_IDLE_MAX), a longer
+// sleep halves it (down to FK_IDLE). A sleeper costs the drain's end its
+// wake: ocaml-nbody-imm's tails, near the fixed limit, slept ~800 times a run
+// (3% at 10 threads); a fixed 200 us cost the BFS ports up to 9% more CPU.
+#define FK_IDLE     25000
+#define FK_IDLE_MAX 1000000
 static void fk_sleep(void) {
   struct timespec ts;
   clock_gettime(CLOCK_REALTIME, &ts);
@@ -8206,6 +8215,9 @@ INLINE void fk_drop(Env e) {
 // are done).
 static void fk_help(Env e, DEV Term* sp, DEV u32* c) {
   a32_add(&fk_hungry, 1);
+  u64 spin  = e.alc[FK_SPIN] < FK_IDLE ? FK_IDLE : e.alc[FK_SPIN];
+  u64 idle  = 0;
+  u64 slept = 0;
   for (u32 n = 0; (c ? a32_load_acq(c) : a32_load_acq(&pool_done)) != 0
     && !err_seen(e.mem);) {
     Term t = fk_take(e);
@@ -8215,10 +8227,21 @@ static void fk_help(Env e, DEV Term* sp, DEV u32* c) {
       a32_add(&fk_hungry, 1);
       n = 0;
     } else if (++n % 64 == 0) {
-      n < 64 * 64 || c != NULL ? (void)sched_yield() : fk_sleep();
+      u64 now = c == NULL ? io_tick() : 0;
+      idle = n == 64 ? now : idle;
+      if (now - idle < spin) {
+        sched_yield();
+      } else {
+        slept = slept != 0 ? slept : now;
+        fk_sleep();
+      }
     } else {
       fk_relax();
     }
+  }
+  if (slept != 0) {
+    e.alc[FK_SPIN] = io_tick() - slept >= spin ? spin / 2
+      : spin < FK_IDLE_MAX ? 2 * spin : spin;
   }
   a32_sub(&fk_hungry, 1);
 }
