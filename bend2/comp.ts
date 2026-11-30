@@ -2802,6 +2802,8 @@ function seg_base(s: Seg): string[] | null {
 // (GPU time +19% on respelled queens r3).
 function segs_base(segs: Seg[], dev: Set<string>): void {
   const arms = new Map(segs.map((s) => [s.fid, seg_base(s)]));
+  // continuations a copied arm jumps to: entered right after an answer, too
+  const jumped = new Set<string>();
   for (const { fid, lines: ls } of segs) {
     const gpu = dev.has(fid);
     for (let i = ls.length; i-- > 0;) {
@@ -2836,7 +2838,9 @@ function segs_base(segs: Seg[], dev: Set<string>): void {
           "  } while (0);", "  if (wb_hit) {", ...k.params.map((p, j) =>
             `    ${lay_c(k.ks[j])} ${p} = ${j < at.length ? ws[at[j]]
               : rs[j - at.length]};`), "    WL_OPEN",
-          ...k.lines.map((x) => "    " + x), "  }}", "}"], m[1].length / 2),
+          ...k.lines.map((x) => "    " + x.replace(/^ *\/\/tail \S+$/,
+            "$& inl")),
+          "  }}", "}"], m[1].length / 2),
           ...gpu ? ["#if !DEVICE"] : [], ...ls.slice(r - 1, e), m[1] + "}",
           ...gpu ? ["#endif"] : []);
         if (gpu) {
@@ -2849,6 +2853,7 @@ function segs_base(segs: Seg[], dev: Set<string>): void {
         continue;
       }
       if (m) {
+        b && jumped.add(m[3]);
         ls.splice(i, 1, ...b ? seg_text([`if (!DEVICE && ${m[5]}) {`,
           ...b.map((x) => "  " + x.replace(/WL_RETN\(\d+\);/,
             `${own ? "WL_POPN(1); " : ""}WL_JMP(${m[3]});`)), "}",
@@ -2865,20 +2870,27 @@ function segs_base(segs: Seg[], dev: Set<string>): void {
       }
     }
   }
-  // A tail call into a tree runs the callee's answering arm itself (host
-  // only): its return is the callee's, on the same stack, so the common
+  // A tail call into a tree runs the callee's answering arms itself (host
+  // only): their return is the callee's, on the same stack, so the common
   // return of a continuation that resumes the recursion (ack_k1 into ack)
-  // takes one branch, not two. Only a callee with one answering arm of at
-  // most 48 lines: with two, a miss runs the tests again in the callee
-  // (fib_acc_k1: +8.5% cycles at every code position; respelled pascal +20%).
-  for (const { lines: ls } of segs) {
+  // takes one branch, not two. Arms of at most 48 lines. A callee with one
+  // answering arm: anywhere. With more, a miss runs a chain of tests the
+  // callee runs again, so only where the jump they save is a call: not in a
+  // continuation copied into the callee (its jump is the callee's own loop:
+  // coins +25% cycles) nor one a copied arm jumps to (respelled pascal
+  // +7%), and with the tests marked unlikely, so a miss falls through to
+  // the jump (fib_acc_k1: a taken branch less; parallel-ml fib +5.5% to
+  // -5.2%, coins -19%, runtime queens -3.7%).
+  for (const { fid, lines: ls } of segs) {
     for (let i = ls.length; i-- > 0;) {
-      const m = ls[i].match(/^( *)\/\/tail (\S+)$/);
+      const m = ls[i].match(/^( *)\/\/tail (\S+)( inl)?$/);
       const a = m && arms.get(m[2]);
-      const b = a && a.length <= 48
-        && a.filter((x) => /WL_RETN/.test(x)).length === 1 ? a : null;
-      m && ls.splice(i, 1, ...b ? seg_text(["if (!DEVICE) {",
-        ...b.map((x) => "  " + x), "}"], m[1].length / 2) : []);
+      const one = a?.filter((x) => /WL_RETN/.test(x)).length === 1;
+      const b = a && a.length <= 48 && (one || !m![3] && !jumped.has(fid))
+        ? a : null;
+      m && ls.splice(i, 1, ...b ? seg_text(["if (!DEVICE) {", ...b.map((x) =>
+        "  " + (one ? x : x.replace(/^( *(\} else )?if )\((.*)\) \{$/,
+          "$1(__builtin_expect($3, 0)) {"))), "}"], m[1].length / 2) : []);
     }
   }
 }
