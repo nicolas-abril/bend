@@ -1121,6 +1121,11 @@ function acc_def(d: Name): void {
   const { T } = tld_of(d) as Bend.Def;
   const R = ty_adt(tele_fill(T, Array(f.n).fill(DUMMY)));
   const ops = ACC_OPS[R?.k ?? ""] ?? {};
+  // the checks the walk for op does not feed, first
+  if (FL.js || f.lays.length >= WIDE || Object.keys(ops).length === 0
+    || !term_any(f.h!, (s, tail) => !tail && term_spine(s).k === d)) {
+    return;
+  }
   let op = "";
   term_any(f.h!, (s, tail) => {
     const m = term_spine(s);
@@ -1135,9 +1140,7 @@ function acc_def(d: Name): void {
   const uv = (t: HTerm) => t.$ === "Ctr" && /^(True|False)$/.test(t.k) ? t.k
     : Bend.u32_from_term(t) ?? nat_peel(t)[1];
   const w = d + "~acc";
-  if (FL.js || !op || !intr_of(op) || f.lays.length >= WIDE
-    || !term_any(f.h!, (s, tail) => !tail && term_spine(s).k === d)
-    || loop_of(d).length > 1) {
+  if (!op || !intr_of(op) || loop_of(d).length > 1) {
     return;
   }
   const go = (t: HTerm, a: HTerm, env: Map<number, Spine>): any => {
