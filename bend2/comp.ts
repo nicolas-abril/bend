@@ -3963,8 +3963,9 @@ function spin_flags(k: Name, seg: Seg, body: string[]): number[] {
 // A spin with one or two flags runs as a copy per value, each its own
 // function with the flags fixed, the spin a switch to them: clang folds the
 // arms a value rules out, which its own unswitching leaves alone in all but
-// the shortest loops (tar's pass, which picks a mode at each step: -6% cycles;
-// closures/palindrome, whose folds take a flag: -38%).
+// the shortest loops (tar's pass, which picks a mode at each step: -4% cycles;
+// closures/palindrome, whose folds take a flag: -38%). The copies stay
+// inline: as noinline functions, tar's lazy pass ran 14% more instructions.
 function spins_split(all: Seg[]): Seg[] {
   return all.flatMap((s) => {
     const sw = s.sw ?? [];
@@ -3975,15 +3976,14 @@ function spins_split(all: Seg[]): Seg[] {
       `, r${i}` + (arr_q(kd) ? `, q${i}` : "")).join("")})`;
     const cs = [...Array(1 << sw.length).keys()].map((c) => {
       const fid = `${s.fid}_u${c}`;
-      const head = s.head!.replace(/^\w+ Term \w+\(/, `SPLIT Term ${fid}(`);
-      // the flags ride the head's line: ix_cap counts the lines after it
+      const head = s.head!.replace(/^\w+ Term \w+\(/, `INLINE Term ${fid}(`);
       return { ...s, fid, head, sw: [], refs: new Set(s.refs), lines: [
-        [head + " {", ...sw.map((i, b) => `  r${i} = ${c >> b & 1};`)]
-          .join("\n"), ...s.lines.slice(1)] };
+        head + " {", ...sw.map((i, b) => `  r${i} = ${c >> b & 1};`),
+        ...s.lines.slice(1)] };
     });
     cs.forEach((c) => s.refs.add(c.fid));
-    return [{ ...s, ix: undefined, lines: [s.head + " {", `  switch (${sw.map(
-      (i, b) => `(r${i} != 0) << ${b}`).join(" | ")}) {`, ...cs.map((c, j) =>
+    return [{ ...s, lines: [s.head + " {", `  switch (${sw.map((i, b) =>
+      `(r${i} != 0) << ${b}`).join(" | ")}) {`, ...cs.map((c, j) =>
       `  ${j < cs.length - 1 ? `case ${j}` : "default"}: return ${call(c.fid)};`),
     "  }", "}"] }, ...cs];
   });
@@ -6393,7 +6393,7 @@ export function compile_book(book: Bend.Book): string {
   file_book(["main", ...RUNTIME_ADTS]);
   nv_book();
   const us = c_units();
-  const all = spins_split(us.flatMap((u) => u.segs));
+  const all = us.flatMap((u) => u.segs);
   const clos = us.flatMap((u) => [...u.clos]);
   const edges = all.flatMap((s) => [...s.refs].map((r) => [s.fid, r]));
   const reach = (from: string[]) => graph_close(new Set(from), edges);
@@ -6408,6 +6408,8 @@ export function compile_book(book: Bend.Book): string {
   segs_base(segs, dev);
   hot_cap([...spins, ...segs]);
   ix_cap([...spins, ...segs]);
+  // split last: the caps size and trim the spin as one, its copies after
+  spins.splice(0, spins.length, ...spins_split(spins));
   const tabs = c_header(segs, clos);
   // a spin may call one defined after it
   const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
@@ -6876,7 +6878,6 @@ using namespace metal;
 // The host lets clang decide, but for a long F32 loop (emit_native).
 #if DEVICE
 #define DFAR       FAR
-#define SPLIT      INLINE
 #define LOCK(l)
 #define UNLOCK(l)
 #define WL_CASE(F) case F: {
@@ -6885,7 +6886,6 @@ using namespace metal;
 #define WL_DYN     WL_JMP
 #else
 #define DFAR       INLINE
-#define SPLIT      FAR
 #define LOCK(l)    while (__atomic_exchange_n(&(l), 1, __ATOMIC_ACQUIRE)) {}
 #define UNLOCK(l)  __atomic_store_n(&(l), 0, __ATOMIC_RELEASE)
 #define WL_FN      FAR PRESERVE(preserve_none) Term
