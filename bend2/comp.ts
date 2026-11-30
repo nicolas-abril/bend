@@ -1792,9 +1792,20 @@ function cf_call(t: any): any | null {
 
 // A closed call's value, as a constant term, or null. Only what is read is
 // evaluated, one weak head at a time, so a shared result is not expanded.
+// The evaluator is pure and fuel only falls, so a call that failed fails
+// again: it answers null at once and spends what it would have spent,
+// its unfoldings or all the fuel there is, whichever is less (cfno holds
+// one more than the fuel for a call that ran out). A call cf_low proves
+// needs more unfoldings than the fuel is not run either.
 function cf_eval(t: any): any | null {
   const n = Math.min(CF_FUEL, FL.cffuel);
-  let fuel = n, nodes = CF_NODES;
+  const key = Bend.term_key(t);
+  const no = FL.cfno.get(key) ?? (cf_low(t) > n ? n + 1 : undefined);
+  if (no !== undefined) {
+    FL.cffuel -= Math.min(no, n);
+    return null;
+  }
+  let fuel = n, nodes = CF_NODES, out = true;
   const tlds = new Proxy(FL.book.tlds, { get: (o, k) => {
     const d = o[k as Name];
     if (--fuel < 0 || (d?.$ === "Def" && (d.u || (nodes -= cf_nodes(d)) < 0))) {
@@ -1860,12 +1871,76 @@ function cf_eval(t: any): any | null {
     return xs.every((x) => x) ? Bend.Ctr(s.k, xs) : null;
   };
   try {
-    return go(Bend.term_higher(t));
+    const v = go(Bend.term_higher(t));
+    v === null && FL.cfno.set(key, n - fuel);
+    return v;
   } catch (x) {
+    x === CF_OUT && FL.cfno.set(key, n - fuel);
     return null;
   } finally {
     FL.cffuel -= n - Math.max(fuel, 0);
   }
+}
+
+// A lower bound on the unfoldings a closed Nat sum, product or difference
+// of literals takes to read in full (cf_eval reads a Nat to its end), from
+// Base's unary definitions (CF_ARITH, checked once): an add unfolds once
+// for each Succ of its left side and once more, a mul once for each of its
+// left side, and once more, and it adds its right side as often. Every
+// Succ is read, so each side is read in full, but sub's right side only
+// when the left is larger. A def without parameters adds its unfolding.
+// The fuel runs out before the node cap: these defs are small. 0 when t is
+// not such a term.
+const CF_ARITH: Record<Name, string> = {
+  "Nat.add": "Zero(\\0,Succ(\\\\Succ(((Nat.add 0) 1)),!))",
+  "Nat.mul": "Zero(\\Nat0,Succ(\\\\((Nat.add 1) ((Nat.mul 0) 1)),!))",
+  "Nat.sub": "Zero(\\Nat0,Succ(\\Zero(Succ(0),Succ(\\((Nat.sub 0) 1),!)),!))",
+};
+
+function cf_low(t: any): number {
+  const sk = (t: any): string => t.$ === "Ann" ? sk(t.x)
+    : t.$ === "Lam" ? "\\" + sk(t.f) : t.$ === "Mat" ? `${t.k}(${sk(t.h)},${sk(t.m)})`
+    : t.$ === "App" ? `(${sk(t.f)} ${sk(t.x)})` : t.$ === "Var" ? `${t.i}`
+    : t.$ === "Ref" ? t.k : t.$ === "Lit" ? t.k + t.v : t.$ === "Efq" ? "!"
+    : t.$ === "Ctr" ? `${t.k}(${t.x.map(sk)})` : "?";
+  FL.cfok ??= Object.keys(CF_ARITH).every((k) => {
+    const d = tld_of(k);
+    return d?.$ === "Def" && d.e && !d.u && cf_nodes(d) * CF_FUEL < CF_NODES / 2
+      && sk(d.e) === CF_ARITH[k];
+  });
+  let nodes = 0;
+  // [value, unfoldings] or null
+  const go = (t: any, deep: number): [bigint, bigint] | null => {
+    for (; t.$ === "Ann"; t = t.x);
+    if (t.$ === "Lit") {
+      return t.k === "Nat" ? [BigInt(t.v), 0n] : null;
+    }
+    if (t.$ === "Ctr" && (t.k === "Zero" || t.k === "Succ")) {
+      const r = t.k === "Zero" ? [0n, 0n] as [bigint, bigint] : go(t.x[0], deep);
+      return r && [r[0] + BigInt(t.k === "Succ"), r[1]];
+    }
+    const m = deep < 16 ? cf_spine(t) : null;
+    const d = m && tld_of(m.k) as Bend.Def;
+    if (m && m.xs.length === 0 && d.e && !d.u) {
+      nodes += cf_nodes(d);
+      const r = go(d.e, deep + 1);
+      return r && [r[0], r[1] + 1n];
+    }
+    const [a, b] = m && m.xs.length === 2 && m.k in CF_ARITH
+      ? m.xs.map((x) => go(x, deep)) : [null, null];
+    if (!a || !b) {
+      return null;
+    }
+    const [[va, pa], [vb, pb]] = [a, b];
+    return m!.k === "Nat.add" ? [va + vb, va + 1n + pa + pb]
+      : m!.k === "Nat.mul" ? [va * vb, va + 1n + va * (vb + 1n) + pa
+        + (va > 0n ? pb : 0n)]
+      : [va > vb ? va - vb : 0n, (va < vb ? va : vb) + 1n + pa
+        + (va > vb ? pb : 0n)];
+  };
+  const r = FL.cfok ? go(t, 0) : null;
+  return r && nodes < CF_NODES / 2 ? Number(r[1] < 1n << 40n ? r[1] : 1n << 40n)
+    : 0;
 }
 
 // Clo
@@ -2247,6 +2322,8 @@ function file_new(book: Bend.Book, js: boolean) {
     cfk: new Map<string, Name | null>(),
     cffuel: CF_ALL,
     cfn: new Map<Bend.Def, number>(),
+    cfno: new Map<string, number>(),
+    cfok: undefined as boolean | undefined,
     cfh: new Map<Name, HTerm>(),
     clos: new Map<Name, Map<string, Name | null>>(),
     clo_of: new Map<Name, { src: Name; n: number; from: Name }>(),
