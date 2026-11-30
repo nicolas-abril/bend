@@ -1159,6 +1159,7 @@ function file_new(book: Bend.Book, js: boolean) {
     flats: new Map<Name, boolean>(),
     inner: new Set<Name>(),
     nests: new Map<Name, number>(),
+    bigs: new Map<Name, boolean>(),
     funs: new Map<Name, Fun>(),
     nodes: new Map<Name, Lay>(),
     lays: new Map<string, Lay>(),
@@ -2093,7 +2094,8 @@ function emit_spin(sc: Scope, ck: Spine): Val {
     ++n > HOT_SIZE || y.$ === "Ref" && y.k !== d && !intr_of(y.k)
       && flat_of(y.k) && big(y.k));
   const hot = loop_of(sc.def).length > 0 && loop_of(k).length === 0
-    && FL.sites.get(k)! > 1 && big(k) || nest_of(k) === 1
+    && FL.sites.get(k)! > 1 && memo(FL.bigs, k, () => big(k))
+    || nest_of(k) === 1
     && (loop_of(sc.def).length > 0 || inner_of().has(sc.def)) ? "HOT " : "";
   block(sc, `${hot}if (${name}(${["e", o, ...xs].join(", ")}) == 0) {`, () =>
     file_push(sc, "return 0;"));
