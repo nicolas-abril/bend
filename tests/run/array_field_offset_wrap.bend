@@ -1,6 +1,6 @@
-# the cells of a three-word element sit at its index's offsets: sets and
-# gets at indices past 2^32 - 8 wrap (masked by the size) before the field
-# offset is added, in loops (where the offsets fold into the loads) and once
+# three-word elements set and got at indices past 2^32 - 8: an index
+# wraps (masked by the array's size) before a field's offset is added,
+# in a loop and once
 import Base
 
 type V3 is Data:
