@@ -5753,18 +5753,30 @@ INLINE Term term_word(Env e, Term w) {
     return term_blk(0, 0, n); \
   }
 
-INLINE DEV u32a* blk_ptr(DEV u64* H, u64 loc, u32 i) {
+// A cell index is a u64 on the CPU: an index is below 2^31 (a block's
+// class has 5 bits), so a field's offset added to it never wraps, and clang
+// folds it into the load (one add per element, not a mov and a bfi per
+// field). The M4's E-cores run fewer register writes per cycle when most go
+// to registers of one parity, which a loop's allocation decides: the pairs
+// cost ocaml-nbody-imm's leaf loop 7% there.
+#if DEVICE
+typedef u32 BlkIx;
+#else
+typedef u64 BlkIx;
+#endif
+
+INLINE DEV u32a* blk_ptr(DEV u64* H, u64 loc, BlkIx i) {
   return (DEV u32a*)(H + loc) + i;
 }
 
-INLINE Term blk_read(DEV u64* H, bool arr, u64 loc, u32 i) {
+INLINE Term blk_read(DEV u64* H, bool arr, u64 loc, BlkIx i) {
   if (arr) {
     return H[loc + i];
   }
   return (u64)*blk_ptr(H, loc, i);
 }
 
-INLINE void blk_write(DEV u64* H, bool arr, u64 loc, u32 i, Term v) {
+INLINE void blk_write(DEV u64* H, bool arr, u64 loc, BlkIx i, Term v) {
   if (arr) {
     H[loc + i] = v;
   } else {
