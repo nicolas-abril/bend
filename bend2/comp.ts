@@ -873,8 +873,9 @@ function mat_arms(t: HTerm) {
   return { arms, end };
 }
 
+// Which levels of x answer for themselves does not hang on self: the walk
+// is kept with x (FL.wlits) and each call re-forms its own rows from it.
 function mat_lits(x: HTerm, k: Name, self: HTerm): Row[] {
-  const ws: Row[] = [];
   const back = (bits: number, val: number) => (ps: HTerm[]) => {
     let w = ps.length === 2 ? Bend.Ctr("WCon", ps) : ps[0];
     for (let i = bits - 1; i >= 0; i--) {
@@ -882,36 +883,60 @@ function mat_lits(x: HTerm, k: Name, self: HTerm): Row[] {
     }
     return Bend.Ctr(k, [w]);
   };
-  const walk = (t: HTerm, bits: number, val: number,
-    cov: ((w: HTerm) => HTerm) | null) => {
-    const h = mat_arms(t).arms[0]?.[1];
-    if (h && bits === 32) {
-      ws.push([h, bits, val, 0]);
-      return;
+  const plan = memo(memo(FL.wlits, x, () => new Map()), k, () => {
+    const ws: [HTerm, number, number, number][] = [];
+    const walk = (t: HTerm, bits: number, val: number,
+      cov: ((w: HTerm) => HTerm) | null) => {
+      const h = mat_arms(t).arms[0]?.[1];
+      if (h && bits === 32) {
+        ws.push([h, bits, val, 0]);
+        return;
+      }
+      const { arms, end } = mat_arms(h ?? t);
+      const inst = (w: HTerm) => (h ? (w as Of<"Ctr">).x : [w])
+        .reduce((f, a) => Bend.term_apply(f, a), end);
+      const w = arms.length < 2 && cov
+        && Bend.Ctr("WCon", [probe("b"), probe("t")]) as HTerm;
+      const own = arms.length < 2 && !(w && term_same(cov!(w), inst(w)));
+      const sub = own ? inst : cov;
+      for (const [c, a] of arms) {
+        walk(a, bits + 1, val + (c === "True" ? 2 ** bits : 0), sub && ((v) =>
+          sub(Bend.Ctr("WCon", [Bend.Ctr(c, []), v]))));
+      }
+      if (own) {
+        ws.push([end, bits, val, h ? 2 : 1]);
+      }
+    };
+    walk(mat_arms(x).arms[0][1], 0, 0, null);
+    return ws;
+  });
+  return plan.map(([a, bits, val, n]): Row => {
+    if (n === 0) {
+      return [a, bits, val, 0];
     }
-    const { arms, end } = mat_arms(h ?? t);
-    const inst = (w: HTerm) => (h ? (w as Of<"Ctr">).x : [w])
-      .reduce((f, a) => Bend.term_apply(f, a), end);
-    const w = arms.length < 2 && cov
-      && Bend.Ctr("WCon", [probe("b"), probe("t")]) as HTerm;
-    const own = arms.length < 2 && !(w && term_same(cov!(w), inst(w)));
-    const sub = own ? inst : cov;
-    for (const [c, a] of arms) {
-      walk(a, bits + 1, val + (c === "True" ? 2 ** bits : 0), sub && ((v) =>
-        sub(Bend.Ctr("WCon", [Bend.Ctr(c, []), v]))));
-    }
-    if (own) {
-      const [arm, flds] = arm_self(end, h ? 2 : 1, self, back(bits, val));
-      ws.push([arm, bits, val, flds]);
-    }
-  };
-  walk(mat_arms(x).arms[0][1], 0, 0, null);
-  return ws;
+    const [arm, flds] = arm_self(a, n, self, back(bits, val));
+    return [arm, bits, val, flds];
+  });
 }
 
+// An arm in which no node is re-formed comes out as it went in, whatever
+// self is: its walk is kept with the arm (FL.selfs), with the node back
+// built for each length of ps it compared against, and a later call whose
+// back builds the same nodes takes it (mat_rows, mat_lits and emit_match
+// ask again for the same arms in every round).
 function arm_self(arm: HTerm, n: number, self: HTerm,
   back: (ps: HTerm[]) => HTerm): [HTerm, number] {
+  const was = FL.selfs.get(arm)?.find((w) => w.n === n && w.bks.every(([l,
+    t]) => term_same(back(w.ps.slice(0, l)), t)));
+  const [ps, out, b, on] = was ? [was.ps, arm, was.b, was.on]
+    : arm_walk(arm, n, self, back);
+  return ps.length < n || on.includes(true) ? [out, n] : [b, 0];
+}
+
+function arm_walk(arm: HTerm, n: number, self: HTerm,
+  back: (ps: HTerm[]) => HTerm): [Of<"Var">[], HTerm, HTerm, boolean[]] {
   const ps: Of<"Var">[] = [];
+  const bks: [number, HTerm][] = [];
   // ps only grows, so back's node is built once per length
   let bk = self, bn = 0;
   const go = (t: HTerm, top: boolean): HTerm => {
@@ -922,7 +947,7 @@ function arm_self(arm: HTerm, n: number, self: HTerm,
       return s;
     }
     if (s.$ === "Ctr" && ps.length && term_same(s, bn === ps.length ? bk
-      : (bn = ps.length, bk = back(ps)))) {
+      : (bn = ps.length, bk = back(ps), bks.push([bn, bk]), bk))) {
       return self;
     }
     if (lam || s.$ === "Let") {
@@ -951,8 +976,11 @@ function arm_self(arm: HTerm, n: number, self: HTerm,
   };
   const out = go(arm, true);
   const b = ps.reduce((t) => term_open(Bend.term_strip(t) as Of<"Lam">).b, out);
-  return ps.length < n || ps.some((p) => rest_use([b], p) > 0)
-    ? [out, n] : [b, 0];
+  const on = ps.map((p) => rest_use([b], p) > 0);
+  if (out === arm) {
+    memo(FL.selfs, arm, () => []).push({ n, ps, bks, b, on });
+  }
+  return [ps, out, b, on];
 }
 
 function mat_rows(sc: Scope, x: HTerm, ty: HTerm | null, self: HTerm) {
@@ -1191,6 +1219,9 @@ function file_new(book: Bend.Book, js: boolean) {
     fids: new Set<Name>(),
     effs: new Map<string, [string, string]>(),
     hold: new Map<string, boolean>(),
+    wlits: new WeakMap<HTerm, Map<Name, [HTerm, number, number, number][]>>(),
+    selfs: new WeakMap<HTerm, { n: number; ps: Of<"Var">[]; bks: [number, HTerm][];
+      b: HTerm; on: boolean[] }[]>(),
   };
 }
 
