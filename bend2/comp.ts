@@ -5020,8 +5020,9 @@ function leaf_defer(segs: Seg[], spins: Seg[], dev: Set<string>): void {
   const named = new Map<Seg, Set<string>[]>();
   const called = (s: Seg, from: number): Set<string> => memo(named, s, () =>
     [0, 1].map((j) => new Set(s.lines.slice(j).flatMap((l) =>
-      [...l.matchAll(/(\w+)\(/g)].flatMap(([, w]) =>
-        [...w.matchAll(/spin_|lane_/g)].map((m) => w.slice(m.index)))))))[from];
+      !/spin_|lane_/.test(l) ? []
+        : [...l.matchAll(/(\w+)\(/g)].flatMap(([, w]) =>
+          [...w.matchAll(/spin_|lane_/g)].map((m) => w.slice(m.index)))))))[from];
   const calls = (ss: Seg[], f: string) => ss.some((s) => s.fid !== f
     && called(s, 0).has(f));
   const loops = (s: Seg) => s.lines.some((l) => /\bWL_SPIN\b/.test(l));
@@ -5030,9 +5031,15 @@ function leaf_defer(segs: Seg[], spins: Seg[], dev: Set<string>): void {
   const heavy = new Map<string, boolean>();
   const runs = (s: Seg): boolean => heavy.get(s.fid) ?? (heavy.set(s.fid,
     false), heavy.set(s.fid, loops(s) || inner(s).some(runs)).get(s.fid)!);
-  const leaves = new Set(spins.filter((s) => calls(segs, s.fid)
-    && !calls(spins, s.fid) && loops(s) && inner(s).some(runs))
-    .map((s) => s.fid));
+  // a leaf: a spin a segment calls, no spin calls, that loops over a
+  // spin that runs; tested only for the spins the pattern below names
+  const byFid = new Map(spins.map((s) => [s.fid, s]));
+  const leaf = new Map<string, boolean>();
+  const isLeaf = (f: string) => memo(leaf, f, () => {
+    const s = byFid.get(f);
+    return !!s && calls(segs, f) && !calls(spins, f) && loops(s)
+      && inner(s).some(runs);
+  });
   const pure = (l: string) => /^(\} else )?if \(.*\) \{$|^\}( else \{)?$|^(Term|u32|u64) _\w+ = [^;]*;$/
     .test(l.trim()) && [...l.matchAll(/\b(\w+)\(/g)].every(([, f]) =>
     /^(U32_BIN|if|nat_\w+|u64|u32)$/.test(f));
@@ -5041,7 +5048,7 @@ function leaf_defer(segs: Seg[], spins: Seg[], dev: Set<string>): void {
     for (let i = 0; i < h.lines.length; i += 1) {
       const m = h.lines[i].match(/^(\s*)Term (_o_\d+)\[\d+\];$/);
       const c = h.lines[i + 1]?.match(/^\s*if \((spin_\w+)\(e, (_o_\d+), /);
-      if (!m || !c || c[2] !== m[2] || !leaves.has(c[1])
+      if (!m || !c || c[2] !== m[2] || !isLeaf(c[1])
         || !h.lines.slice(0, i).every(pure) || h.lines.slice(0, i).some((l) =>
           h.params.some((p) => l.trim().startsWith(p + " = ")))) {
         continue;
