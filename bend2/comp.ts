@@ -2856,9 +2856,10 @@ function c_header(segs: Seg[], clos: string[]): string {
 // runs a loop, a grow thread would run the whole leaf while the other
 // threads wait for the turn to end. So a grow defers the leaf: the segment
 // returns a task that reruns it in sequence (fk_defer), dealt to the next
-// drain like any task. The rerun must repeat what precedes the call, so
-// that is only matches and arithmetic on the segment's own words. The spin
-// and the code in sequence are as they were (Lazy forks).
+// drain like any task. The rerun repeats what precedes the deferral, so
+// that is only matches and arithmetic on the segment's own words; calls
+// that lead straight to the leaf come after it, and run once. The spin and
+// the code in sequence are as they were (Lazy forks).
 function leaf_defer(segs: Seg[], spins: Seg[], dev: Set<string>): void {
   const forks = new Set(segs.filter((s) => s.lines.some((l) =>
     l.includes("WL_FKNOTE("))).map((s) => s.def));
@@ -2890,26 +2891,47 @@ function leaf_defer(segs: Seg[], spins: Seg[], dev: Set<string>): void {
   const pure = (l: string) => /^(\} else )?if \(.*\) \{$|^\}( else \{)?$|^(Term|u32|u64) _\w+ = [^;]*;$/
     .test(l.trim()) && [...l.matchAll(/\b(\w+)\(/g)].every(([, f]) =>
     /^(U32_BIN|if|nat_\w+|u64|u32)$/.test(f));
+  const OUT = /^\s*Term (_o_\d+)\[\d+\];$/;
+  const CALL = /^\s*(?:HOT )?if \(spin_\w+\(e, (_o_\d+),.*\) == 0\) \{$/;
+  const DECL = /^\s*\w+ _\w+ = [^;{}]*;$/;
   for (const h of segs.filter((h) => forks.has(h.def) && !dev.has(h.fid)
     && h.frame === null)) {
     for (let i = 0; i < h.lines.length; i += 1) {
       const m = h.lines[i].match(/^(\s*)Term (_o_\d+)\[\d+\];$/);
       const c = h.lines[i + 1]?.match(/^\s*if \((spin_\w+)\(e, (_o_\d+), /);
-      if (!m || !c || c[2] !== m[2] || !isLeaf(c[1])
-        || !h.lines.slice(0, i).every(pure) || h.lines.slice(0, i).some((l) =>
-          h.params.some((p) => l.trim().startsWith(p + " = ")))) {
+      if (!m || !c || c[2] !== m[2] || !isLeaf(c[1])) {
+        continue;
+      }
+      // the grow defers before the calls and reads that lead straight to
+      // the leaf (isPrime(i) in go(n, i, 0, isPrime(i))): they run once, in
+      // the rerun, so they need not be pure
+      let j = i;
+      for (let k = i; k > 0; ) {
+        const o = k >= 4 ? h.lines[k - 4].match(OUT)?.[1] : undefined;
+        if (o !== undefined && h.lines[k - 3].match(CALL)?.[1] === o
+          && h.lines[k - 2].trim() === "return 0;"
+          && h.lines[k - 1].trim() === "}") {
+          j = k -= 4;
+        } else if (DECL.test(h.lines[k - 1])) {
+          k -= 1;
+        } else {
+          break;
+        }
+      }
+      if (!h.lines.slice(0, j).every(pure) || h.lines.slice(0, j).some((l) =>
+        h.params.some((p) => l.trim().startsWith(p + " = ")))) {
         continue;
       }
       const lf = h.fid + "_lf";
-      h.lines.splice(i, 0, `${m[1]}if (!DEVICE && !seq) {`,
+      h.lines.splice(j, 0, `${m[1]}if (!DEVICE && !seq) {`,
         `${m[1]}  Term _lw[] = { ${h.params.join(", ") || 0} };`,
         `${m[1]}  Term _lt = fk_defer(e, sp, ${lf}, _lw);`,
         `${m[1]}  if (_lt != 0) {`, `${m[1]}    return _lt;`, `${m[1]}  }`,
         `${m[1]}}`);
       h.refs.add(lf);
       // no ref back: a rerun in sequence forks no task, so its id is nofk
-      const seg = seg_new("", h.ret, h.ks.map((k, j) =>
-        val_new([`_lp_${j}`], { ks: [k], arms: null })));
+      const seg = seg_new("", h.ret, h.ks.map((kd, n) =>
+        val_new([`_lp_${n}`], { ks: [kd], arms: null })));
       seg.fid = lf;
       seg.lines = ["seq |= 1;", `WL_JMP(${h.fid});`];
       segs.push(seg);
