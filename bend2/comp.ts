@@ -37,6 +37,8 @@ type Seg = {
   fork: boolean;
   native: boolean;
   head?: string;
+  // a two-copy spin: the mask-free copy's lines, right after the head
+  ix?: number;
 };
 
 type Spine = {
@@ -2363,7 +2365,8 @@ function emit_native(sc: Scope, k: Name): string {
       ...seg_text(top, 2), ...loop(bare, 3), "      return 1;", "    }", "  }",
       ...top, ...loop(seg, 1), "  return 1;", "}");
     }
-    FL.unit!.segs.push({ ...seg, head, lines: [head + " {", ...text] });
+    FL.unit!.segs.push({ ...seg, head, lines: [head + " {", ...text],
+      ix: text.length - top.length - loop(seg, 1).length - 2 });
   }));
   return seg_ref(sc, name);
 }
@@ -2403,6 +2406,27 @@ const IX_RUN = 16;
 const IX_ANY: Iv = { lo: "0ull", hi: IX_MAX };
 
 const IX_INL = 32;
+
+const IX_HOST = 8192;
+
+// A function past IX_HOST lines, with the spins it inlines (HOT calls),
+// runs their loops masked: the copies doubled the code clang allocates
+// registers over, and tar's inflate block, 10k lines with them (46% copies),
+// spilled the heap base in its decode loop (+7% instructions).
+function ix_cap(segs: Seg[]): void {
+  const by = new Map(segs.map((s) => [s.fid, s]));
+  const hot = (x: string) => by.get(/^\s*HOT if \((\w+)\(/.exec(x)?.[1] ?? "");
+  const size = new Map<Seg, number>();
+  const grow = (s: Seg): number => memo(size, s, () => (size.set(s, 0),
+    s.lines.reduce((n, x) => n + x.split("\n").length + (hot(x) ? grow(hot(x)!)
+      : 0), 0)));
+  const big = new Set<Seg>();
+  const mark = (s: Seg): void => {
+    big.has(s) || (big.add(s), s.lines.forEach((x) => hot(x) && mark(hot(x)!)));
+  };
+  segs.filter((s) => grow(s) > IX_HOST).forEach(mark);
+  big.forEach((s) => s.ix && s.lines.splice(1, s.ix));
+}
 
 function ix_tmp(ex: string): string {
   const ix = FL.ix!;
@@ -3354,6 +3378,7 @@ export function compile_book(book: Bend.Book): string {
   const dev = reach([...[...FL.bangs].map(seg_fid), ...wide ? clos : []]);
   const segs = all.filter((s) => !s.native && live.has(s.fid));
   const spins = all.filter((s) => s.native && live.has(s.fid));
+  ix_cap([...spins, ...segs]);
   const tabs = c_header(segs, clos);
   // a spin may call one defined after it
   const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
