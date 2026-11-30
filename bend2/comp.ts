@@ -1612,7 +1612,7 @@ function cf_book(roots: Name[]): void {
       FL.funs.has(k) ? fun_of(k).h = Bend.term_higher(e)
         : FL.cfh.set(k, Bend.term_higher(e));
     }
-    clo_vars(e, (y) => y.$ === "Ref" && todo.push(y.k));
+    clo_refs(e, todo);
   }
 }
 
@@ -1861,7 +1861,7 @@ function clo_book(roots: Name[]): void {
     const strip = (t: any): any => t.$ === "Ann" ? strip(t.x) : t;
     if (tld.e && !lt_any(tld.e, (t) => t.$ === "App"
       && (strip(t.f).$ === "Lam" || strip(t.x).$ === "Lam"))) {
-      clo_vars(tld.e, (y) => y.$ === "Ref" && todo.push(y.k));
+      clo_refs(tld.e, todo);
       continue;
     }
     const c: CloDef = { d: k, env: [], hit: false };
@@ -1869,8 +1869,28 @@ function clo_book(roots: Name[]): void {
     if (c.hit) {
       f.h = Bend.term_higher(e);
     }
-    clo_vars(e, (y) => y.$ === "Ref" && todo.push(y.k));
+    clo_refs(e, todo);
   }
+}
+
+// Pushes the Ref names of an LTerm, types included, as a walk of every node
+// pushing each Ref would leave them to pops: each name once, ordered by its
+// last occurrence. The walk runs backwards and passes a shared node once.
+function clo_refs(t: any, todo: Name[]): void {
+  const seen = new Set<object>();
+  const ks = new Set<Name>();
+  const go = (t: any): void => {
+    if (t && typeof t === "object" && !seen.has(t)) {
+      seen.add(t);
+      const js = Object.keys(t);
+      for (let i = js.length - 1; i >= 0; i--) {
+        js[i] !== "s" && go(t[js[i]]);
+      }
+      t.$ === "Ref" && ks.add(t.k);
+    }
+  };
+  go(t);
+  todo.push(...[...ks].reverse());
 }
 
 // Every node of an LTerm, types included.
@@ -5964,26 +5984,36 @@ function c_header(segs: Seg[], clos: string[]): string {
 
 // Continuations alike but for their locals' names and their own id (WL_SEQ
 // names it) are one segment: a return through one target predicts.
-function segs_fuse(segs: Seg[], dev: Set<string>): Seg[] {
+// A segment's code with its locals renumbered, kept across rounds until a
+// round renames an id in its lines.
+function segs_fuse(segs: Seg[], dev: Set<string>,
+  keys = new Map<Seg, string>()): Seg[] {
   const seen = new Map<string, string>();
   const dup = new Map<string, string>();
   const to = (w: string) => dup.get(w) ?? w;
   for (const s of segs.filter((s) => s.frame !== null)) {
-    const ids = new Map<string, number>();
-    dup.set(s.fid, memo(seen, [...seg_take(s), s.spin, ...s.lines].join("\n")
-      .replace(/\b(_\w*_\d+|FID_\w+)\b/g, (m) => m === s.fid ? ""
-        : m[0] === "F" ? m : "_" + memo(ids, m, () => ids.size)),
-    () => s.fid));
+    dup.set(s.fid, memo(seen, memo(keys, s, () => {
+      const ids = new Map<string, number>();
+      return [...seg_take(s), s.spin, ...s.lines].join("\n")
+        .replace(/\b(_\w*_\d+|FID_\w+)\b/g, (m) => m === s.fid ? ""
+          : m[0] === "F" ? m : "_" + memo(ids, m, () => ids.size));
+    }), () => s.fid));
     if (dev.has(s.fid)) {
       dev.add(to(s.fid));
     }
   }
   const out = segs.filter((s) => to(s.fid) === s.fid);
   for (const s of out) {
-    s.lines = s.lines.map((l) => l.replace(/\bFID_\w+/g, to));
+    let moved = false;
+    s.lines = s.lines.map((l) => {
+      const r = l.includes("FID_") ? l.replace(/\bFID_\w+/g, to) : l;
+      moved ||= r !== l;
+      return r;
+    });
+    moved && keys.delete(s);
     s.refs = new Set([...s.refs].map(to));
   }
-  return out.length < segs.length ? segs_fuse(out, dev) : out;
+  return out.length < segs.length ? segs_fuse(out, dev, keys) : out;
 }
 
 // A grow runs what precedes a fork on few threads; where a def that forks
