@@ -6278,20 +6278,24 @@ function leaf_defer(segs: Seg[], spins: Seg[], dev: Set<string>): void {
       }
       // the grow defers before the calls and reads that lead straight to
       // the leaf (isPrime(i) in go(n, i, 0, isPrime(i))): they run once, in
-      // the rerun, so they need not be pure
-      let j = i;
-      for (let k = i; k > 0; ) {
+      // the rerun, so they need not be pure; a run with no call leaves the
+      // deferral at the leaf
+      let k = i;
+      let crossed = false;
+      while (k > 0) {
         const o = k >= 4 ? h.lines[k - 4].match(OUT)?.[1] : undefined;
         if (o !== undefined && h.lines[k - 3].match(CALL)?.[1] === o
           && h.lines[k - 2].trim() === "return 0;"
           && h.lines[k - 1].trim() === "}") {
-          j = k -= 4;
+          k -= 4;
+          crossed = true;
         } else if (DECL.test(h.lines[k - 1])) {
           k -= 1;
         } else {
           break;
         }
       }
+      const j = crossed ? k : i;
       if (!h.lines.slice(0, j).every(pure) || h.lines.slice(0, j).some((l) =>
         h.params.some((p) => l.trim().startsWith(p + " = ")))) {
         continue;
