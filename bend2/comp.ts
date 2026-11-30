@@ -144,8 +144,6 @@ const EXACT = { fround: Math.fround, imul: Math.imul };
 const ROWS = new Map<string, (...xs: unknown[]) => Cell>();
 
 const SPIN_FAR = 8192;
-// spins_split's least lines, a spin and the spins it calls
-const SPLIT_MIN = 2000;
 
 const HOT_SIZE = 1024;
 
@@ -3726,21 +3724,15 @@ function spin_flags(k: Name, seg: Seg, body: string[]): number[] {
         `^\\s*(?:\\w+ )?${p} = r${i};$|^\\s*r${i} = ${p};$`).test(l)) ? [i] : []);
 }
 
-// A long spin with one or two flags runs as a copy per value, each its own
+// A spin with one or two flags runs as a copy per value, each its own
 // function with the flags fixed, the spin a switch to them: clang folds the
-// arms a value rules out, which its own unswitching leaves to short loops
-// (a pass that picked a mode at each step: -8% cycles as one loop a mode).
-// Long: SPLIT_MIN lines with the spins it calls, which clang inlines.
+// arms a value rules out, which its own unswitching leaves alone in all but
+// the shortest loops (tar's pass, which picks a mode at each step: -6% cycles;
+// closures/palindrome, whose folds take a flag: -38%).
 function spins_split(all: Seg[]): Seg[] {
-  const by = new Map(all.filter((s) => s.native).map((s) => [s.fid, s]));
-  const size = (f: string, seen: Set<string>): number => {
-    const s = by.get(f);
-    return !s || seen.has(f) ? 0 : (seen.add(f), [...s.refs].reduce((n, r) =>
-      n + size(r, seen), s.lines.length));
-  };
   return all.flatMap((s) => {
     const sw = s.sw ?? [];
-    if (sw.length === 0 || sw.length > 2 || size(s.fid, new Set()) < SPLIT_MIN) {
+    if (sw.length === 0 || sw.length > 2) {
       return [s];
     }
     const call = (f: string) => `${f}(e, o${s.ks.map((kd, i) =>
