@@ -41,6 +41,7 @@ type Seg = {
   st: number[];
   pre: string[];
   lane?: Name;
+  sw?: number[];
 };
 
 type Spine = {
@@ -143,6 +144,8 @@ const EXACT = { fround: Math.fround, imul: Math.imul };
 const ROWS = new Map<string, (...xs: unknown[]) => Cell>();
 
 const SPIN_FAR = 8192;
+// spins_split's least lines, a spin and the spins it calls
+const SPLIT_MIN = 2000;
 
 const HOT_SIZE = 1024;
 
@@ -3696,7 +3699,8 @@ function emit_native(sc: Scope, k: Name, to?: Name,
       `, ${lay_c(kd)} r${i}` + (arr_q(kd) ? `, u64 q${i}` : "")).join("")}${
       to ? fun_of(to).lays.flatMap((l) => l.ks).map((kd, i) =>
         `, THR ${lay_c(kd)}* lq${i}`).join("") : ""})`;
-    FL.unit!.segs.push({ ...seg, head, lines: [head + " {", ...body] });
+    FL.unit!.segs.push({ ...seg, head, lines: [head + " {", ...body],
+      sw: to || FL.js || !seg.spin ? [] : spin_flags(k, seg, body) });
     const st = [...seg.st].map((x) => x ?? 0);
     if (to) {
       far && fact_add("lane", k);
@@ -3706,6 +3710,54 @@ function emit_native(sc: Scope, k: Name, to?: Name,
     }
   }));
   return seg_ref(sc, name);
+}
+
+// The Bool words of a spin's parameters that every self call hands on as
+// they are (st 1, and 8 at most: a put), and that its body reads:
+// spins_split's flags.
+function spin_flags(k: Name, seg: Seg, body: string[]): number[] {
+  const bits = fun_of(k).lays.flatMap((l) => {
+    const b = lay_bits(l);
+    return l.ks.map((_, j) => b[j] ?? 0);
+  });
+  return bits.length !== seg.ks.length ? [] : seg.params.flatMap((p, i) =>
+    bits[i] === 1 && (seg.st[i] & 7) === 1 && body.some((l) =>
+      new RegExp(`\\b${p}\\b`).test(l) && !new RegExp(
+        `^\\s*(?:\\w+ )?${p} = r${i};$|^\\s*r${i} = ${p};$`).test(l)) ? [i] : []);
+}
+
+// A long spin with one or two flags runs as a copy per value, each its own
+// function with the flags fixed, the spin a switch to them: clang folds the
+// arms a value rules out, which its own unswitching leaves to short loops
+// (a pass that picked a mode at each step: -8% cycles as one loop a mode).
+// Long: SPLIT_MIN lines with the spins it calls, which clang inlines.
+function spins_split(all: Seg[]): Seg[] {
+  const by = new Map(all.filter((s) => s.native).map((s) => [s.fid, s]));
+  const size = (f: string, seen: Set<string>): number => {
+    const s = by.get(f);
+    return !s || seen.has(f) ? 0 : (seen.add(f), [...s.refs].reduce((n, r) =>
+      n + size(r, seen), s.lines.length));
+  };
+  return all.flatMap((s) => {
+    const sw = s.sw ?? [];
+    if (sw.length === 0 || sw.length > 2 || size(s.fid, new Set()) < SPLIT_MIN) {
+      return [s];
+    }
+    const call = (f: string) => `${f}(e, o${s.ks.map((kd, i) =>
+      `, r${i}` + (arr_q(kd) ? `, q${i}` : "")).join("")})`;
+    const cs = [...Array(1 << sw.length).keys()].map((c) => {
+      const fid = `${s.fid}_u${c}`;
+      const head = s.head!.replace(/^\w+ Term \w+\(/, `SPLIT Term ${fid}(`);
+      return { ...s, fid, head, sw: [], refs: new Set(s.refs), lines: [
+        head + " {", ...sw.map((i, b) => `  r${i} = ${c >> b & 1};`),
+        ...s.lines.slice(1)] };
+    });
+    cs.forEach((c) => s.refs.add(c.fid));
+    return [{ ...s, lines: [s.head + " {", `  switch (${sw.map((i, b) =>
+      `(r${i} != 0) << ${b}`).join(" | ")}) {`, ...cs.map((c, j) =>
+      `  ${j < cs.length - 1 ? `case ${j}` : "default"}: return ${call(c.fid)};`),
+    "  }", "}"] }, ...cs];
+  });
 }
 
 // Array.set(a, i, v) where v holds the value lent from a[i], which nothing
@@ -6035,7 +6087,7 @@ export function compile_book(book: Bend.Book): string {
   file_book(["main", ...RUNTIME_ADTS]);
   nv_book();
   const us = c_units();
-  const all = us.flatMap((u) => u.segs);
+  const all = spins_split(us.flatMap((u) => u.segs));
   const clos = us.flatMap((u) => [...u.clos]);
   const edges = all.flatMap((s) => [...s.refs].map((r) => [s.fid, r]));
   const reach = (from: string[]) => graph_close(new Set(from), edges);
@@ -6512,6 +6564,7 @@ using namespace metal;
 // The host lets clang decide, but for a long F32 loop (emit_native).
 #if DEVICE
 #define DFAR       FAR
+#define SPLIT      INLINE
 #define LOCK(l)
 #define UNLOCK(l)
 #define WL_CASE(F) case F: {
@@ -6520,6 +6573,7 @@ using namespace metal;
 #define WL_DYN     WL_JMP
 #else
 #define DFAR       INLINE
+#define SPLIT      FAR
 #define LOCK(l)    while (__atomic_exchange_n(&(l), 1, __ATOMIC_ACQUIRE)) {}
 #define UNLOCK(l)  __atomic_store_n(&(l), 0, __ATOMIC_RELEASE)
 #define WL_FN      FAR PRESERVE(preserve_none) Term
