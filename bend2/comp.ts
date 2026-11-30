@@ -1421,9 +1421,18 @@ function flat_of(k: Name): boolean {
 // the call still runs in each arm that reached it, and in no other.
 
 function lt_any(t: any, p: (t: any) => boolean): boolean {
-  return !!t && typeof t === "object" && (p(t)
-    || Object.entries(t).some(([j, x]) => j !== "s" && j !== "T"
-      && lt_any(x, p)));
+  if (!t || typeof t !== "object") {
+    return false;
+  }
+  if (p(t)) {
+    return true;
+  }
+  for (const j in t) {
+    if (j !== "s" && j !== "T" && lt_any(t[j], p)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function def_fix(k: Name): boolean {
