@@ -891,7 +891,10 @@ function lay_arr(lay: Lay) {
 function ctr_adt(x: Of<"Ctr">, ty: HTerm | null): [Of<"ADT">, number | null] {
   const f = FL.book.ctrs[x.k].f;
   if (!ty && tld_of(f).n) die("a constructor outside a datatype");
-  const adt = adt_of(ty ?? Bend.ADT(f, []));
+  // a folded constant's field can reach an arm annotated with a level the
+  // fold's raise left unbound (tests/run/fold_poly_unfold): a datatype
+  // with no parameters is then its constructor's own
+  const adt = adt_of(ty && (ty_adt(ty) || tld_of(f).n) ? ty : Bend.ADT(f, []));
   return [adt, adt.k === "U32" || adt.k === "F32"
     ? Bend.u32_from_term(x, adt.k) : null];
 }
