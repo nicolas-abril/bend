@@ -36,6 +36,8 @@ type Seg = {
   fork: boolean;
   native: boolean;
   head?: string;
+  // a lazy fork's noted-frame return: drops the note, then its continuation
+  pass?: string;
 };
 
 type Spine = {
@@ -2496,14 +2498,13 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
   // A two-call fork run in sequence notes its first frame on the thread's
   // fork list; a hungry pool turns the oldest noted frame's second call into
   // a task (the s segment, on that frame) and the frame's continuation into
-  // the w segment, which waits for the task's result.
+  // the w segment, which waits for the task's result. A noted frame returns
+  // through its d segment (pass), which drops the note: the continuation
+  // itself tests nothing.
   const lazy = !FL.js && calls.length === 2 && !calls.some((c) => c.b);
   const sname = lazy ? seg_name("s") : "";
   let k1: [Scope, Seg["frame"], [Of<"Var">, Bind][], Val, HTerm[]] | null = null;
   calls.forEach((c, i) => {
-    if (lazy && i === 1) {
-      file_push(sc, "WL_FKDROP");
-    }
     const cargs = emit_args({ ...sc, rest: [chain[i]] }, c)
       .flatMap((v) => v.ws);
     const kn = seg_name("k");
@@ -2517,10 +2518,19 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
         ty_ann(x.v[0])!);
     }
     emit_chain(sc, [["seq", () => {
-      const fr = [...ws, seg_ref(sc, kf)];
-      file_push(sc, ...lazy && i === 0 ? [`WL_FKNOTE(${ws.length}, ${
-        seg_ref(sc, seg_fid(sname))})`] : [], `WL_ROOM(${fr.length});`,
-        ...fr.map((w, j) => `STK(${j}) = ${w};`), `WL_PUSHN(${fr.length});`);
+      const note = lazy && i === 0;
+      const kd = note ? seg_new(seg_name("d"), sc.seg.ret, []) : null;
+      if (kd) {
+        kd.pass = kf;
+        kd.lines = [`WL_FKPASS(${kf});`];
+        kd.refs.add(kf);
+        FL.unit!.segs.push(kd);
+      }
+      const fr = [...ws, kd ? `WL_FKID(${seg_ref(sc, kf)})` : seg_ref(sc, kf)];
+      file_push(sc, ...kd ? [`u32 wl_fk = WL_FKNOTE(${ws.length}, ${
+        seg_ref(sc, seg_fid(sname))}, ${kf}, ${seg_ref(sc, kd.fid)});`] : [],
+        `WL_ROOM(${fr.length});`, ...fr.map((w, j) => `STK(${j}) = ${w};`),
+        `WL_PUSHN(${fr.length});`);
     }], ...fork ? [] : [["", () => file_push(sc, `WL_CONT = term_tsk(${kf}, ${
       emit_task(sc, kf, 1, ws)});`,
       `WL_IDX = ${ws.length};`)] as [string, () => void]]]);
@@ -2859,6 +2869,10 @@ export function compile_book(book: Bend.Book): string {
     spins.map((s) => s.head + ";").join("\n"),
     ...spins.map((s) => s.lines.join("\n"))].join("\n\n");
   const text = segs.map((seg) => {
+    if (seg.pass) {
+      return ["#if !DEVICE", `  WL_CASE(${seg.fid})`, `    ${seg.lines[0]}`,
+        "  }", "#endif"].join("\n");
+    }
     const out = [`  WL_CASE(${seg.fid})`, ...seg_text([...seg_take(seg),
       "WL_OPEN", ...seg.spin ? ["WL_SPIN", ...seg.lines, "WL_SPUN"]
         : seg.lines], 2), "  }}"];
@@ -3350,16 +3364,17 @@ using namespace metal;
     return 0; \
   }
 // A task run in sequence by a thread with a fork list (seq's FK_SEQ bit)
-// notes each two-call fork, so that a hungry pool can split the oldest (Lazy
-// forks).
+// may note a two-call fork, so that a hungry pool can split the oldest (Lazy
+// forks). wl_fk is the frame's id: K, or its D segment (pass) if noted.
+#define WL_FKID(K) wl_fk
 #if DEVICE
-#define WL_FKNOTE(N, S)
-#define WL_FKDROP
+#define WL_FKNOTE(N, S, K, D) (K)
 #define WL_FKWAIT   (err_post(e.mem, ERR_FIDS), e.mem)
 #define WL_FKFREE(V)
 #else
-#define WL_FKNOTE(N, S) if (seq & FK_SEQ) { fk_note(e, sp + (N), S); }
-#define WL_FKDROP       if (seq & FK_SEQ) { fk_drop(e); }
+#define WL_FKNOTE(N, S, K, D) \
+  ((seq & FK_SEQ) ? fk_note(e, sp + (N), S, K, D, FK_WIN(N)) : (K))
+#define WL_FKPASS(K)    fk_drop(e); __attribute__((musttail)) return WL_##K(WL_ALL)
 #define WL_FKWAIT       fk_wait(e, sp)
 #define WL_FKFREE(V)    heap_free(e, cls_fit(fid_arity(FID(Fk~fut)) + 2), \
   (u64)((V) - e.mem))
@@ -4415,11 +4430,12 @@ FAR Term work_loop(Env e, DEV Term* sp, Term t, u32 seq);
 // Lazy forks
 // ==========
 
-// A drain runs its tasks in sequence. Each two-call fork there notes its
+// A drain runs its tasks in sequence. A two-call fork there may note its
 // first call's frame on the thread's fork list (FK_TOP; the frame's id word
-// and its s segment); its first continuation drops the note. While threads
-// hunt (fk_hungry, past their claims) and fewer tasks wait than hunt, a note
-// turns the thread's oldest unsplit frame into a task: the s segment reads
+// and its s segment; see fk_note): a noted frame's id is its d segment,
+// which drops the note and continues. While threads hunt (fk_hungry, past
+// their claims) and fewer tasks wait than hunt, a fork turns the thread's
+// oldest unsplit noted frame into a task: the s segment reads
 // the second call's arguments off that frame into a task whose result goes
 // to a future, in a slot of the thread's box, and puts the w segment in the
 // frame's id word. Returning there, w takes the task back and runs it, or
@@ -4500,19 +4516,21 @@ static Term fk_take(Env e) {
   return 0;
 }
 
-// The thread's oldest unsplit frame with FK_DEEP notes above it (the newest's
-// frame may not be written yet) becomes a task, at most once per FK_GAP ns
-// of a thread: tasks too small to be worth a split would otherwise be split
-// at every fork while a drain's tail is hungry.
+// The thread's oldest unsplit frame becomes a task when the polling fork's
+// frame (at) is FK_DEEP words above it (a frame near the top of the stack
+// holds little) and it is not the newest note (whose frame may not be
+// written yet), at most once per FK_GAP ns of a thread: tasks too small to
+// be worth a split would otherwise be split at every fork while a drain's
+// tail is hungry.
 #define FK_GAP  20000
-#define FK_DEEP 4
+#define FK_DEEP 16
 static u64 io_tick(void);
 
-FAR void fk_poll(Env e) {
+FAR void fk_poll(Env e, DEV Term* at) {
   FkEnt* lo   = (FkEnt*)e.alc[FK_LOW];
   FkEnt* hi   = (FkEnt*)e.alc[FK_TOP] - 1;
   u64    bits = e.alc[FK_BITS];
-  if (lo + FK_DEEP > hi || ~bits == 0 || err_seen(e.mem)) {
+  if (lo >= hi || at < lo->at + FK_DEEP || ~bits == 0 || err_seen(e.mem)) {
     return;
   }
   u64 now = io_tick();
@@ -4562,20 +4580,44 @@ static void fk_wake(void) {
   pthread_mutex_unlock(&fk_lock);
 }
 
-INLINE void fk_note(Env e, DEV Term* at, u32 site) {
+// A fork is noted only while threads hunt or when its frame is within FK_WIN
+// of its thread's stack base (stacks are FK_ALIGN-aligned, so the test is a
+// mask of sp): a split takes the oldest frame, so a task's first FK_LEVELS
+// levels of forks are enough until a thread is hungry. A note at every fork
+// cost a fork every ~38 instructions (osprey fib) +48% instructions at 2+
+// threads. Noted frames return through their d segment, which drops the
+// note; the first continuation tests nothing. Every fork polls. The tests
+// are laid out as unlikely: a taken branch per fork cost fib 30% at 2
+// threads.
+#define FK_ALIGN  (1ull << 24)
+#define FK_LEVELS 8
+#define FK_WIN(N) (FK_LEVELS * ((N) + 2) * sizeof(Term))
+
+// The note itself is out of line: inlined, it cost the code around a fork
+// (osprey pascal +5% cycles at 1 thread, where it never runs).
+FAR u32 fk_noted(Env e, DEV Term* at, u32 site, u32 d, bool want) {
   FkEnt* t = (FkEnt*)e.alc[FK_TOP];
   t->at   = at;
   t->site = site;
   e.alc[FK_TOP] = (u64)(t + 1);
-  if (a32_load(&fk_hungry) > a32_load(&fk_boxed)) {
-    fk_poll(e);
+  if (want) {
+    fk_poll(e, at);
   }
+  return d;
 }
 
+INLINE u32 fk_note(Env e, DEV Term* at, u32 site, u32 k, u32 d, u64 win) {
+  bool want = a32_load(&fk_hungry) > a32_load(&fk_boxed);
+  if (__builtin_expect(((u64)at & (FK_ALIGN - 1)) < win || want, 0)) {
+    return fk_noted(e, at, site, d, want);
+  }
+  return k;
+}
+
+// A noted frame's return: the frames below LOW are split, so only fk_wait
+// (a split frame's) moves LOW down.
 INLINE void fk_drop(Env e) {
-  u64 t = e.alc[FK_TOP] - sizeof(FkEnt);
-  e.alc[FK_TOP] = t;
-  e.alc[FK_LOW] = e.alc[FK_LOW] > t ? t : e.alc[FK_LOW];
+  e.alc[FK_TOP] -= sizeof(FkEnt);
 }
 
 // Runs others' tasks until *c is 0 (with c NULL, until the drain's claims
@@ -4602,6 +4644,8 @@ static void fk_help(Env e, DEV Term* sp, DEV u32* c) {
 // w's wait: the second call's result words.
 FAR DEV Term* fk_wait(Env e, DEV Term* sp) {
   fk_drop(e);
+  e.alc[FK_LOW] = e.alc[FK_LOW] > e.alc[FK_TOP] ? e.alc[FK_TOP]
+    : e.alc[FK_LOW];
   FkEnt* t   = (FkEnt*)e.alc[FK_TOP];
   u32    me  = (u32)e.alc[FK_ME];
   Term   tk  = t->task;
@@ -4985,10 +5029,12 @@ static void* pool_mmap(u64 bytes) {
   return p;
 }
 
+// A stack starts FK_ALIGN-aligned (Lazy forks).
 static Term* pool_stack(void) {
   u64   len = 1ull << 31;
   u64   alt = 4 * SIGSTKSZ;
-  char* p   = pool_mmap(len + 16384 + alt);
+  char* p   = pool_mmap(len + 16384 + alt + FK_ALIGN);
+  p = (char*)(((uintptr_t)p + FK_ALIGN - 1) & ~(uintptr_t)(FK_ALIGN - 1));
   if (mprotect(p + len, 16384, PROT_NONE)) {
     err_fail("stack guard failed");
   }
