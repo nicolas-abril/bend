@@ -1837,9 +1837,12 @@ function cf_eval(t: any): any | null {
 // same lambda (k passing it on unchanged, or through a def k calls) is
 // called again, so a recursion keeps one copy. One copy per def and lambda,
 // CLO_MAX per def, none of a def over CLO_SIZE terms, and a copy of k that
-// passes k a new lambda leaves it a closure, so copies stop. A lambda
-// applied in place is reduced: a variable or a constant in place, any other
-// argument bound by a let. C only; it runs before file_book reads a body.
+// passes k a new lambda leaves it a closure, so copies stop: so does one
+// made further down from a copy of k (k and a def it calls passing each
+// other a new lambda each step), and one of a copy of k, whose captures
+// can be lambdas in turn. A lambda applied in place is reduced: a variable
+// or a constant in place, any other argument bound by a let. C only; it
+// runs before file_book reads a body.
 
 const CLO_MAX = 64;
 const CLO_SIZE = 4096;
@@ -2034,9 +2037,14 @@ function clo_site(c: CloDef, k: Name, all: HTerm[], is: number[], d: number):
   const mine = memo(FL.clos, k, () => new Map<string, Name | null>());
   if (!mine.has(key)) {
     const n = key.length;
-    const of = FL.clo_of.get(c.d);
+    // a copy of k's source made below a copy of it, its key no shorter
+    const src = (g: Name): Name => FL.clo_of.get(g)?.src ?? g;
+    const grows = (d: Name): boolean => {
+      const of = FL.clo_of.get(d);
+      return !!of && ((of.src === src(k) && n >= of.n) || grows(of.from));
+    };
     mine.set(key, (mine.size + 1) * clo_size(k) > CLO_GROW
-      || mine.size >= CLO_MAX || (of?.k === k && n >= of.n)
+      || mine.size >= CLO_MAX || grows(c.d)
       || clo_size(k) > CLO_SIZE ? null
       : clo_make(c, k, ks, xs, cs, qs, tys, n));
   }
@@ -2100,7 +2108,7 @@ function clo_make(c: CloDef, k: Name, ks: number[], xs: Bend.LTerm[],
     }
     return null;
   }
-  FL.clo_of.set(g, { k, n });
+  FL.clo_of.set(g, { src: FL.clo_of.get(k)?.src ?? k, n, from: c.d });
   return g;
 }
 
@@ -2194,7 +2202,7 @@ function file_new(book: Bend.Book, js: boolean) {
     cfn: new Map<Bend.Def, number>(),
     cfh: new Map<Name, HTerm>(),
     clos: new Map<Name, Map<string, Name | null>>(),
-    clo_of: new Map<Name, { k: Name; n: number }>(),
+    clo_of: new Map<Name, { src: Name; n: number; from: Name }>(),
     trees: new Map<Name, boolean>(),
     funs: new Map<Name, Fun>(),
     nodes: new Map<Name, Lay>(),
