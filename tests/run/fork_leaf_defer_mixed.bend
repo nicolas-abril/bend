@@ -25,8 +25,11 @@ def psum(+k: Nat, +n: Nat, +i: Nat) -> Nat:
       a b = psum(kp, n, i)  psum(kp, Nat.add(n, 7n), Nat.add(i, n))
       Nat.add(a, b)
 
-def main() -> Nat:
+def run() -> Nat:
   a b c = psum(3n, 30000n, 1n) psum(2n, 40000n, 5n) psum(4n, 12000n, 11n)
   Nat.add(Nat.add(a, b), c)
 
-#|1792738n
+def main() -> IO(Unit):
+  IO.print(Nat.show(run()))
+
+#|1792738

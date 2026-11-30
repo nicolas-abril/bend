@@ -26,7 +26,10 @@ def psum(+k: Nat, +n: Nat, +i: Nat) -> Nat:
       a b = psum(kp, n, i)  psum(kp, n, Nat.add(i, Nat.mod(go(n, i, 0n), 977n)))
       Nat.add(a, b)
 
-def main() -> Nat:
+def run() -> Nat:
   psum(4n, 60000n, 1n)
 
-#|2845176n
+def main() -> IO(Unit):
+  IO.print(Nat.show(run()))
+
+#|2845176
