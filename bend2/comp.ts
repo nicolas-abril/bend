@@ -2346,11 +2346,19 @@ function nv_book(): void {
     st.R.set(k, null);
   }
   ["main", ...FL.fids].forEach((k) => nv_escape(k));
-  // the relations first, read off calls alone, until no walk changes one
+  // the relations first, read off calls alone, until no walk changes one;
+  // such a walk reads no state but the def's own relations, so one whose
+  // relations are as its last walk found them is not walked again
   st.rels = true;
+  const saw = new Map<Name, (NvRel | null)[] | undefined>();
   for (let n = 0; ; n++) {
     st.moved = false;
-    defs.forEach((k) => nv_def(k));
+    defs.forEach((k) => {
+      if (!saw.has(k) || saw.get(k) !== st.rel.get(k)) {
+        saw.set(k, st.rel.get(k));
+        nv_def(k);
+      }
+    });
     if (!st.moved) {
       break;
     }
