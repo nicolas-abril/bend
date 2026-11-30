@@ -43,6 +43,8 @@ type Seg = {
   lane?: Name;
   // a lazy fork's noted-frame return: drops the note, then its continuation
   pass?: string;
+  // a two-copy spin: the mask-free copy's lines, right after the head
+  ix?: number;
 };
 
 type Spine = {
@@ -3929,7 +3931,8 @@ function emit_native(sc: Scope, k: Name, to?: Name,
       `, ${lay_c(kd)} r${i}` + (arr_q(kd) ? `, u64 q${i}` : "")).join("")}${
       to ? fun_of(to).lays.flatMap((l) => l.ks).map((kd, i) =>
         `, THR ${lay_c(kd)}* lq${i}`).join("") : ""})`;
-    FL.unit!.segs.push({ ...seg, head, lines: [head + " {", ...body] });
+    FL.unit!.segs.push({ ...seg, head, lines: [head + " {", ...body],
+      ix: body.length - top.length - loop(seg, 1).length - 2 });
     const st = [...seg.st].map((x) => x ?? 0);
     if (to) {
       far && fact_add("lane", k);
@@ -3978,6 +3981,27 @@ let LANE_SITES: Lane[] = [];
 const IX_ANY: Iv = { lo: "0ull", hi: IX_MAX };
 
 const IX_INL = 32;
+
+const IX_HOST = 8192;
+
+// A function past IX_HOST lines, with the spins it inlines (HOT calls),
+// runs their loops masked: the copies doubled the code clang allocates
+// registers over, and tar's inflate block, 10k lines with them (46% copies),
+// spilled the heap base in its decode loop (+7% instructions).
+function ix_cap(segs: Seg[]): void {
+  const by = new Map(segs.map((s) => [s.fid, s]));
+  const hot = (x: string) => by.get(/^\s*HOT if \((\w+)\(/.exec(x)?.[1] ?? "");
+  const size = new Map<Seg, number>();
+  const grow = (s: Seg): number => memo(size, s, () => (size.set(s, 0),
+    s.lines.reduce((n, x) => n + x.split("\n").length + (hot(x) ? grow(hot(x)!)
+      : 0), 0)));
+  const big = new Set<Seg>();
+  const mark = (s: Seg): void => {
+    big.has(s) || (big.add(s), s.lines.forEach((x) => hot(x) && mark(hot(x)!)));
+  };
+  segs.filter((s) => grow(s) > IX_HOST).forEach(mark);
+  big.forEach((s) => s.ix && s.lines.splice(1, s.ix));
+}
 
 function ix_tmp(ex: string): string {
   const ix = FL.ix!;
@@ -6290,6 +6314,7 @@ export function compile_book(book: Bend.Book): string {
   lane_check(spins);
   segs_base(segs, dev);
   hot_cap([...spins, ...segs]);
+  ix_cap([...spins, ...segs]);
   const tabs = c_header(segs, clos);
   // a spin may call one defined after it
   const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
