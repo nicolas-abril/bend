@@ -485,15 +485,30 @@ function term_open(t: Of<"Lam"> | Of<"Let">): Open {
 
 function let_open(ps: Of<"Var">[], vs: HTerm[], b: HTerm,
   q?: Bend.Quant[]): Of<"Let"> {
-  // its body is b with the probes ps put back (a pass that lowers it)
   const l = Bend.Let(ps.map((p) => p.k), ps.map(() => 0), vs,
-    (ys: HTerm[]) => term_map(b, (s) => {
-      const p = s.$ === "Var" ? PROBES[s.i] : undefined;
-      const j = p?.k === (s as Of<"Var">).k ? ps.indexOf(p!) : -1;
-      return j >= 0 ? ys[j] : null;
-    }), undefined, q) as Of<"Let">;
+    (ys: HTerm[]) => term_put(b, ps, ys), undefined, q) as Of<"Let">;
   FL.opens.set(l, { ps, b });
   return l;
+}
+
+// a lambda whose body is built once, on a probe: applied, it is that body
+// with the argument in the probe's place
+function lam_open(k: Name, f: (y: HTerm) => HTerm, q?: Bend.Quant): HTerm {
+  const p = probe(k);
+  const b = f(p);
+  const l = Bend.Lam(k, 0, (y: HTerm) => term_put(b, [p], [y]), undefined,
+    q) as Of<"Lam">;
+  FL.opens.set(l, { ps: [p], b });
+  return l;
+}
+
+// b with ys in the places of the probes ps
+function term_put(b: HTerm, ps: Of<"Var">[], ys: HTerm[]): HTerm {
+  return term_map(b, (s) => {
+    const p = s.$ === "Var" ? PROBES[s.i] : undefined;
+    const j = p?.k === (s as Of<"Var">).k ? ps.indexOf(p!) : -1;
+    return j >= 0 ? ys[j] : null;
+  });
 }
 
 function let_live(t: Of<"Let">): boolean[] {
@@ -1933,7 +1948,7 @@ function sv_case(v: HTerm, A: HTerm, cx: SvCx, st: SvSt,
     const m = arms.reduceRight<HTerm>((m, [c, arm]) => Bend.Mat(c,
       sv_fields(c, adt.x, st, (ys, As) => arm(ys, As,
         new Map(cx0).set(s, [c, ys]))), m), !dflt ? Bend.Efq() : st.core
-      ? Bend.Ann(Bend.Lam("_", 0, (_: HTerm) => dflt(s, cx0)), fn)
+      ? Bend.Ann(lam_open("_", (_: HTerm) => dflt(s, cx0)), fn)
       : dflt(s, cx0));
     SV_CASES.add(m);
     return Bend.App(Bend.Ann(m, fn), s);
@@ -1959,8 +1974,8 @@ function sv_fields(c: Name, xs: HTerm[], st: SvSt,
     const a = Bend.tele_open(FL.book, t);
     const p = st.core ? null : probe(a?.k ?? "");
     return !a ? body(ys, As) : p ? go(a.B(p), [...ys, p], [...As, a.A])
-      : Bend.Ann(Bend.Lam(a.k, 0, (y: HTerm) => go(a.B(y), [...ys, y],
-        [...As, a.A]), undefined, a.q), ty(t));
+      : Bend.Ann(lam_open(a.k, (y: HTerm) => go(a.B(y), [...ys, y],
+        [...As, a.A]), a.q), ty(t));
   };
   return go(tele_fill(ctr.T, xs), [], []);
 }
