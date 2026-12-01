@@ -132,15 +132,23 @@ def one(n: Nat) -> L:
 def wrap(n: Nat) -> L:
   C{1, one(n)}
 
+# fusion (a consumer run on its producer's results, c<p) does not see
+# through these, so every list above is built as the test means
+def built(l: L) -> L:
+  l
+
+def mbuilt(m: M) -> M:
+  m
+
 def run(+k: Nat) -> String:
-  U32.show(sum(inc(inc(mk(Nat.mul(k, 1000n), 0))), 0)) ++ " "
+  U32.show(sum(built(inc(built(inc(built(mk(Nat.mul(k, 1000n), 0)))))), 0)) ++ " "
     ++ U32.show(sum(odd(mk(Nat.mul(k, 999n), 5)), 0)) ++ " "
     ++ U32.show(tsum(fill(Nat.mul(k, 3000n), 1, E{}), 0)) ++ " "
-    ++ U32.show(msum(mid(Nat.mul(k, 500n), 3), 0)) ++ " "
+    ++ U32.show(msum(mbuilt(mid(Nat.mul(k, 500n), 3)), 0)) ++ " "
     ++ U32.show(sum(wrap(k), 0)) ++ " "
-    ++ U32.show(sum(tj(mk(Nat.mul(k, 30n), 1), mk(Nat.mul(k, 20n), 4)), 0)) ++ " "
-    ++ U32.show(sum(tagd(mk(Nat.mul(k, 50n), 2), mk(Nat.mul(k, 40n), 9)), 0)) ++ " "
-    ++ U32.show(sum(inc(mk(Nat.mul(k, 20000n), 1)), 0))
+    ++ U32.show(sum(built(tj(built(mk(Nat.mul(k, 30n), 1)), mk(Nat.mul(k, 20n), 4))), 0)) ++ " "
+    ++ U32.show(sum(built(tagd(built(mk(Nat.mul(k, 50n), 2)), mk(Nat.mul(k, 40n), 9))), 0)) ++ " "
+    ++ U32.show(sum(built(inc(built(mk(Nat.mul(k, 20000n), 1)))), 0))
 
 def main() -> IO(Unit):
   do IO<Unit>:

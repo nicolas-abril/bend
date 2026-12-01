@@ -1258,14 +1258,18 @@ function fuse_of(c: Name, p: Name): Name | null {
       return null;
     }
     FL.fuses.set(k, k);
-    let hit = false;
+    let [hit, lost] = [false, false];
     const call = (xs: HTerm[]) => Bend.Ann(xs.reduce((f, x) => Bend.App(f, x),
       Bend.Ref(c)), tc.ret);
-    const leaf = (r: HTerm, zs: HTerm[]): HTerm => {
+    // A result that forks (a parallel let forwarded into it, or two calls in
+    // its fields) is not fused into an arm that loops on c: c's tail call
+    // would run the producer's calls one after the other.
+    const leaf = (r: HTerm, zs: HTerm[], fk = false): HTerm => {
       const s = term_strip(r);
       if (s.$ === "Let") {
         return s.q.every((q) => q.$ === "Lone")
-          && term_strip(let_end(s)).$ === "Ctr" ? leaf(s.f(s.v), zs)
+          && term_strip(let_end(s)).$ === "Ctr"
+          ? leaf(s.f(s.v), zs, fk || s.v.length > 1)
           : Bend.Let(s.k, s.i, s.v, (vs: HTerm[]) => leaf(s.f(vs), zs), s.s, s.q);
       }
       let b = Bend.term_higher(dc.e!);
@@ -1287,6 +1291,11 @@ function fuse_of(c: Name, p: Name): Name | null {
           : [end, xs];
       }
       hit = true;
+      lost ||= (fk || s.$ === "Ctr" && s.x.filter((f) => {
+        const g = term_spine(f).k;
+        return g !== null && !intr_of(g);
+      }).length > 1) && term_any(b, (y, tail) => tail
+        && term_spine(y).k === c);
       return Bend.Ann(b, tc.ret);
     };
     const lams = (r: HTerm, zs: HTerm[]): HTerm => zs.length === ys.length
@@ -1296,7 +1305,7 @@ function fuse_of(c: Name, p: Name): Name | null {
       Bend.Ann(lams(r, []), tele_of(ys, tc.ret)));
     const d: Bend.Def = { $: "Def", n: dp.n + ys.length, x: 0,
       T: tele_of([...tp.doms, ...ys], tc.ret), v, e: Bend.term_lower(v) };
-    if (!hit) {
+    if (!hit || lost) {
       return null;
     }
     FL.made[k] = d;
