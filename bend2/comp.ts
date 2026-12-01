@@ -122,7 +122,8 @@ type Dom = [Bend.Quant, Name, HTerm];
 
 type Unit = { name: string; segs: Seg[]; n: number; lent: Set<string>;
   arrs: Map<string, string[]>; places: Map<string, string[]>;
-  lends: [string, string][]; clos: Set<string>; emit: () => void };
+  lends: [string, string][]; clos: Set<string>; emit: () => void;
+  brd: Set<Name>; kept: boolean };
 
 type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 
@@ -866,6 +867,27 @@ function node_pack(k: Name) {
   });
 }
 
+// A shared type's node seals its box fields (a count cell each), so that a
+// shared read can take them. A frozen constructor's never are: no match
+// takes its node ("thaw" otherwise: an owned match, or a borrowed read in a
+// unit that keeps a lent word or answers a borrowed part), so every read
+// peeks it and its fields stay its own; its root alone is counted. Not for a
+// type the runtime or foreign C reads (a node of words alone seals nothing).
+function node_seal(k: Name): boolean {
+  const f = FL.book.ctrs[k]?.f;
+  return fact("ctr", k) && (fact("thaw", k) || !f || OWNED.includes(f)
+    || FL.fixed.has(f) || !lay_node(k).ks.includes("box"));
+}
+
+// A thaw is a fact (another round) only once it can change a build.
+function node_thaw(k: Name): void {
+  if (!FL.thaws.has(k)) {
+    FL.thaws.add(k);
+    fact_when("ctr", k, () => lay_node(k).ks.includes("box")
+      && fact_add("thaw", k));
+  }
+}
+
 // An open type takes its value's layout.
 function lay_at(A: HTerm | null, v: Val): Lay {
   return A && memo(FL.ty_opens, ty_key(A), () =>
@@ -967,7 +989,7 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
   const [s] = at < 0 ? [] : sc.spares.splice(at, 1);
   const got = s?.taken ? `${s.name} >= HEAP_OFF ? ${s.name} : ${alloc}`
     : s?.name ?? alloc;
-  return `term_ctr(${cid}, ${node_fill(sc, "nd", got, exprs, fact("ctr", k))})`;
+  return `term_ctr(${cid}, ${node_fill(sc, "nd", got, exprs, node_seal(k))})`;
 }
 
 function ctr_packed(t: HTerm): boolean {
@@ -2525,6 +2547,7 @@ function file_new(book: Bend.Book, js: boolean) {
     locals: new Map<string, Name>(),
     names: new Map<number, string>(),
     facts: new Set<string>(),
+    thaws: new Set<Name>(),
     slots: new Set<string>(),
     probe: false,
     mprobe: false,
@@ -2843,6 +2866,14 @@ function node_fields(sc: Scope, t: string, r: string | null, k: Name,
   if (lay_packed(node)) {
     return val_arm(val_new(node.ks.map(() => `term_loc(${t})`), node));
   }
+  if (r === null) {
+    node_thaw(k);
+  } else if (FL.unit) {
+    if (FL.unit.kept || FL.rets.has(unit_def())) {
+      node_thaw(k);
+    }
+    FL.unit.brd.add(k);
+  }
   // Only a hot constructor's node can be counted: a static one is read in
   // place, its cell no spare.
   const hot = r === null && fact("ctr", k);
@@ -2945,6 +2976,10 @@ function val_own(v: Val, at: string | null = null, held = false): string[] {
     if (r !== null && at !== null) {
       FL.unit!.lends.push([at, r]);
     } else if (r?.[0] === "+") {
+      if (FL.unit && v.lay.ks[j] === "box") {
+        FL.unit.kept = true;
+        FL.unit.brd.forEach(node_thaw);
+      }
       return `term_keep(e, ${w}, 1)`;
     } else if (r !== null || (at !== null && !held && v.lay.ks[j] === "box")) {
       fact_add("own", r ?? at!);
@@ -3203,7 +3238,7 @@ function unit_emit(u: Unit): void {
   FL.spent.clear();
   FL.unit = Object.assign(u, { segs: [], n: 0, lent: new Set(), lends: [],
     arrs: new Map(), places: new Map(),
-    clos: new Set() });
+    clos: new Set(), brd: new Set<Name>(), kept: false });
   u.emit();
   FL.unit = null;
 }
@@ -5730,7 +5765,7 @@ function ctr_hole(sc: Scope, c: Spine, b: HTerm, p: Of<"Var">):
   }
   const w = ls.slice(0, j).flatMap((l) => l.ks).length;
   const pk = node_pack(x.k);
-  return { at: `${pk ? pk.at[w][0] : w}, ${Number(fact("ctr", x.k))}`,
+  return { at: `${pk ? pk.at[w][0] : w}, ${Number(node_seal(x.k))}`,
     cls: cls_fit(pk?.n ?? ls.flatMap((l) => l.ks).length) };
 }
 
