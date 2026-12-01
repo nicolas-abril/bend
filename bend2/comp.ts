@@ -2414,6 +2414,11 @@ function emit_native(sc: Scope, k: Name,
     }
     emit_body(sl, fun_of(k).h!, tld_of(k).T, vals,
       val_new(seg.ret.ks.map((_, j) => `o[${j}]`), seg.ret));
+    // a native's returns keep its spares (each arm of a match frees its
+    // own): the cell it was handed and used on no path is freed last
+    if (sp) {
+      spare_flush(sl);
+    }
     if (sp && seg.spin) {
       die("a spare passed to a native that loops: " + k);
     }
