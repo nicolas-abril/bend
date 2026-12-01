@@ -46,10 +46,18 @@ def total(t: Tree) -> U32:
       a b = total(l) total(r)
       ((a * 3 : U32) + b : U32)
 
+# fusion (a consumer run on its producer's results, c<p) does not see
+# through these, so chain and lfork build as the test means
+def cbuilt(c: Chain) -> Chain:
+  c
+
+def tbuilt(t: Tree) -> Tree:
+  t
+
 def build(+n: Nat, +i: U32) -> Tree:
   match n:
     case 0n:
-      Leaf{(csum(chain(1500n, i), 0) + total(lfork(1500n, i)) : U32)}
+      Leaf{(csum(cbuilt(chain(1500n, i)), 0) + total(tbuilt(lfork(1500n, i))) : U32)}
     case 1n+p:
       l r = build!(p, (i * 2 : U32)) build!(p, ((i * 2 : U32) + 1 : U32))
       Node{l, r}
