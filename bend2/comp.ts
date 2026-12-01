@@ -1113,7 +1113,8 @@ const ACC_OPS: Record<string, Record<Name, HTerm>> = (() => {
   const no = Bend.Ctr("False", []) as HTerm;
   return { Nat: { "Nat.add": u("Nat", 0) }, U32: { "U32.add": u("U32", 0),
     "U32.mul": u("U32", 1), "U32.xor": u("U32", 0), "U32.or": u("U32", 0),
-    "U32.and": u("U32", 0xFFFFFFFF) }, Bool: { "Bool.or": no, "Bool.xor": no } };
+    "U32.and": u("U32", 0xFFFFFFFF) },
+    Bool: { "Bool.or": no, "Bool.xor": no } };
 })();
 
 function acc_def(d: Name): void {
