@@ -6534,8 +6534,9 @@ export function compile_book(book: Bend.Book): string {
   const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
     spins.map((s) => s.head + ";").join("\n"),
     ...spins.map((s) => s.lines.join("\n"))].join("\n\n");
-  // a part moves the registers its segments take or pass on
-  const parted = segs.filter((s) => dev.has(s.fid)).length > 1 << PART;
+  // a part moves the registers its segments take or pass on; a device of
+  // two parts or less keeps one switch (split, queens' 11 ran 13% slower)
+  const parted = segs.filter((s) => dev.has(s.fid)).length > 2 << PART;
   const fids = new Map(segs.map((s) => [s.fid, s]));
   const take = (s?: Seg) => s ? s.params.length - (s.frame?.at.length ?? 0) : 2;
   const parts = new Map<number, [number, string[]]>();
