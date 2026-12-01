@@ -2285,19 +2285,25 @@ function def_fix(k: Name): boolean {
   return true;
 }
 
-// The argument lists of the calls of def d in the lowered term e.
+// The argument lists of the calls of def d in the lowered term e, types
+// aside.
 function clo_calls(e: any, d: Name): any[][] {
   const out: any[][] = [];
-  cf_walk(e, (t) => {
-    const xs: any[] = [];
-    let s = t;
-    for (; s.$ === "Ann" || s.$ === "App"; s = s.$ === "Ann" ? s.x : s.f) {
-      s.$ === "App" && xs.unshift(s.x);
+  const go = (t: any): void => {
+    if (Array.isArray(t)) {
+      t.forEach(go);
+    } else if (t && typeof t === "object" && t.$) {
+      const xs: any[] = [];
+      let s = t;
+      for (; s.$ === "Ann" || s.$ === "App"; s = s.$ === "Ann" ? s.x : s.f) {
+        s.$ === "App" && xs.unshift(s.x);
+      }
+      t.$ === "Ann" && s.$ === "Ref" && s.k === d
+        && xs.length === (tld_of(d) as Bend.Def).n && out.push(xs);
+      ["f", "x", "h", "m", "v"].forEach((j) => go(t[j]));
     }
-    s.$ === "Ref" && s.k === d && xs.length === (tld_of(d) as Bend.Def).n
-      && out.push(xs);
-    return null;
-  });
+  };
+  go(e);
   return out;
 }
 
@@ -2652,6 +2658,7 @@ const CLO_GROW = 16384;
 const CLO_FAIL = { clo: true };
 const CLO_VAL = 16;
 const CLO_SPLIT = 4;
+const CLO_WORK = 64;
 
 type CloBind = { k: Name; q: Bend.Quant; A: HTerm | null };
 
@@ -2840,13 +2847,16 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
   const vars = T && more.length === 0 ? all.flatMap((a, i) => doms[i]
     && i < tld.n && !is.includes(i) && dom_live(doms[i])
     && term_strip(a).$ === "Var" ? [i] : []) : [];
-  const en = vars.flatMap((i) => pk(i, -1, doms[i][2]));
+  // only a flag that reaches a match in k's body or a def it passes it to
+  // (clo_hits): there the copies fold a branch
+  const en = vars.flatMap((i) => pk(i, -1, doms[i][2])).filter(([i]) =>
+    clo_hits(k, i, null));
   const recs = vars.flatMap((i) => {
     const t = ty_adt(doms[i][2]), adt = t && tld_of(t.k);
     const ctr = adt?.$ === "ADT" && adt.n === 0 && adt.c.length === 1
       ? adt.c[0] : null, fs = ctr ? ctr_tail(ctr) : [];
     const ps = fs.length === ctr?.n ? fs.flatMap(([, , F], f) =>
-      pk(i, f, F)) : [];
+      pk(i, f, F)).filter(([, f]) => clo_hits(k, i, [f])) : [];
     return ps.length > 0 ? [ps] : [];
   });
   // a record, else all the variables at once, else each alone: a variable
@@ -2923,6 +2933,153 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
   }
   c.hit = true;
   return call(g, all);
+}
+
+// Whether def g's parameter j reaches a match on a flag whose arms do work
+// (an arm calls a def of CLO_WORK nodes or more): j is the flag (picks
+// null), or a record whose fields picks are flags, which a match on it
+// binds. It is followed into the defs a call passes it to unchanged,
+// through lets of it, and through a def that answers one of its picked
+// fields (tar's cf_slow(cf)). A flag that only picks a value (tree-bitonic's
+// s, in Bool.xor(s, x > y)) folds no work: its copies only cost (+1.6%
+// cycles there, the branch predictor serving more code).
+function clo_hits(g: Name, j: number, picks: number[] | null,
+  seen = new Set<string>()): boolean {
+  const key = g + " " + j + " " + picks?.join();
+  const d = tld_of(g);
+  if (seen.has(key) || seen.size > 64 || d?.$ !== "Def" || !d.e
+    || def_foreign(d) || intr_of(g)) {
+    return false;
+  }
+  seen.add(key);
+  type Kind = number[] | null | undefined;
+  // tracked levels; a binder shadows its level, and an arm's are its own
+  // (levels repeat across arms)
+  const tr = new Map<number, number[] | null>();
+  const bind = (i: number, k: Kind) => k !== undefined ? tr.set(i, k)
+    : tr.delete(i);
+  const scoped = (f: () => boolean): boolean => {
+    const saved = new Map(tr);
+    const r = f();
+    tr.clear();
+    saved.forEach((v, l) => tr.set(l, v));
+    return r;
+  };
+  const bare = (t: any): any => t?.$ === "Ann" ? bare(t.x) : t;
+  const work = (t: any): boolean => lt_any(t, (y) => {
+    const d = y.$ === "Ref" && !intr_of(y.k) ? tld_of(y.k) : null;
+    return d?.$ === "Def" && !!d.e && clo_size(y.k) >= CLO_WORK;
+  });
+  const mat = (t: any, k: Kind, rest: Kind[]): boolean => {
+    if (k === null) {
+      const arms: any[] = [];
+      for (let m = bare(t); m?.$ === "Mat"; m = bare(m.m)) {
+        arms.push(m.h);
+      }
+      return arms.some(work);
+    }
+    for (let m = bare(t); m?.$ === "Mat"; m = bare(m.m)) {
+      const fs = Array.from({ length: FL.book.ctrs[m.k]?.n ?? 0 },
+        (_, f): Kind => k?.includes(f) ? null : undefined);
+      if (scoped(() => tree(m.h, [...fs, ...rest]))) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const tree = (t: any, pend: Kind[]): boolean => {
+    const s = bare(t);
+    if (pend.length === 0 || (s.$ !== "Lam" && s.$ !== "Mat")) {
+      return expr(s);
+    }
+    if (s.$ === "Lam") {
+      bind(s.i, pend[0]);
+      return tree(s.f, pend.slice(1));
+    }
+    return mat(s, pend[0], pend.slice(1));
+  };
+  const kind = (x: any): Kind => {
+    const v = bare(x);
+    if (v?.$ === "Var") {
+      return tr.has(v.i) ? tr.get(v.i) : undefined;
+    }
+    // a call answering a picked field of a tracked record is that flag
+    const xs: any[] = [];
+    let h = v;
+    for (; h?.$ === "App" || h?.$ === "Ann"; h = h.$ === "App" ? h.f : h.x) {
+      h.$ === "App" && xs.unshift(h.x);
+    }
+    return h?.$ === "Ref" && xs.some((x, i) => {
+      const k = kind(x);
+      return Array.isArray(k) && clo_field(h.k, i, k);
+    }) ? null : undefined;
+  };
+  const expr = (t: any): boolean => {
+    if (!t || typeof t !== "object") {
+      return false;
+    }
+    if (Array.isArray(t)) {
+      return t.some(expr);
+    }
+    if (t.$ === "App") {
+      const xs: any[] = [];
+      let h = t;
+      for (; h.$ === "App" || h.$ === "Ann"; h = h.$ === "App" ? h.f : h.x) {
+        h.$ === "App" && xs.unshift(h.x);
+      }
+      const ks = xs.map(kind);
+      if (h.$ === "Mat" && mat(h, ks[0], ks.slice(1))
+        || h.$ === "Ref" && ks.some((k, i) => k !== undefined
+          && clo_hits(h.k, i, k, seen))) {
+        return true;
+      }
+      return expr(h) || xs.some(expr);
+    }
+    if (t.$ === "Lam") {
+      return scoped(() => (bind(t.i, undefined), expr(t.f)));
+    }
+    if (t.$ === "Let") {
+      return t.v.some(expr) || scoped(() => (t.v.forEach((v: any,
+        i: number) => bind(t.i[i], kind(v))), expr(t.f)));
+    }
+    return Object.entries(t).some(([j, v]) => j !== "s" && j !== "T"
+      && expr(v));
+  };
+  return tree(d.e, Array.from({ length: j + 1 }, (_, x): Kind => x === j
+    ? picks : undefined));
+}
+
+// Whether every answer of def g is a field of its parameter j that picks
+// names (a field read: tar's cf_slow).
+function clo_field(g: Name, j: number, picks: number[]): boolean {
+  const d = tld_of(g);
+  if (d?.$ !== "Def" || !d.e || def_foreign(d) || intr_of(g)) {
+    return false;
+  }
+  const bare = (t: any): any => t?.$ === "Ann" ? bare(t.x) : t;
+  const fs = new Set<number>();
+  const tree = (t: any, pend: (number[] | null | undefined)[]): boolean => {
+    const s = bare(t);
+    if (s.$ === "Lam" && pend.length > 0) {
+      pend[0] === null ? fs.add(s.i) : fs.delete(s.i);
+      return tree(s.f, pend.slice(1));
+    }
+    if (s.$ === "Mat" && pend.length > 0) {
+      let ok = true;
+      for (let m = s; m?.$ === "Mat"; m = bare(m.m)) {
+        const saved = new Set(fs);
+        ok &&= tree(m.h, [...Array.from({ length: FL.book.ctrs[m.k]?.n ?? 0 },
+          (_, f) => pend[0] && pend[0].includes(f) ? null : undefined),
+        ...pend.slice(1)]);
+        fs.clear();
+        saved.forEach((l) => fs.add(l));
+      }
+      return ok;
+    }
+    return pend.length === 0 && s.$ === "Var" && fs.has(s.i);
+  };
+  return tree(d.e, Array.from({ length: j + 1 }, (_, x) => x === j ? picks
+    : undefined));
 }
 
 // A datatype of field-less constructors, at most CLO_SPLIT: those
@@ -3124,7 +3281,7 @@ function clo_make(c: CloDef, k: Name, ks: number[], xs: Bend.LTerm[],
       clo_fail();
     }
     FL.made[g] = { $: "Def", n: cs.length + len - ks.length, x: 0, T,
-      v: Bend.term_higher(e), e, u: tld.u || tld_of(c.d).u };
+      v: Bend.term_higher(e), e, u: tld.u || (tld_of(c.d) as Bend.Def).u };
   } catch (x) {
     if (x !== CLO_FAIL) {
       throw x;
@@ -6944,7 +7101,8 @@ function funnel(m: Spine): HTerm[] | null {
   };
   const un = (t: HTerm): [HTerm, boolean] => {
     const a = sp(t, "U32.and");
-    return a && lit(a[1], 31) ? [term_strip(a[0]), true] : [term_strip(t), false];
+    return a && lit(a[1], 31) ? [term_strip(a[0]), true]
+      : [term_strip(t), false];
   };
   for (const [a, b] of [m.args, [...m.args].reverse()]) {
     const A = sp(a, "U32.shrn");
@@ -7352,6 +7510,24 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
   const [x, ty] = ty_peel(tm, ty0);
   if (args.length === 0 && fun_live(x, ty)) {
     return emit_put(sc, dst, emit_clo(sc, x, ty));
+  }
+  // a match applied in place (a split's arms) takes its arguments as a
+  // def's case tree does, before anf binds it to a closure
+  if (x.$ === "App" && args.length === 0) {
+    let hd = term_force(x);
+    const xs: HTerm[] = [];
+    let T: HTerm | null = null;
+    for (; hd.$ === "App"; hd = term_force(hd.f)) {
+      xs.unshift(hd.x);
+    }
+    for (; hd.$ === "Ann"; hd = term_force(hd.x)) {
+      T = hd.T;
+    }
+    if (mat_head(hd) && T && xs.every((a) => term_strip(a).$ === "Var")) {
+      const doms = tele_unbind(T).doms;
+      return emit_body(sc, hd, T, xs.map((a, i) => emit_expr({ ...sc,
+        rest: [] }, a, doms[i]?.[2] ?? null, null)), dst);
+    }
   }
   const l = (x.$ === "Let" && args.length === 0 ? let_sink(x, ty) : null)
     ?? (x.$ === "Let" || (args.length === 0 && x.$ !== "Lam")
