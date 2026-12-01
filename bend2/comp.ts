@@ -682,13 +682,21 @@ function ty_value(K: HTerm | null): boolean {
     : !ty_holds(k, { tags: "ADT Qnt Eql", not: true });
 }
 
-function ty_srcs(T: HTerm): void {
+function ty_srcs(T: HTerm, add = src_add): void {
   const t = ty_wnf(T);
   if (t?.$ === "ADT" && !WORDS[t.k] && t.k !== "Array") {
-    src_add(t.k);
+    add(t.k);
   }
   (t?.$ === "All" ? [t.A, t.B(DUMMY)] : t?.$ === "Lam" ? [t.f(DUMMY)]
-    : t?.$ === "ADT" ? t.x : []).forEach(ty_srcs);
+    : t?.$ === "ADT" ? t.x : []).forEach((x) => ty_srcs(x, add));
+}
+
+// Foreign C lays out the types it names or takes, and what they hold.
+function ty_fix(k: Name): void {
+  const tld = tld_of(k);
+  if (!FL.fixed.has(k) && FL.fixed.add(k) && tld?.$ === "ADT") {
+    tld.c.forEach((c) => ctr_doms(c).forEach((F) => ty_srcs(F, ty_fix)));
+  }
 }
 
 // Lay
@@ -745,6 +753,18 @@ function lay_node(k: Name): Lay {
     }
     return lay;
   });
+}
+
+// A shared type's node seals its box fields (a count cell each), so that a
+// shared read can take them. A frozen constructor's never are: no match
+// takes its node ("thaw" otherwise: an owned match, or a borrowed read in a
+// unit that answers a borrowed part), so every read peeks it and its fields
+// stay its own; its root alone is counted. Not for a type the runtime or
+// foreign C reads (a node of words alone seals nothing).
+function node_seal(k: Name): boolean {
+  const f = FL.book.ctrs[k]?.f;
+  return fact("ctr", k) && (fact("thaw", k) || !f || OWNED.includes(f)
+    || FL.fixed.has(f) || !lay_node(k).ks.includes("box"));
 }
 
 // An open type takes its value's layout.
@@ -841,7 +861,7 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
   const [s] = at < 0 ? [] : sc.spares.splice(at, 1);
   const got = s?.taken ? `${s.name} >= HEAP_OFF ? ${s.name} : ${alloc}`
     : s?.name ?? alloc;
-  return `term_ctr(${cid}, ${node_fill(sc, "nd", got, exprs, fact("ctr", k))})`;
+  return `term_ctr(${cid}, ${node_fill(sc, "nd", got, exprs, node_seal(k))})`;
 }
 
 function ctr_packed(t: HTerm): boolean {
@@ -1150,6 +1170,7 @@ function file_new(book: Bend.Book, js: boolean) {
     flats: new Map<Name, boolean>(),
     funs: new Map<Name, Fun>(),
     nodes: new Map<Name, Lay>(),
+    fixed: new Set<Name>(),
     lays: new Map<string, Lay>(),
     teles: new Map<HTerm, { doms: Dom[]; ret: HTerm }>(),
     keys: new WeakMap<HTerm, string>(),
@@ -1434,6 +1455,9 @@ function node_fields(sc: Scope, t: string, r: string | null, k: Name,
   const n = node.ks.length;
   if (lay_packed(node)) {
     return val_arm(val_new(node.ks.map(() => `term_loc(${t})`), node));
+  }
+  if (r === null || FL.unit && FL.rets.has(unit_def())) {
+    fact_add("thaw", k);
   }
   const taken = r === null && (fact("ctr", k) || fact("stat", k));
   const sp = name_local(sc, "sp");
@@ -2674,6 +2698,7 @@ function effect_src(k: Name, tld: Bend.Def & { i: string[] }): void {
     x.endsWith(FL.js ? ".js" : ".c")) ?? die(miss + Bend.name_key(k)));
   const m = tld.m ?? "";
   const seen = FL.effs.get(path);
+  ty_srcs(tld.T, ty_fix);
   if (seen && seen[0] !== m) {
     die(`${path} is imported from two namespaces, '${seen[0]}' and '${m}'`);
   }
@@ -2682,7 +2707,10 @@ function effect_src(k: Name, tld: Bend.Def & { i: string[] }): void {
     const src = FL.js ? raw : raw.replace(/\\[ \t]*(\r\n?|\n)/g, "");
     FL.effs.set(path, [m, src]);
     if (!FL.js) c_ids(src, m, (p, q) => {
-      if (p === "CID" && q in FL.book.ctrs) src_add(FL.book.ctrs[q].f);
+      if (p === "CID" && q in FL.book.ctrs) {
+        src_add(FL.book.ctrs[q].f);
+        ty_fix(FL.book.ctrs[q].f);
+      }
       if (p === "FID" && fun_runs(tld_of(q))) {
         src_add(q);
         FL.fids.add(q);
