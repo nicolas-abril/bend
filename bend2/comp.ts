@@ -1096,22 +1096,45 @@ function loop_of(k: Name): Name[] {
   return memo(FL.loops, k, () => (visit(k), FL.loops.get(k)!));
 }
 
-// A def that answers a Nat or a U32 and calls itself outside a tail goes on
-// in d~acc, which takes the sum so far first, if every such call is an
-// operand of a tail add: there, under successors, or bound by a let used
-// once. The other operands join the sum, bound before the calls, each call
-// takes it in turn (the last as a tail call), and any other answer is added
-// to it: no part of a sum of Nats passes the whole, and U32 wraps. d calls
-// d~acc with 0. A def in a tail cycle with another keeps its tail calls.
+// A def that answers a Nat, a U32 or a Bool and calls itself outside a tail
+// goes on in d~acc, which takes the result so far first, if every such call
+// is an operand of a tail op: a Nat add, a U32 add (inc), mul, xor, and or
+// or, a Bool or or xor, the first such op on a tail deciding which: there,
+// under successors, or bound by a let used once. The other operands join the
+// result, bound before the calls, each call takes it in turn (the last as a
+// tail call), and any other answer joins it: the ops are associative and
+// commutative, no part of a sum of Nats passes the whole, and U32 wraps. d
+// calls d~acc with the op's unit. A def in a tail cycle with another keeps
+// its tail calls.
 // loop_of opens d's body, so a let's probe is past every index term_lower
 // gives.
+const ACC_OPS: Record<string, Record<Name, HTerm>> = (() => {
+  const u = (k: "U32" | "Nat", v: number) => Bend.Lit(k, v) as HTerm;
+  const no = Bend.Ctr("False", []) as HTerm;
+  return { Nat: { "Nat.add": u("Nat", 0) }, U32: { "U32.add": u("U32", 0),
+    "U32.mul": u("U32", 1), "U32.xor": u("U32", 0), "U32.or": u("U32", 0),
+    "U32.and": u("U32", 0xFFFFFFFF) }, Bool: { "Bool.or": no, "Bool.xor": no } };
+})();
+
 function acc_def(d: Name): void {
   const f = fun_of(d);
   const { T } = tld_of(d) as Bend.Def;
   const R = ty_adt(tele_fill(T, Array(f.n).fill(DUMMY)));
-  const op = R?.k + ".add";
+  const ops = ACC_OPS[R?.k ?? ""] ?? {};
+  let op = "";
+  term_any(f.h!, (s, tail) => {
+    const m = term_spine(s);
+    const k = m.t.$ === "Ref" && m.t.k === "U32.inc" ? "U32.add" : m.t.$
+      === "Ref" ? m.t.k : "";
+    op ||= tail && k in ops && m.args.some((a) => term_any(a, (y) =>
+      term_spine(y).k === d)) ? k : "";
+    return op !== "";
+  });
+  const unit = ops[op];
+  const uv = (t: HTerm) => t.$ === "Ctr" && !t.x.length ? t.k
+    : Bend.u32_from_term(t) ?? nat_peel(t)[1];
   const w = d + "~acc";
-  if (FL.js || !intr_of(op) || R!.k === "F32" || f.lays.length >= WIDE
+  if (FL.js || !op || !intr_of(op) || f.lays.length >= WIDE
     || !term_any(f.h!, (s, tail) => !tail && term_spine(s).k === d)
     || loop_of(d).length > 1) {
     return;
@@ -1153,11 +1176,13 @@ function acc_def(d: Name): void {
         flat(Bend.Lit("Nat", n));
       } else if (m.t.$ === "Ref" && m.t.k === op) {
         m.args.forEach(flat);
+      } else if (m.t.$ === "Ref" && m.t.k === "U32.inc" && op === "U32.add") {
+        flat(m.args[0]);
+        flat(Bend.Lit("U32", 1));
       } else if (c) {
         cs.push(c);
-      } else if (!term_const(y)
-        || (Bend.u32_from_term(y) ?? nat_peel(y)[1]) !== 0) {
-        // a literal 0 adds nothing: the sum goes on as it is, untested
+      } else if (!term_const(y) || uv(y) !== uv(unit)) {
+        // the op's unit changes nothing: the result goes on as it is
         a = Bend.Ann(Bend.App(Bend.App(Bend.Ref(op), a), Bend.Ann(x, R!)), R!);
       }
     };
@@ -1177,7 +1202,7 @@ function acc_def(d: Name): void {
       T: Bend.All<Bend.HBody>(Bend.Many(), "acc", 0, R!, () => T) };
     // a type var of d's own params reads as one only by T's name and level
     f.h = Bend.term_higher(Bend.term_lower(term_eta(Bend.App(Bend.Ref(w),
-      Bend.Lit(R!.k as "Nat", 0)), T, f.n, true)));
+      unit), T, f.n, true)));
   }
 }
 
