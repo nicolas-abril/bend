@@ -2497,9 +2497,9 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
   const lam = is.filter((i) => Bend.term_strip(all[i]).$ === "Lam");
   // the call of g's copy, its captures first
   const call = (g: { k: Name; cs: number[]; ks: number[] }, xs: HTerm[],
-    n = d) => [...g.cs.map((l) => Bend.Ann(Bend.Var(c.env[l].k, l),
+    n = d) => [...g.cs.map((l): Bend.LTerm => Bend.Ann(Bend.Var(c.env[l].k, l),
     Bend.term_lower(c.env[l].A!, n))), ...xs.filter((_, i) => !g.ks.includes(
-      i)).map((a) => go(a, null, n))].reduce((f: Bend.LTerm, x) =>
+      i)).map((a) => go(a, null, n))].reduce<Bend.LTerm>((f, x) =>
       Bend.App(f, x), Bend.Ref(g.k));
   // A variable of a field-less enum (Bool) k's recursion passes on as it is
   // splits the call: a match on it calls a copy of k per constructor, each
@@ -2567,7 +2567,7 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
       const [i, f, ks] = ps[j];
       const arms = ks.map((kk) => tree(j + 1, [...vs, kk]));
       return arms.some((x) => x === null) ? null : Bend.Ann(Bend.App(Bend.Ann(
-        ks.reduceRight((m: Bend.LTerm, kk, x) => Bend.Mat(kk, arms[x]!, m),
+        ks.reduceRight<Bend.LTerm>((m, kk, x) => Bend.Mat(kk, arms[x]!, m),
           Bend.Efq()), Bend.All(Bend.Many(), "x", n, Bend.term_lower(f < 0
           ? doms[i][2] : fs[f][2], n), Bend.term_lower(T!, n + 1))), f < 0
         ? go(all[i], null, n) : Bend.Var(fs[f][1], d + f)), Bend.term_lower(T!,
@@ -2802,8 +2802,8 @@ function clo_rm(t: HTerm, left: (HTerm | null)[]): HTerm {
     : s.$ === "Mat" && !left[0] ? Bend.Mat(s.k, clo_rm(s.h, [...Array(
       FL.book.ctrs[s.k].n).fill(null), ...left.slice(1)]), clo_rm(s.m, left),
       s.s)
-    : c ? c.k === s.k ? clo_rm(s.h, [...c.xs, ...left.slice(1)])
-      : clo_rm(s.m, left)
+    : s.$ === "Mat" && c ? c.k === s.k ? clo_rm(s.h, [...c.xs,
+      ...left.slice(1)]) : clo_rm(s.m, left)
     : s.$ === "Efq" ? s : clo_fail();
 }
 
