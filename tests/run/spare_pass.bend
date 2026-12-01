@@ -79,12 +79,12 @@ def fill(n: Nat, acc: L, +p: P) -> L:
     case 1n+k:
       fill(k, LCon{p, acc}, p)
 
-def walk4(xs: L, acc: L) -> L:
+def walk4(xs: L, acc: L, +n: Nat) -> L:
   match xs:
     case LNil{}:
       acc
     case LCon{p, t}:
-      walk4(t, fill(2n, acc, p))
+      walk4(t, fill(n, acc, p), n)
 
 def lsum(xs: L, +h: U32) -> U32:
   match xs:
@@ -126,7 +126,7 @@ def main() -> IO(Unit):
   ys = walk3(make(1200n, 1, LNil{}), LNil{})
   zs = fill(300n, LNil{}, P{1, 2, 3})
   ws = drain(9n, make(301n, 2, LNil{}))
-  vs = walk4(make(50n, 3, LNil{}), LNil{})
+  vs = walk4(make(50n, 3, LNil{}), LNil{}, 2n)
   IO.print(U32.show(lsum(xs, 0)) ++ " " ++ U32.show(lsum(ys, 0)) ++ " "
     ++ U32.show(lsum(zs, 0)) ++ " " ++ U32.show(lsum(ws, 0)) ++ " "
     ++ U32.show(lsum(vs, 0)))
