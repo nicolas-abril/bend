@@ -9200,8 +9200,11 @@ INLINE u32 blk_span(Term t) {
 #if DEVICE
 #define VIEW_AT(H) ((DEV u32*)(H) + (H)[H_VIEW])
 #else
+// mapped at the first view's drop: a 2^37-byte reservation costs a
+// program ~1M instructions at start-up (fib's whole run is 13M)
 static u32* VIEW_BITS;
-#define VIEW_AT(H) VIEW_BITS
+static u32* view_map(void);
+#define VIEW_AT(H) (__atomic_load_n(&VIEW_BITS, __ATOMIC_ACQUIRE) ?: view_map())
 #endif
 // a view's sibling sets its parent's midpoint bit; the second to die climbs
 INLINE void view_drop(Env e, u32 s, u32 r, u64 loc) {
@@ -11152,6 +11155,21 @@ static bool corpus_grow(u64* H, u64 need) {
   return ok;
 }
 
+static u32* view_map(void) {
+  u32* p = mmap(NULL, 1ull << 37, PROT_READ | PROT_WRITE,
+    MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+  u32* z = NULL;
+  if (p == MAP_FAILED) {
+    err_fail("the view bits' reservation failed");
+  }
+  if (!__atomic_compare_exchange_n(&VIEW_BITS, &z, p, false, __ATOMIC_ACQ_REL,
+    __ATOMIC_ACQUIRE)) {
+    munmap(p, 1ull << 37);
+    return z;
+  }
+  return p;
+}
+
 static u64* corpus_setup(bool gpu, long threads, u64 bytes) {
   io_gpu     = gpu;
   KEEP_WORDS = gpu ? CHUNK : CAP_WORDS;
@@ -11161,13 +11179,6 @@ static u64* corpus_setup(bool gpu, long threads, u64 bytes) {
   CORPUS     = gpu ? gpu_map(size) : corpus_map(size);
   u64* H     = CORPUS;
   corpus_lay(H, size);
-  if (!gpu) {
-    VIEW_BITS = mmap(NULL, 1ull << 37, PROT_READ | PROT_WRITE,
-      MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
-    if (VIEW_BITS == MAP_FAILED) {
-      err_fail("the view bits' reservation failed");
-    }
-  }
   memcpy(H + STAT_OFF, STAT_IMG, STAT_LEN * sizeof(u64));
   a32_store(a32_at(H, H_BUMP), 1);
   if (gpu) {
