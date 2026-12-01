@@ -279,7 +279,7 @@ export type BodyOf<B> = B extends [infer T] ? T : B;
 export type LetsOf<B> = BodyOf<B> extends Function ? (xs: TermOf<B>[]) => TermOf<B> : BodyOf<B>;
 export type SubsOf<B> = BodyOf<B> extends Function ? TermOf<NoInfer<B>> : HTerm;
 export type TermOf<B> = (
-  | { $: "Var"; k: Name; i: number; v?: SubsOf<B> }                                // x
+  | { $: "Var"; k: Name; i: number; v?: SubsOf<B>; c?: Cell }                      // x
   | { $: "Ref"; k: Name; b?: Bool }                                                // x
   | { $: "Sub"; i: number; v: Patt; f: TermOf<B> }                                 // x <- v; f
   | { $: "Let"; k: Name[]; i: number[]; q: Quant[]; v: TermOf<B>[]; f: LetsOf<B> } // x y = v w; f
@@ -306,6 +306,7 @@ export type TermOf<B> = (
 export type LTerm = TermOf<[LTerm]>;
 export type HBody = (x: HTerm) => HTerm;
 export type HTerm = TermOf<HBody>;
+type Cell = Extract<HTerm, { $: "Var" }>;
 
 // Env
 export type Env = List<HTerm | ((s?: Span) => HTerm)>;
@@ -334,7 +335,7 @@ export type Body  = Match | Local | LTerm
 
 // Parser
 export type File  = { str: string; ns: string; al: Record<Name, Name>; };
-export type Parse = File & { book: Book; dir: string; pos: number; stk: Array<[Name, number]>; frs: number; };
+export type Parse = File & { book: Book; dir: string; pos: number; stk: number[][]; idx: Map<Name, number[]>; frs: number; ann: Set<number>; };
 export type Span  = { file: File; beg: number; end: number; };
 
 // Machine
@@ -361,7 +362,8 @@ export type Err  = { $: "Err"; bok: Book; exp: Expr; obs?: Expr; ctx: Ctx; def?:
 // ----
 
 export function Var<X>(k: Name, i: number, s?: Span, v?: SubsOf<X>): TermOf<X> {
-  return { $: "Var", k, i, s, v };
+  // c from the start: linking a cell's class later keeps its shape
+  return { $: "Var", k, i, s, v, c: undefined };
 }
 
 export function Ref<X>(k: Name, s?: Span, b?: Bool): TermOf<X> {
@@ -709,6 +711,9 @@ export function term_higher(tm: LTerm, env: Env = null): HTerm {
     case "Var": {
       if (tm.i < 0) {
         return tm;
+      }
+      if (tm.v !== undefined) {
+        return tm.v;
       }
       const v = list_get(env, tm.i);
       if (v === null) {
@@ -1509,8 +1514,10 @@ export function err_show(err: Err): string {
     ? "\n- message  : " + expr_show(err.bok, err.exp, bnd, file)
     : "\n- expected : " + expr_show(err.bok, err.exp, bnd, file)
     + "\n- observed : " + expr_show(err.bok, err.obs, bnd, file);
-  const ctx  = anns.map(([i, a]) =>
-    "\n- " + a.k.padEnd(wid) + " : " + expr_show(err.bok, a.T, bnd.slice(0, i), file)).join("");
+  const ctx  = anns.map(([i, a]) => {
+    const hid = bnd.lastIndexOf(a.k) === i ? "" : " (shadowed)";
+    return "\n- " + a.k.padEnd(wid) + " : " + expr_show(err.bok, a.T, bnd.slice(0, i), file) + hid;
+  }).join("");
   const def  = err.def === undefined ? "" : " " + name_show(file, err.def);
   let   spn  = "";
   if (err.spn !== undefined) {
@@ -1636,7 +1643,7 @@ export function parse_lexeme(p: Parse): Name {
     p.pos += 1;
   }
   const k = p.str.slice(beg, p.pos);
-  if (!/^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$/.test(k)) {
+  if (k.includes(".") && /\.(?![A-Za-z_])/.test(k)) {
     parse_fail(p, "a name (words joined by dots, got '" + k + "')", beg);
   }
   return k;
@@ -1677,20 +1684,31 @@ export function parse_char(p: Parse): U32 {
 export function parse_open(p: Parse, k: Name): number {
   const i = p.frs++;
   if (k !== "_") {
-    p.stk.push([k, i]);
+    parse_push(p, k, i);
   }
   return i;
 }
 
+export function parse_push(p: Parse, k: Name, i: number): void {
+  let is = p.idx.get(k);
+  if (is === undefined) {
+    is = [];
+    p.idx.set(k, is);
+  }
+  is.push(i);
+  p.stk.push(is);
+}
+
 export function parse_close(p: Parse, n: number): void {
-  p.stk.length = n;
+  while (p.stk.length > n) {
+    p.stk.pop()!.pop();
+  }
 }
 
 export function parse_var(p: Parse, k: Name, s?: Span): LTerm {
-  for (let j = p.stk.length - 1; j >= 0; j--) {
-    if (p.stk[j][0] === k) {
-      return Var(k, p.stk[j][1], s);
-    }
+  const is = p.idx.get(k);
+  if (is !== undefined && is.length > 0) {
+    return Var(k, is[is.length - 1], s);
   }
   const q = parse_reso(p, k);
   if (k.includes(".")) {
@@ -1923,7 +1941,7 @@ export function parse_term_base(p: Parse, beg: number): LTerm {
       parse_eat(p, ":");
       const n0 = p.stk.length;
       const xi = p.frs++;
-      p.stk.push(["_", xi]);
+      parse_push(p, "_", xi);
       const ei = parse_open(p, k);
       const P  = parse_term(p);
       parse_close(p, n0);
@@ -1976,7 +1994,7 @@ export function parse_term_base(p: Parse, beg: number): LTerm {
         const n = parse_term(p);
         parse_eat(p, "]");
         const s = parse_span(p, beg);
-        parse_term_ns(p, xs[0], T);
+        parse_term_ns(p, xs[0], term_unapply(T)[0]);
         let d = n;
         if (cnt) {
           const k = Math.log2(nat_from_term(n) ?? 0);
@@ -2052,6 +2070,19 @@ const INFIX: Record<string, [number, Bool, Name]> = {
   "*":   [11, false, ".mul"],
   "/":   [11, false, ".div"],
   "%":   [11, false, ".mod"],
+};
+
+const INFIX_BY_HEAD: Record<string, string[]> = {
+  "<": ["<&>", "<-", "<=", "<>", "<<", "<"],
+  "-": ["->", "-"],
+  "&": ["&&", "&"],
+  "|": ["||", "|"],
+  ">": [">=", ">>", ">"],
+  ".": [".|.", ".^.", ".&."],
+  "+": ["++", "+"],
+  "*": ["*"],
+  "/": ["/"],
+  "%": ["%"],
 };
 
 export function parse_nl(p: Parse): boolean {
@@ -2130,11 +2161,8 @@ export function parse_term_ops(p: Parse, tm: LTerm, beg: number, lvl: number): L
       out = Lam(x.k, x.i, f, x.s, x.q);
       continue;
     }
-    let op = p.str.slice(p.pos, p.pos + 3);
-    while (op !== "" && INFIX[op] === undefined) {
-      op = op.slice(0, -1);
-    }
-    if (op === "") {
+    const op = INFIX_BY_HEAD[parse_peek(p)]?.find((o) => p.str.startsWith(o, p.pos));
+    if (op === undefined) {
       return out;
     }
     const [prc, right, k] = INFIX[op];
@@ -2174,16 +2202,15 @@ export function parse_term_ops(p: Parse, tm: LTerm, beg: number, lvl: number): L
   }
 }
 
-export function parse_term_ns(p: Parse, tm: LTerm, T: LTerm): void {
+export function parse_term_ns(p: Parse, tm: LTerm, h: LTerm): void {
   if (tm.$ === "Let") {
-    return parse_term_ns(p, tm.f, T);
+    return parse_term_ns(p, tm.f, h);
   }
   const [f, xs] = term_unapply(tm);
   if (f.$ !== "Ref") {
     return;
   }
   if (f.k.lastIndexOf(".") === 0) {
-    const h = term_unapply(T)[0];
     if (h.$ !== "Var" && h.$ !== "Ref" && h.$ !== "ADT") {
       throw Err(p.book, ctx_nil(), "a type name after : (the operators' namespace)", undefined, h.s);
     }
@@ -2193,7 +2220,7 @@ export function parse_term_ns(p: Parse, tm: LTerm, T: LTerm): void {
     return;
   }
   for (const x of xs) {
-    parse_term_ns(p, x, T);
+    parse_term_ns(p, x, h);
   }
 }
 
@@ -2240,7 +2267,7 @@ export function parse_term_tup(p: Parse, beg: number): LTerm {
   }
   const out = body_flatten(b, [], () => p.frs++);
   if (parse_take(p, ":")) {
-    parse_term_ns(p, out, parse_term(p));
+    parse_term_ns(p, out, term_unapply(parse_term(p))[0]);
   }
   parse_eat(p, ")");
   return out;
@@ -2380,11 +2407,12 @@ export function parse_body(p: Parse, col: number = 0): Body {
     ts.push(parse_term(p));
     parse_skip(p);
   }
-  const at = p.pos;
-  let T = ts.length === 1 && parse_take(p, ":") ? parse_term(p) : null;
+  const [at, hs] = [p.pos, p.book.hols];
+  let T = ts.length === 1 && parse_at(p, ":") && !p.ann.has(at) && parse_take(p, ":") ? parse_term(p) : null;
   parse_skip(p);
   if (T !== null && !parse_at(p, "=")) {
-    [p.pos, T] = [at, null];
+    p.ann.add(at);
+    [p.pos, p.book.hols, T] = [at, hs, null];
   }
   if (T === null && q.$ === "Lone" && ts.length === 1 && !(parse_at(p, "=") && !parse_at(p, "=="))) {
     const w = term_write(p, ts[0], beg);
@@ -2419,7 +2447,12 @@ export function parse_body(p: Parse, col: number = 0): Body {
 }
 
 export function term_write(p: Parse, t: LTerm, beg: number): LTerm | null {
-  const [h, xs] = term_unapply(t);
+  const xs: LTerm[] = [];
+  let h = t;
+  while (h.$ === "App" && xs.length < 5) {
+    xs.unshift(h.x);
+    h = h.f;
+  }
   if (h.$ === "Ref" && h.k === parse_own(p, "Array.set") && xs.length === 4 && xs[1].$ === "Var" && xs[1].s?.beg === beg) {
     return xs[1];
   }
@@ -2453,6 +2486,7 @@ export function parse_terms(p: Parse): LTerm[] {
 
 export function parse_tele(p: Parse, close: string, tk: Name[] = []): Array<[Quant, Name, number, LTerm, Span]> {
   const tele: Array<[Quant, Name, number, LTerm, Span]> = [];
+  const seen = new Set<Name>();
   while (true) {
     parse_skip(p);
     if (parse_take(p, close)) {
@@ -2465,9 +2499,10 @@ export function parse_tele(p: Parse, close: string, tk: Name[] = []): Array<[Qua
     const q   = ct ? None() : parse_quant(p);
     const beg = p.pos;
     const k   = parse_name(p);
-    if (close === "}" && tele.some((cell) => cell[1] === k)) {
+    if (close === "}" && seen.has(k)) {
       parse_fail(p, "a fresh field name (duplicate declaration: " + k + ")", p.pos - k.length);
     }
+    seen.add(k);
     const s   = parse_span(p, beg);
     parse_skip(p);
     const bare = q.$ === "Lone" && !parse_at(p, ":");
@@ -2556,13 +2591,14 @@ export function parse_def(p: Parse, u: Bool): void {
 }
 
 export function parse_book(book: Book, dir: string, src: string, ns: string, al: Record<Name, Name>): void {
-  const p: Parse = { book, dir, str: src, pos: 0, stk: [], frs: 0, ns, al };
+  const p: Parse = { book, dir, str: src, pos: 0, stk: [], idx: new Map(), frs: 0, ann: new Set(), ns, al };
   while (true) {
     parse_skip(p);
     if (p.pos >= p.str.length) {
       return;
     }
     p.frs = 0;
+    p.ann.clear();
     parse_close(p, 0);
     if (parse_take(p, "@")) {
       if (!parse_word(p, "unsafe")) {
@@ -2736,7 +2772,8 @@ export function match_flatten(m: Match, vars: PVar[], fr: () => number): LTerm {
     const x   = vars[0];
     const scu = m.e[0];
     const c   = m.r.map((row) => row.p[0]).find((q): q is PCtr => q.$ === "PCtr") ?? null;
-    const v   = vars.find((w) => scu.$ === "Var" && w.i === scu.i);
+    const j   = vars.findIndex((w) => scu.$ === "Var" && w.i === scu.i);
+    const v   = j < 0 ? undefined : vars[j];
     if (v !== undefined && c === null && m.r.length > 0) {
       const w  = { ...v, q: patt_mark(v, m.r) };
       const rs = m.r.map((row): Case => {
@@ -2785,8 +2822,9 @@ export function match_flatten(m: Match, vars: PVar[], fr: () => number): LTerm {
         return Mat(c.k, pt, dt, c.s);
       }
     } else {
-      const t = match_flatten(m, vars.slice(1), fr);
-      return Lam(x.k, x.i, t, x.s, x.q);
+      const n = j < 0 ? vars.length : j;
+      const t = match_flatten(m, vars.slice(n), fr);
+      return vars.slice(0, n).reduceRight((out, u) => Lam(u.k, u.i, out, u.s, u.q), t);
     }
   }
 }
@@ -3133,8 +3171,21 @@ export function term_compare(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTe
   return compare_go(mode, RIGID, lhs, rhs, dep) || compare_go(mode, book, lhs, rhs, dep);
 }
 
+// the class of a share cell: the cell its c links end at
+function cell_class(t: Cell): Cell {
+  while (t.c !== undefined) {
+    t.c = t.c.c ?? t.c;
+    t = t.c;
+  }
+  return t;
+}
+
 function compare_go(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: number): boolean {
   if (lhs === rhs) {
+    return true;
+  }
+  // two cells of one class were found EQ, and EQ implies LE
+  if (lhs.$ === "Var" && rhs.$ === "Var" && cell_class(lhs) === cell_class(rhs)) {
     return true;
   }
   let a = term_wnf(book, lhs);
@@ -3142,12 +3193,16 @@ function compare_go(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: 
   if (a === b) {
     return true;
   }
-  // two share cells found equal become one: rhs points at lhs, so a
-  // shared graph is compared once, not walked as a tree
+  // two share cells found equal join one class, so a shared graph is
+  // compared once, not walked as a tree. a class is its c links alone:
+  // no value moves, since lhs's value may name rhs (Hd(D) <> Tl(D) == D),
+  // and rhs holding it would name itself
   if (mode === "EQ" && lhs.$ === "Var" && lhs.i === -2 && rhs.$ === "Var" && rhs.i === -2) {
     const same = compare_go(mode, book, a, b, dep);
-    if (same) {
-      rhs.v = lhs.v;
+    const l = cell_class(lhs);
+    const r = cell_class(rhs);
+    if (same && l !== r) {
+      r.c = l;
     }
     return same;
   }
@@ -3484,8 +3539,8 @@ export function term_infer(book: Book, lhs: LHS, tm: HTerm, qt: Quant, ctx: Ctx,
       if (tm.x.length !== adt.n) {
         throw Err(book, ctx, name_key(tm.k) + " with " + String(adt.n) + (adt.n === 1 ? " parameter" : " parameters"), tm, tm.s, lhs.def);
       }
-      const { xs, us, tel } = tele_check(book, lhs, adt.T, tm.x, qt, ctx, d, tm.s);
-      return Infer(ADT(tm.k, xs, tm.s, tm.r), tel, us);
+      const { xs, us, ret } = tele_check(book, lhs, adt.T, tm.x, qt, ctx, d, tm.s);
+      return Infer(ADT(tm.k, xs, tm.s, tm.r), ret(), us);
     }
     // Γ ⊢ A : Type    Γ ⊢ a : A    Γ ⊢ b : A
     // where A, a and b are dead; evidence is erased, so Data
@@ -3520,18 +3575,19 @@ export function term_infer(book: Book, lhs: LHS, tm: HTerm, qt: Quant, ctx: Ctx,
   }
 }
 
-export function tele_check(book: Book, lhs: LHS, tel: HTerm, xs: HTerm[], qt: Quant, ctx: Ctx, d: number, s?: Span): { xs: LTerm[]; us: Uses; tel: HTerm } {
+export function tele_check(book: Book, lhs: LHS, tel: HTerm, xs: HTerm[], qt: Quant, ctx: Ctx, d: number, s?: Span): { xs: LTerm[]; us: Uses; ret: () => HTerm } {
   const out: LTerm[] = [];
-  let us = uses_nil();
+  let us  = uses_nil();
+  let ret = () => tel;
   for (const x of xs) {
-    const t_all = tele_head(book, tel, ctx, lhs.def, s);
+    const t_all = tele_head(book, ret(), ctx, lhs.def, s);
     const t_dem = quant_dem(t_all.q, qt);
     const x_chk = term_check(book, lhs, x, t_dem, t_all.A, ctx, d);
     out.push(x_chk.tm);
     us  = uses_add(us, x_chk.us);
-    tel = t_all.B(x);
+    ret = () => t_all.B(x);
   }
-  return { xs: out, us, tel };
+  return { xs: out, us, ret };
 }
 
 // the type T of a binder q k fits Kind(q); a miss is reported at s, and
@@ -3843,7 +3899,7 @@ export function def_inst(book: Book, lhs: LHS, tm: Extract<HTerm, { $: "Ref" }>,
   }
   let T: HTerm;
   try {
-    T = tele_check(book, lhs, def.T, xs, None(), ctx_nil(), d, tm.s).tel;
+    T = tele_check(book, lhs, def.T, xs, None(), ctx_nil(), d, tm.s).ret();
   } catch (e) {
     const v = (e as Err)?.obs;
     if (typeof v === "object" && v.$ === "Var" && v.i >= 0 && v.i < d) {
