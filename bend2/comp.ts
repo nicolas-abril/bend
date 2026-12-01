@@ -765,28 +765,41 @@ function lay_bits(lay: Lay): number[] {
   return bs;
 }
 
-// A node's w32 and tag words share words under 2^56 (trivial to the runtime)
-// when that drops its size class: at[j] is word j's [slot, shift, bits], the
-// shared words first. Not for a type the runtime or foreign C lays out.
+// A node's w32 and tag words share words when that drops its size class:
+// at[j] is word j's [slot, shift, bits]. Words under 2^56 are trivial to the
+// runtime; a word over 56 bits (two w32) is raw, and the runtime walks a
+// node's words but its last raw ones (CID_T's raw): the shared words first,
+// then the 64-bit fields, the raw words last. Raw words only where they drop
+// the class further. Not for a type the runtime or foreign C lays out.
 function node_pack(k: Name) {
   return memo(FL.packs, k, () => {
     const c = FL.book.ctrs[k];
     const bs = c ? ctr_doms(c).map(lay_of).flatMap(lay_bits) : [];
-    const used: number[] = [];
-    let w = 0;
-    const at = bs.map((b) => b > 32 ? [w++, 0, b] : []);
-    bs.map((b, j) => [b, j]).sort((x, y) => y[0] - x[0]).forEach(([b, j]) => {
-      if (b <= 32) {
-        let i = used.findIndex((u) => u + b <= 56);
-        i = i < 0 ? used.push(0) - 1 : i;
-        at[j] = [i, used[i], b];
-        used[i] += b;
-      }
-    });
-    at.forEach((a) => a[0] += a[2] > 32 ? used.length : 0);
-    const n = w + used.length;
+    const fit = (cap: number) => {
+      const used: number[] = [];
+      let w = 0;
+      const at = bs.map((b) => b > 32 ? [w++, 0, b] : []);
+      bs.map((b, j) => [b, j]).sort((x, y) => y[0] - x[0]).forEach(([b, j]) => {
+        if (b <= 32) {
+          let i = used.findIndex((u) => u + b <= cap);
+          i = i < 0 ? used.push(0) - 1 : i;
+          at[j] = [i, used[i], b];
+          used[i] += b;
+        }
+      });
+      // trivial words keep their order before the raw ones
+      const ord = used.map((u, i) => [u > 56 ? 1 : 0, i]).sort((x, y) =>
+        x[0] - y[0] || x[1] - y[1]).map(([, i]) => i);
+      const raw = used.filter((u) => u > 56).length, low = used.length - raw;
+      at.forEach((a) => a[0] = a[2] > 32 ? a[0] + low
+        : ord.indexOf(a[0]) < low ? ord.indexOf(a[0])
+        : ord.indexOf(a[0]) + w);
+      return { n: w + used.length, at, raw };
+    };
+    const [p, q] = [fit(56), fit(64)];
+    const pk = cls_fit(q.n) < cls_fit(p.n) ? q : p;
     return OWNED.includes(c?.f) || FL.fixed.has(c?.f) || bs.length > WIDE
-      || cls_fit(n) >= cls_fit(bs.length) ? null : { n, at };
+      || cls_fit(pk.n) >= cls_fit(bs.length) ? null : pk;
   });
 }
 
@@ -888,7 +901,8 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
   const [s] = at < 0 ? [] : sc.spares.splice(at, 1);
   const got = s?.taken ? `${s.name} >= HEAP_OFF ? ${s.name} : ${alloc}`
     : s?.name ?? alloc;
-  return `term_ctr(${cid}, ${node_fill(sc, "nd", got, exprs, fact("ctr", k))})`;
+  return `term_ctr(${cid}, ${node_fill(sc, "nd", got, exprs, fact("ctr", k),
+    pk?.raw)})`;
 }
 
 function ctr_packed(t: HTerm): boolean {
@@ -1470,10 +1484,11 @@ function seg_open(sc: Scope, name: string, ret: Lay, frame: Seg["frame"],
 // ====
 
 function node_fill(sc: Scope, k: string, alloc: string,
-  exprs: string[], seal = false): string {
+  exprs: string[], seal = false, raw = 0): string {
   const nd = name_local(sc, k);
   file_push(sc, `u64 ${nd} = ${alloc};`, ...exprs.map((w, j) =>
-    `e.mem[${nd} + ${j}] = ${seal ? `rfc_seal(e, ${w})` : w};`));
+    `e.mem[${nd} + ${j}] = ${seal && j < exprs.length - raw
+      ? `rfc_seal(e, ${w})` : w};`));
   return nd;
 }
 
@@ -1491,7 +1506,8 @@ function node_fields(sc: Scope, t: string, r: string | null, k: Name,
   if (taken) {
     file_push(sc, `Term ${fb}[${n}];`);
   }
-  file_push(sc, `u64 ${sp} = ${taken ? `ctr_take(e, ${t}, ${n}, ${fb})`
+  file_push(sc, `u64 ${sp} = ${taken ? pk?.raw ? `ctr_take_r(e, ${t}, ${n}, ${
+    n - pk.raw}, ${fb})` : `ctr_take(e, ${t}, ${n}, ${fb})`
     : r === null ? `term_loc(${t})` : `term_peek(e.mem, ${t})`};`);
   const ws = emit_hold(sc, node.ks.map((_, j) => {
     const [q, s, b] = pk?.at[j] ?? [j, 0, 64];
@@ -2789,13 +2805,14 @@ function c_header(segs: Seg[], clos: string[]): string {
   const entries = [...segs, seg_new("IO~emit", BOX, [arg]),
     seg_new(CLO_APPLY, BOX, [arg, arg])];
   const cids = new Map<Name, number[]>();
-  const cid = (k: Name, n: number, d = 0) =>
-    cids.set(k, [n > WIDE ? 240 + Math.log2(n) : n, d]);
+  const cid = (k: Name, n: number, d = 0, raw = 0) =>
+    cids.set(k, [n > WIDE ? 240 + Math.log2(n) : n, d, raw]);
   for (const k of FL.srcs.keys()) {
     for (const c of (tld_of(k) as Bend.ADT).c ?? []) {
       const lay = lay_node(c.k), pk = node_pack(c.k), n = pk?.n ?? lay.ks.length;
       const at = lay_holds(tele_unbind(c.T).ret, lay, k).ks.lastIndexOf("box");
-      cid(c.k, n, at < 0 ? 0 : n - 1 - (pk?.at[at][0] ?? at));
+      const raw = pk?.raw ?? 0;
+      cid(c.k, n, at < 0 ? 0 : n - raw - 1 - (pk?.at[at][0] ?? at), raw);
     }
   }
   done_defs(def_foreign).forEach(([k]) => cid(k, fun_of(k).lays.length));
@@ -2825,6 +2842,11 @@ function c_header(segs: Seg[], clos: string[]): string {
     .join(", ")} };`,
   `CONSTV Cid CID_T[] = { ${[...cids].map(([k, [n, d]]) => `{ ${[n,
     fact("ctr", k), d].map(Number).join(", ")} }`).join(", ")} };`,
+  // the words a walk reads: a node's last raw words are no terms
+  ...[...cids.values()].some(([, , r]) => r) ? ["#define BEND_RAW 1",
+    `CONSTV u8 CID_RAW[] = { ${[...cids.values()].map(([, , r]) => r ?? 0)
+      .join(", ")} };`, "#define cid_terms(x) (CID_T[x].ar - CID_RAW[x])"]
+    : ["#define BEND_RAW 0"],
   `#define STAT_LEN ${FL.img.length}`, `#define WL_RESW ${resw}`,
   `#define BANGS ${FL.bangs.size}`, `#define WL_BANK Term ${ws.join(", ")};`,
   "#define WL_LOAD(A, N) do { "
@@ -4006,8 +4028,11 @@ FAR void term_drop(Env e, Term t) {
           : cls_fit(tag == TAG_TSK ? n + 2 : n),
           w = cls < 64 ? n : 1u << (cls & 63),
           d = tag == TAG_CTR ? CID_T[aux].spine : 0, m = w;
+#if BEND_RAW
+        m = tag == TAG_CTR && cls < 64 ? cid_terms(aux) : w;
+#endif
         if (d) {
-          u64 end = loc + w - 1;
+          u64 end = loc + m - 1;
           Term f = H[end - d];
           H[end - d] = H[end];
           H[end] = f;
@@ -4093,6 +4118,13 @@ INLINE u64 ctr_take(Env e, Term t, u32 n, THR Term* out) {
   u64 src = term_peek(e.mem, t);
   COPY(out, e.mem + src, n);
   return term_rfc(t) ? span_fade(e, t, src, n) : src;
+}
+
+// A node whose last n - m words are raw: they are copied, not counted.
+INLINE u64 ctr_take_r(Env e, Term t, u32 n, u32 m, THR Term* out) {
+  u64 src = term_peek(e.mem, t);
+  COPY(out, e.mem + src, n);
+  return term_rfc(t) ? span_fade(e, t, src, m) : src;
 }
 
 INLINE Term term_word(Env e, Term w) {
