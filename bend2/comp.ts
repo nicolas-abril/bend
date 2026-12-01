@@ -1127,7 +1127,7 @@ function fuse_of(c: Name, p: Name): Name | null {
         }
         const { arms, end } = mat_arms(w);
         const arm = arms.find(([n]) => n === x.k);
-        [b, xs] = arm ? [arm[1], [...ctr_flds(x.k, x.x), ...xs.slice(1)]]
+        [b, xs] = arm ? [arm[1], [...x.x, ...xs.slice(1)]]
           : [end, xs];
       }
       hit = true;
