@@ -2132,63 +2132,91 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
     && clo_known(a, doms[i]) ? [i] : []);
   const lam = is.filter((i) => Bend.term_strip(all[i]).$ === "Lam");
   // the call of g's copy, its captures first
-  const call = (g: { k: Name; cs: number[]; ks: number[] }, xs: HTerm[]) =>
-    [...g.cs.map((l) => Bend.Ann(Bend.Var(c.env[l].k, l), Bend.term_lower(
-      c.env[l].A!, d))), ...xs.filter((_, i) => !g.ks.includes(i)).map((a) =>
-      go(a))].reduce((f: Bend.LTerm, x) => Bend.App(f, x), Bend.Ref(g.k));
-  // A variable of a field-less enum (Bool, at most CLO_SPLIT combinations)
-  // k's recursion passes on as it is splits the call: a match on it calls a
-  // copy of k per constructor, each fixed to it (#51's flag split, here as
-  // terms). Its copies made, k's calls in them pass the constant again.
-  const sp: [number, Name[]][] = T ? all.flatMap((a, i) => {
-    const ks = doms[i] && i < tld.n && !is.includes(i) && dom_live(doms[i])
-      ? clo_enum(a, doms[i][2]) : [];
-    return ks.length > 0 ? [[i, ks] as [number, Name[]]] : [];
-  }) : [];
-  // all the candidates at once, else each alone: a variable the recursion
-  // changes (double.at's yes beside its odd) fails the copies
-  for (const pick of [sp, ...sp.length > 1 ? sp.map((x) => [x]) : []]) {
-    const r = clo_split(pick);
+  const call = (g: { k: Name; cs: number[]; ks: number[] }, xs: HTerm[],
+    n = d) => [...g.cs.map((l) => Bend.Ann(Bend.Var(c.env[l].k, l),
+    Bend.term_lower(c.env[l].A!, n))), ...xs.filter((_, i) => !g.ks.includes(
+      i)).map((a) => go(a, null, n))].reduce((f: Bend.LTerm, x) =>
+      Bend.App(f, x), Bend.Ref(g.k));
+  // A variable of a field-less enum (Bool) k's recursion passes on as it is
+  // splits the call: a match on it calls a copy of k per constructor, each
+  // fixed to it (#51's flag split, here as terms); so does a record (one
+  // constructor, no parameters) of such fields, taken apart first: tar's
+  // level settings cf, whose slow and fast pick its matcher. Its copies
+  // made, k's calls in them pass the constant again. At most CLO_SPLIT ways.
+  // A pick: the argument, its field (-1: itself), the constructors.
+  type Pick = [number, number, Name[]];
+  const pk = (i: number, f: number, A: HTerm): Pick[] => {
+    const ks = clo_enum(A);
+    return ks.length > 0 ? [[i, f, ks]] : [];
+  };
+  const vars = T ? all.flatMap((a, i) => doms[i] && i < tld.n && !is.includes(
+    i) && dom_live(doms[i]) && term_strip(a).$ === "Var" ? [i] : []) : [];
+  const en = vars.flatMap((i) => pk(i, -1, doms[i][2]));
+  const recs = vars.flatMap((i) => {
+    const t = ty_adt(doms[i][2]), adt = t && tld_of(t.k);
+    const ctr = adt?.$ === "ADT" && adt.n === 0 && adt.c.length === 1
+      ? adt.c[0] : null, fs = ctr ? ctr_tail(ctr) : [];
+    const ps = fs.length === ctr?.n ? fs.flatMap(([, , F], f) =>
+      pk(i, f, F)) : [];
+    return ps.length > 0 ? [ps] : [];
+  });
+  // a record, else all the variables at once, else each alone: a variable
+  // the recursion changes (double.at's yes beside its odd) fails the copies
+  for (const ps of [...recs, en, ...en.length > 1 ? en.map((p) => [p]) : []]) {
+    const r = clo_split(ps);
     if (r) {
       c.hit = true;
       return r;
     }
   }
-  function clo_split(sp: [number, Name[]][]): Bend.LTerm | null {
-    const ways = sp.reduce((n, [, ks]) => n * ks.length, 1);
-    if (sp.length === 0 || ways > CLO_SPLIT) {
+  function clo_split(ps: Pick[]): Bend.LTerm | null {
+    if (ps.length === 0 || ps.reduce((n, p) => n * p[2].length, 1)
+      > CLO_SPLIT) {
       return null;
     }
-    const at = sp.map(([i]) => i);
-    const combo = (vs: Name[]) => all.map((a, i) => at.includes(i) ? Bend.Ann(
-      Bend.Ctr(vs[at.indexOf(i)], []), doms[i][2]) : a);
+    const ri = ps[0][1] < 0 ? -1 : ps[0][0], A = ri < 0 ? null : doms[ri][2];
+    const ctr = A && (tld_of(ty_adt(A)!.k) as Bend.ADT).c[0];
+    const fs = ctr ? ctr_tail(ctr) : [], n = d + fs.length;
+    fs.forEach(([q, f, F], j) => c.env[d + j] = { k: f, q, A: F });
+    const at = (x: number, f: number) => ps.findIndex(([i, g]) => i === x
+      && g === f);
     const tree = (j: number, vs: Name[]): Bend.LTerm | null => {
-      if (j === sp.length) {
+      if (j === ps.length) {
+        const fix = (x: number, F: HTerm, f = -1): HTerm => Bend.Ann(Bend.Ctr(
+          vs[at(x, f)], []), F);
+        const xs = all.map((a, x) => x === ri ? Bend.Ann(Bend.Ctr(ctr!.k,
+          fs.map(([, f, F], m): HTerm => at(x, m) >= 0 ? fix(x, F, m)
+            : Bend.Var(f, d + m))), A!) : at(x, -1) >= 0 ? fix(x, doms[x][2])
+          : a);
+        const g = clo_site(c, k, xs, [...is, ...new Set(ps.map(([i]) => i))],
+          n);
         // in its arm the other arguments see each split variable fixed
         // (bitonic's warp(sa, sb, s) under flow's split on s)
-        const xs = combo(vs);
-        const g = clo_site(c, k, xs, [...is, ...at], d);
         const was = c.sub;
         c.sub = new Map(was);
-        at.forEach((i, j) => c.sub!.set((term_strip(all[i]) as Of<"Var">).i,
+        ps.forEach(([i]) => c.sub!.set((term_strip(all[i]) as Of<"Var">).i,
           xs[i]));
-        const r = g && Bend.Ann(call(g, xs), Bend.term_lower(T!, d));
+        const r = g && Bend.Ann(call(g, xs, n), Bend.term_lower(T!, n));
         c.sub = was;
         return r;
       }
-      const ks = sp[j][1];
+      const [i, f, ks] = ps[j];
       const arms = ks.map((kk) => tree(j + 1, [...vs, kk]));
-      if (arms.some((x) => x === null)) {
-        return null;
-      }
-      const A = doms[at[j]][2];
-      const mat = ks.reduceRight((m: Bend.LTerm, kk, i) => Bend.Mat(kk,
-        arms[i]!, m), Bend.Efq());
-      return Bend.Ann(Bend.App(Bend.Ann(mat, Bend.All(Bend.Many(), "x", d,
-        Bend.term_lower(A, d), Bend.term_lower(T!, d + 1))), go(all[at[j]])),
-        Bend.term_lower(T!, d));
+      return arms.some((x) => x === null) ? null : Bend.Ann(Bend.App(Bend.Ann(
+        ks.reduceRight((m: Bend.LTerm, kk, x) => Bend.Mat(kk, arms[x]!, m),
+          Bend.Efq()), Bend.All(Bend.Many(), "x", n, Bend.term_lower(f < 0
+          ? doms[i][2] : fs[f][2], n), Bend.term_lower(T!, n + 1))), f < 0
+        ? go(all[i], null, n) : Bend.Var(fs[f][1], d + f)), Bend.term_lower(T!,
+        n));
     };
-    return tree(0, []);
+    const r = tree(0, []);
+    // a record's fields bound in turn, the split below them
+    return !r || ri < 0 ? r : Bend.Ann(Bend.App(Bend.Ann(Bend.Mat(ctr!.k,
+      Bend.Ann(fs.reduceRight((b: Bend.LTerm, [, f], j) => Bend.Lam(f, d + j,
+        b), r), fs.reduceRight((b: Bend.LTerm, [q, f, F], j) => Bend.All(q, f,
+        d + j, Bend.term_lower(F, d + j), b), Bend.term_lower(T!, n))),
+      Bend.Efq()), Bend.All(Bend.Many(), "x", d, Bend.term_lower(A!, d),
+      Bend.term_lower(T!, d + 1))), go(all[ri])), Bend.term_lower(T!, d));
   }
   const g = is.length > 0 ? clo_site(c, k, all, is, d) ?? (lam.length > 0
     && lam.length < is.length ? clo_site(c, k, all, lam, d) : null) : null;
@@ -2199,19 +2227,22 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
   return call(g, all);
 }
 
-// A variable whose type is a datatype of field-less constructors, at most
-// CLO_SPLIT: those constructors (none for any other argument).
-function clo_enum(a: HTerm, A: HTerm): Name[] {
+// A datatype of field-less constructors, at most CLO_SPLIT: those
+// constructors (none for any other type).
+function clo_enum(A: HTerm): Name[] {
   const t = ty_adt(A), tld = t && tld_of(t.k);
-  return term_strip(a).$ !== "Var" || tld?.$ !== "ADT" || tld.c.length
-    > CLO_SPLIT || tld.c.some((c) => c.n !== 0) ? [] : tld.c.map((c) => c.k);
+  return tld?.$ !== "ADT" || tld.c.length > CLO_SPLIT || tld.c.some((c) =>
+    c.n !== 0) ? [] : tld.c.map((c) => c.k);
 }
 
 // A call's argument that a copy of its def holds in place of its parameter:
-// a source lambda for a function, or a constant (clo_val).
+// a source lambda for a function, a constant (clo_val), or a constructor
+// of constants and variables, its variables the copy's captures.
 function clo_known(a: HTerm, dom: Dom): boolean {
-  return Bend.term_strip(a).$ === "Lam" ? !!Bend.tele_open(FL.book, dom[2])
-    : clo_val(a);
+  const x = term_strip(a);
+  return x.$ === "Lam" ? !!Bend.tele_open(FL.book, dom[2]) : clo_val(a)
+    || x.$ === "Ctr" && x.x.some((y) => clo_val(y)) && x.x.every((y) =>
+      clo_val(y) || term_strip(y).$ === "Var");
 }
 
 // A constant: a Nat or U32 literal, or a constructor whose fields are
@@ -2350,12 +2381,14 @@ function clo_make(c: CloDef, k: Name, ks: number[], xs: Bend.LTerm[],
     // only itself: not a count the recursion steps (binom's n 27, which
     // would unroll), nor a copy and k calling each other (coins' neg false:
     // +137% cycles, its accumulator loop split between two defs)
+    // variables by capture place: the copy's at levels 0.., k's call's at cs
     const bare = (t: any): any => t?.$ === "Ann" ? bare(t.x) : t;
-    const key = (t: any) => JSON.stringify(bare(t), (j, v) => j === "s"
-      ? undefined : bare(v));
+    const key = (t: any, at: (l: number) => number) => JSON.stringify(bare(t),
+      (j, v) => j === "s" ? undefined : v?.$ === "Var" ? "$" + at(v.i)
+        : bare(v));
     const ys = vs.length > 0 ? clo_calls(e, k) : [];
     if (vs.length > 0 && (ys.length === 0 || ys.some((y) => vs.some((i) =>
-      key(y[i]) !== key(xs[ks.indexOf(i)]))))) {
+      key(y[i], (l) => l) !== key(xs[ks.indexOf(i)], (l) => cs.indexOf(l)))))) {
       clo_fail();
     }
     FL.made[g] = { $: "Def", n: cs.length + tld.n - ks.length, x: 0, T,
@@ -3685,8 +3718,8 @@ function emit_spin(sc: Scope, ck: Spine): Val {
     const ds = FL.froms.get(k) ?? [];
     const hot = loop_of(sc.def).length > 0 && loop_of(k).length === 0
       && FL.sites.get(k)! > 1 && memo(FL.bigs, k, () => big(k))
-      || ds.length > 1 && new Set(ds).size === ds.length && new Set(ds.map((d) =>
-        FL.clo_of.get(d)?.src ?? d)).size === 1
+      || ds.length > 1 && new Set(ds).size === ds.length
+        && new Set(ds.map((d) => FL.clo_of.get(d)?.src ?? d)).size === 1
       || nest_of(k) === 1
       && (loop_of(sc.def).length > 0 || inner_of().has(sc.def)) ? "HOT " : "";
     emit_lanes(sc, k, ws, ls, o);
