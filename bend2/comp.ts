@@ -893,7 +893,7 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
     s.cand.used = true;
   }
   if (!s && sc.seg.native) {
-    fact_add("alc", sc.seg.fid + " " + cls);
+    FL.alcs.add(sc.seg.fid + " " + cls);
   }
   const got = s?.taken ? `${s.name} >= HEAP_OFF ? ${s.name} : ${alloc}`
     : s?.name ?? alloc;
@@ -1220,7 +1220,11 @@ function file_new(book: Bend.Book, js: boolean) {
     heat: new Set<string>(),
     when: new Map<string, (() => void)[]>(),
     units: new Map<string, Unit>(),
+    // natives emitted once (ptd), what each allocates (alc: a heuristic):
+    // kept over rounds, not facts, so they add no round
     pts: new Map<string, number>(),
+    ptd: new Set<string>(),
+    alcs: new Set<string>(),
     sps: new Map<string, number>(),
     unit: null as Unit | null,
     tabs: new Map<string, number>(),
@@ -1441,7 +1445,7 @@ function spare_free(sc: Scope, s: Spare): void {
 function spare_cand(sc: Scope, k: Name, name: string,
   ws: string[]): Cand | null {
   const at = FL.js || loop_of(k).length > 0 ? -1 : sc.spares.findIndex((s) =>
-    !s.taken && !s.cand && fact("alc", name + " " + s.cls));
+    !s.taken && !s.cand && FL.alcs.has(name + " " + s.cls));
   if (at < 0) {
     return null;
   }
@@ -2206,7 +2210,7 @@ function emit_spin(sc: Scope, ck: Spine): Val {
   ret.ks.forEach((kd, j) => {
     const key = name + " " + j, i = FL.pts.get(key) ?? -1;
     if (!FL.js && kd !== "box" && i >= 0 && ks[i] === kd
-      && fact("ptd", name) && !fact("npt", key) && FL.locals.has(ws[i])) {
+      && FL.ptd.has(name) && !fact("npt", key) && FL.locals.has(ws[i])) {
       out.ws[j] = ws[i];
     }
   });
@@ -2216,7 +2220,7 @@ function emit_spin(sc: Scope, ck: Spine): Val {
   const t = cand === null ? "" : String(cand.tok);
   // a native allocates what its callees do
   for (let c = 0; sc.seg.native && c < 16; c++) {
-    fact("alc", name + " " + c) && fact_add("alc", sc.seg.fid + " " + c);
+    FL.alcs.has(name + " " + c) && FL.alcs.add(sc.seg.fid + " " + c);
   }
   block(sc, `if (${name}${t && `/*@sp${t}*/`}(${["e",
     o + (t && `/*@sa${t}*/`), ...xs].join(", ")}) == 0) {`, () =>
@@ -2264,7 +2268,7 @@ function emit_native(sc: Scope, k: Name,
     }
     // result word j is parameter word i on every return (pts); a pass that
     // finds otherwise, or another i, rules j out for good (npt)
-    fact_add("ptd", name);
+    FL.ptd.add(name);
     seg.ret.ks.forEach((_, j) => {
       const w = seg.puts.get(j);
       const i = w && !seg.reas?.has(w) ? pw.indexOf(w) : -1;
