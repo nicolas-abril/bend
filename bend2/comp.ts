@@ -2527,6 +2527,7 @@ function file_new(book: Bend.Book, js: boolean) {
     facts: new Set<string>(),
     slots: new Set<string>(),
     probe: false,
+    mprobe: false,
     cand: new Map<Name, Set<string>>(),
     rets: new Map<Name, number>(),
     ix: null as Ix | null,
@@ -2613,7 +2614,9 @@ function file_book(roots: Name[]): void {
     if (!done_live(tld)) {
       continue;
     }
-    acc_def(d);
+    if (!FL.mprobe) {
+      acc_def(d);
+    }
     const deps = new Set<Name>();
     let flat = true;
     term_any(fun_of(d).h!, (s, tail) => {
@@ -2637,7 +2640,7 @@ function file_book(roots: Name[]): void {
     });
     FL.srcs.set(d, flat ? deps : null);
   }
-  if ([...own].filter(def_fix).length > 0) {
+  if (!FL.mprobe && [...own].filter(def_fix).length > 0) {
     [FL.sites, FL.loops, FL.flats, FL.inner, FL.nests].forEach((m) => m.clear());
     file_book(roots);
   }
@@ -6506,9 +6509,354 @@ function leaf_defer(segs: Seg[], spins: Seg[], dev: Set<string>): void {
   }
 }
 
+// Memo
+// ====
+
+// A def that calls itself twice or more along one path, on words, answering
+// a word, recomputes the same calls: fib, binomials, change-making, tak. Its
+// calls go through a table keyed by its arguments, filled on the first
+// call. The table spans what nv_book proves of each Nat parameter (a Bool
+// or a fieldless enum: its constructors), on a probe of the book without
+// acc_def and def_fix (they rename a def's self calls), or a window of the
+// small values of a Nat no self call raises. A call outside the table runs
+// as before. The def d becomes
+//   d(xs) = d~s(d~h(xs), xs)
+//   d~s(c, xs) = match c: 0: d~p(d~k(xs), d~b(xs)); 1: d~v(xs); _: d~b(xs)
+// where d~b is d's body (its self calls reach d), h says miss, hit or
+// outside, v reads the entry, k is its index and p stores to it. h, v, k
+// and p are ops (on the device, none: h says outside); their bodies in Bend
+// say d unmemoized, for a pass that reads one (cf_eval). An entry holds the
+// answer + 1, a word read and written whole, so threads that race on it
+// write the same value. The tables share one pool (MEMO_ALL entries at most).
+
+const MEMO_OPS: Name[] = [];
+
+const MEMO_C: string[] = [];
+
+// The most entries a def's table may take (8 bytes each, touched lazily).
+const MEMO_DOM = 1 << 18;
+
+// A parameter's domain in the table: values lo .. lo + n - 1. A window (win)
+// is a Nat no self call raises with no bound nv found small: its table
+// holds lo .. lo + n - 1, the deep calls of an exponential recursion.
+type MDom = { lo: number; n: number; win?: boolean; dec?: boolean };
+
+type MemoCand = { k: Name; doms: MDom[]; size: number };
+
+// The smallest window worth a table.
+const MEMO_WIN = 64;
+
+// The most entries all tables may take together.
+const MEMO_ALL = 1 << 20;
+
+// d's parameters' domains (null: none), when every one is a word and the
+// answer is a word: a Nat's interval from nv, else a window; a fieldless
+// enum's constructors (Bool: 2); a U32 has none.
+function memo_sig(k: Name): (MDom | null)[] | null {
+  const tld = tld_of(k);
+  if (tld?.$ !== "Def" || !done_live(tld) || def_foreign(tld) || tld.b) {
+    return null;
+  }
+  const f = fun_of(k);
+  const doms = tele_unbind(tld.T).doms;
+  if (f.h === null || f.n !== tld.n || doms.length !== f.n
+    || !doms.every(dom_live)) {
+    return null;
+  }
+  const word = (A: HTerm): number | "nat" | "u32" | null => {
+    const adt = ty_adt(A);
+    if (adt === null) {
+      return null;
+    }
+    if (adt.k === "Nat" || adt.k === "U32") {
+      return adt.k === "Nat" ? "nat" : "u32";
+    }
+    const t = tld_of(adt.k);
+    const lay = lay_of(A);
+    return t?.$ === "ADT" && adt.x.length === 0 && t.c.length > 0
+      && lay.ks.length === 1 && lay.ks[0] !== "box"
+      && t.c.every((c) => ctr_doms(c).length === 0) ? t.c.length : null;
+  };
+  const R = tele_fill(tld.T, Array(f.n).fill(DUMMY));
+  const r = ty_adt(R);
+  if (r === null || !(word(R) !== null || r.k === "F32")) {
+    return null;
+  }
+  const ws = doms.map(([, , A]) => word(A));
+  if (ws.some((w) => w === null)) {
+    return null;
+  }
+  const P = FL.nv?.P.get(k);
+  const E = FL.nv?.E.get(k);
+  const dec = FL.nv ? memo_dec(k) : [];
+  return ws.map((w, j) => {
+    if (typeof w === "number") {
+      return { lo: 0, n: w };
+    }
+    const iv = w === "nat" && P && E ? nv_join(P[j] ?? null, E[j] ?? null)
+      : null;
+    const down = w === "nat" && dec[j];
+    return iv && iv[1] - iv[0] < MEMO_DOM
+      ? { lo: iv[0], n: iv[1] - iv[0] + 1, dec: down }
+      : down ? { lo: iv?.[0] ?? 0, n: 0, win: true } : null;
+  });
+}
+
+// Which of d's Nat parameters no self call raises: each self call passes
+// parameter j as it is, or below it by a match's predecessor or a Nat.sub
+// of a constant (a successor of a predecessor gives back one step). A
+// window over such a parameter holds the deep calls of a recursion that
+// branches; one whose self call passes a constant is likely linear (the
+// constant picks a base case), so its calls would mostly miss the window.
+type MStep = { p: number; c: number } | null;
+
+function memo_dec(k: Name): boolean[] {
+  const f = fun_of(k);
+  const ok = Array(f.n).fill(true);
+  const env = new Map<number, MStep>();
+  const step = (x: HTerm): MStep => {
+    const s = term_strip(x);
+    if (s.$ === "Var") {
+      return env.get(s.i) ?? null;
+    }
+    const [b, n] = s.$ === "Ctr" && s.k === "Succ" ? nat_peel(s) : [null, 0];
+    if (b !== null) {
+      const g = step(b);
+      return g && { p: g.p, c: g.c - n };
+    }
+    const m = term_spine(s);
+    const c = m.args.length === 2 && m.t.$ === "Ref" && m.t.k === "Nat.sub"
+      ? nv_const(m.args[1]) : null;
+    const g = c === null ? null : step(m.args[0]);
+    return g && { p: g.p, c: g.c + c! };
+  };
+  const walk = (t: HTerm, pend: MStep[]): void => {
+    const s = term_strip(t);
+    if (s.$ === "Lam") {
+      const o = term_open(s);
+      env.set(o.ps[0].i, pend[0] ?? null);
+      walk(o.b, pend.slice(1));
+    } else if (s.$ === "Let") {
+      const o = term_open(s);
+      s.v.forEach((v, j) => {
+        walk(v, []);
+        env.set(o.ps[j].i, step(v));
+      });
+      walk(o.b, pend);
+    } else if (s.$ === "Mat") {
+      const [sc, rest] = [pend[0] ?? null, pend.slice(1)];
+      const { arms, end } = mat_arms(s);
+      for (const [c, h] of arms) {
+        const ctr = FL.book.ctrs[c];
+        const n = c === "Zero" ? 0 : c === "Succ" ? 1
+          : ctr ? ctr_tail(ctr).filter(dom_live).length : 0;
+        walk(h, [...c === "Succ" ? [sc && { p: sc.p, c: sc.c + 1 }]
+          : Array(n).fill(null), ...rest]);
+      }
+      walk(end, pend);
+    } else if (s.$ === "App" || s.$ === "Ref") {
+      const m = term_spine(s);
+      m.args.forEach((a) => walk(a, []));
+      if (m.k === k) {
+        // a constant argument likely picks a base case: a linear recursion
+        const lit = m.args.some((a) => term_const(term_strip(a)));
+        m.args.forEach((a, j) => {
+          const g = step(a);
+          ok[j] &&= !lit && g !== null && g.p === j && g.c >= 0;
+        });
+      } else if (m.t.$ !== "Ref") {
+        walk(m.t, m.all.filter((_, i) => m.live[i]).map(step));
+      }
+    } else {
+      term_kids(s).forEach((x) => walk(x, []));
+    }
+  };
+  walk(f.h!, Array.from({ length: f.n }, (_, j) => ({ p: j, c: 0 })));
+  return ok;
+}
+
+// The defs a bang call reaches, or that reach one: device code is left
+// alone.
+function memo_dev(): Set<Name> {
+  const refs = (k: Name): Name[] => {
+    const h = fun_runs(tld_of(k)) ? fun_of(k).h : null;
+    const out: Name[] = [];
+    h && term_any(h, (s) => (s.$ === "Ref" && out.push(s.k), false));
+    return out;
+  };
+  const dev = new Set<Name>();
+  const down = (k: Name): void => {
+    if (!dev.has(k)) {
+      dev.add(k);
+      refs(k).forEach(down);
+    }
+  };
+  FL.bangs.forEach(down);
+  const up = new Map<Name, boolean>();
+  const bang = (k: Name): boolean => {
+    if (!up.has(k)) {
+      up.set(k, false);
+      const h = fun_runs(tld_of(k)) ? fun_of(k).h : null;
+      up.set(k, !!h && term_any(h, (s) => s.$ === "Ref" && (s.b === true
+        || bang(s.k))));
+    }
+    return up.get(k)!;
+  };
+  [...FL.srcs.keys()].filter(bang).forEach((k) => dev.add(k));
+  return dev;
+}
+
+// The table's entries, the windows sized to share what the rest leaves.
+// A table past MEMO_DOM turns its widest parameters no self call raises
+// into windows.
+function memo_size(ds: (MDom | null)[]): number {
+  const fixed = ds.reduce((n: number, d) => n * (d === null ? Infinity
+    : d.win ? 1 : d.n), 1);
+  const wins = ds.filter((d) => d?.win);
+  const w = wins.length === 0 ? 1
+    : 2 ** Math.floor(Math.log2(MEMO_DOM / fixed) / wins.length);
+  const wide = ds.filter((d) => d?.dec && !d.win).sort((a, b) => b!.n - a!.n);
+  if (fixed * w ** wins.length > MEMO_DOM && wide.length > 0) {
+    wide[0]!.win = true;
+    return memo_size(ds);
+  }
+  wins.forEach((d) => d!.n = w);
+  return wins.length > 0 && w < MEMO_WIN ? Infinity
+    : fixed * w ** wins.length;
+}
+
+function memo_book(book: Bend.Book): Bend.Book {
+  const mode = process.env.BEND_MEMO ?? "on";
+  if (mode === "off") {
+    return book;
+  }
+  FL = file_new(book, false);
+  // a cheap look first: a def that calls itself on words
+  const some = Object.keys(book.tlds).some((k) => {
+    const tld = book.tlds[k];
+    return tld.$ === "Def" && !tld.b && done_live(tld) && !def_foreign(tld)
+      && tld.e && term_calls(fun_of(k).h!, k) >= 2
+      && memo_sig(k) !== null;
+  });
+  if (!some) {
+    return book;
+  }
+  FL = file_new(book, false);
+  FL.mprobe = true;
+  clo_book(["main"]);
+  cf_book(["main"]);
+  file_book(["main", ...RUNTIME_ADTS]);
+  nv_book();
+  const cands: MemoCand[] = [];
+  const dev = memo_dev();
+  let all = 0;
+  for (const k of FL.srcs.keys()) {
+    const ds = memo_sig(k);
+    if (ds === null || k === "main" || !(k in book.tlds)) {
+      continue;
+    }
+    const selfs = term_calls(fun_of(k).h!, k);
+    const size = memo_size(ds);
+    if (!dev.has(k) && selfs >= 2 && size <= MEMO_DOM
+      && all + size <= MEMO_ALL) {
+      all += size;
+      cands.push({ k, doms: ds as MDom[], size });
+    }
+  }
+  return cands.length === 0 ? book : memo_rewrite(book, cands);
+}
+
+function memo_rewrite(book: Bend.Book, cands: MemoCand[]): Bend.Book {
+  const ks = Object.keys({ ...book.tlds, ...book.ctrs });
+  // no name of the book starts as a made one does
+  const fresh = (p: string): string => ks.some((k) => k.split(":").at(-1)!
+    .startsWith(p)) ? fresh(p + "_") : p;
+  const file = { str: "", ns: "", al: Object.fromEntries([
+    ...new Set(ks.map((k) => k.split(":").slice(0, -1)[0]))].map((ns, i) =>
+      [fresh("_mns") + i, ns])) };
+  const b: Bend.Book = { ...book, order: [...book.order],
+    tlds: Object.assign(Object.create(null), book.tlds),
+    ctrs: Object.assign(Object.create(null), book.ctrs),
+    tmps: Object.assign(Object.create(null), ...Object.entries(book.tmps).map(
+      ([k, m]) => ({ [k]: new Map(m) }))) };
+  const done = b.order.length;
+  const src: string[] = [];
+  const swaps: [Name, Name][] = [];
+  const ty = (A: HTerm) => Bend.term_show(Bend.term_lower(A), -1, [], file);
+  let pool = 0;
+  cands.forEach(({ k, doms, size }, n) => {
+    const tld = book.tlds[k] as Bend.Def;
+    const T = tele_unbind(tld.T);
+    const R = ty(tele_fill(tld.T, Array(tld.n).fill(DUMMY)));
+    const base = fresh("_memo" + n);
+    // b: d's body; w: d's new body, s its match; h, v, k, p: the ops
+    const [mb, mw, ms, mh, mv, mk, mp] = ["b", "w", "s", "h", "v", "k", "p"]
+      .map((x) => base + x);
+    const ps = T.doms.map((_, j) => "+x" + j + ": " + ty(T.doms[j][2]))
+      .join(", ");
+    const xs = T.doms.map((_, j) => "x" + j).join(", ");
+    const c = (f: string, ...as: string[]) => `${f}(${as.filter((a) => a)
+      .join(", ")})`;
+    src.push(`def ${mh}(${ps}) -> Nat:\n  2n`,
+      `def ${mv}(${ps}) -> ${R}:\n  ${c(mb, xs)}`,
+      `def ${mk}(${ps}) -> Nat:\n  0n`,
+      `def ${mp}(i: Nat, y: ${R}) -> ${R}:\n  y`,
+      `def ${ms}(${c("", "c: Nat", ps).slice(1, -1)}) -> ${R}:\n  match c:\n`
+      + `    case 0n:\n      ${c(mp, c(mk, xs), c(mb, xs))}`
+      + `\n    case 1n:\n      ${c(mv, xs)}`
+      + `\n    case 2n+q:\n      ${c(mb, xs)}`,
+      `def ${mw}(${ps}) -> ${R}:\n  ${c(ms, c(mh, xs), xs)}`);
+    b.tlds[mb] = tld;
+    b.order[b.order.indexOf(k)] = mb;
+    swaps.push([k, mw]);
+    // the table over the ops' arguments $0..: entry i holds the answer + 1;
+    // past the last, a slot that takes a store outside the domain
+    const t = "MEMO_T" + n;
+    const at = (j: number) => doms[j].lo === 0 ? `(u64)($${j})`
+      : `((u64)($${j}) - ${doms[j].lo}ull)`;
+    const ok = doms.map((d, j) => `${at(j)} < ${d.n}ull`).join(" && ") || "1";
+    const ix = doms.reduce((a: string, d, j) => j === 0 ? at(0)
+      : `(${a}) * ${d.n}ull + ${at(j)}`, "") || "0";
+    MEMO_C.push(`#define ${t} (MEMO_POOL + ${pool}ull)`);
+    pool += size + 1;
+    OPERATIONS[mh] = { C: `MEMO_HAS(${t}, (${ok}), (${ix}))` };
+    OPERATIONS[mv] = { C: `MEMO_VAL(${t}, (${ix}))` };
+    OPERATIONS[mk] = { C: `MEMO_KEY((${ok}), (${ix}), ${size}ull)` };
+    OPERATIONS[mp] = { C: `MEMO_PUT(${t}, $0, $1)` };
+    MEMO_OPS.push(mh, mv, mk, mp);
+  });
+  Bend.parse_book(b, "", src.join("\n\n"), "", file.al);
+  Bend.book_valid(b, done);
+  for (const [k, mw] of swaps) {
+    b.tlds[k] = b.tlds[mw];
+    delete b.tlds[mw];
+    b.order[b.order.indexOf(mw)] = k;
+  }
+  MEMO_OPS.forEach((k) => (b.tlds[k] as Bend.Def).b = true);
+  MEMO_C.unshift(MEMO_RUN_C
+    + `\n#if !DEVICE\nstatic u64 MEMO_POOL[${pool}];\n#endif`);
+  return b;
+}
+
+const MEMO_RUN_C = `#if !DEVICE
+#define MEMO_HAS(t, ok, ix) ((ok) ? (u64)(t[(ok) ? (ix) : 0] != 0) : 2)
+#define MEMO_VAL(t, ix) (t[ix] - 1)
+#define MEMO_KEY(ok, ix, n) ((ok) ? (ix) : (n))
+#define MEMO_PUT(t, i, v) memo_put(t, (i), (v))
+static inline u64 memo_put(u64 *t, u64 i, u64 v) {
+  t[i] = v + 1;
+  return v;
+}
+#else
+#define MEMO_HAS(t, ok, ix) 2
+#define MEMO_VAL(t, ix) 0
+#define MEMO_KEY(ok, ix, n) 0
+#define MEMO_PUT(t, i, v) (v)
+#endif`;
+
 export function compile_book(book: Bend.Book): string {
   LANE_SITES = [];
-  FL = file_new(main_pure(book), false);
+  FL = file_new(memo_book(main_pure(book)), false);
   clo_book(["main"]);
   cf_book(["main"]);
   file_book(["main", ...RUNTIME_ADTS]);
@@ -6531,7 +6879,8 @@ export function compile_book(book: Bend.Book): string {
   ix_cap([...spins, ...segs]);
   const tabs = c_header(segs, clos);
   // a spin may call one defined after it
-  const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
+  const img = [...MEMO_C.length > 0 ? [MEMO_C.join("\n")] : [],
+    `CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
     spins.map((s) => s.head + ";").join("\n"),
     ...spins.map((s) => s.lines.join("\n"))].join("\n\n");
   // a part moves the registers its segments take or pass on; a device of
@@ -6601,6 +6950,9 @@ static Term wl_hop(Env e, THR Wl* w) {
   reqs);
   // keep nothing memoized: clang may run next while this process waits
   FL = file_new(book, false);
+  MEMO_OPS.forEach((k) => delete OPERATIONS[k]);
+  MEMO_OPS.length = 0;
+  MEMO_C.length = 0;
   return c;
 }
 
