@@ -3525,16 +3525,15 @@ function c_header(segs: Seg[], clos: string[]): string {
 // a word, recomputes the same calls: fib, binomials, change-making, tak. Its
 // calls go through a table keyed by its arguments, filled on the first
 // call. The table spans what nv_book proves of each Nat parameter (a Bool
-// or a fieldless enum: its constructors), on a probe of the book without
-// acc_def and def_fix (they rename a def's self calls), or a window of the
-// small values of a Nat no self call raises. A call outside the table runs
-// as before. The def d becomes
+// or a fieldless enum: its constructors), on a probe of the book, or a
+// window of the small values of a Nat no self call raises. A call outside
+// the table runs as before. The def d becomes
 //   d(xs) = d~s(d~h(xs), xs)
 //   d~s(c, xs) = match c: 0: d~p(d~k(xs), d~b(xs)); 1: d~v(xs); _: d~b(xs)
 // where d~b is d's body (its self calls reach d), h says miss, hit or
 // outside, v reads the entry, k is its index and p stores to it. h, v, k
 // and p are ops (on the device, none: h says outside); their bodies in Bend
-// say d unmemoized, for a pass that reads one (cf_eval). An entry holds the
+// say d unmemoized, for a pass that reads one. An entry holds the
 // answer + 1, a word read and written whole, so threads that race on it
 // write the same value. The tables share one pool (MEMO_ALL entries at most).
 
@@ -3735,7 +3734,7 @@ function memo_size(ds: (MDom | null)[]): number {
 }
 
 function memo_book(book: Bend.Book): Bend.Book {
-  const mode = process.env.BEND_MEMO ?? "on";
+  const mode = (globalThis as any).process?.env.BEND_MEMO ?? "on";
   if (mode === "off") {
     return book;
   }
@@ -3751,9 +3750,6 @@ function memo_book(book: Bend.Book): Bend.Book {
     return book;
   }
   FL = file_new(book, false);
-  FL.mprobe = true;
-  clo_book(["main"]);
-  cf_book(["main"]);
   file_book(["main", ...RUNTIME_ADTS]);
   nv_book();
   const cands: MemoCand[] = [];
