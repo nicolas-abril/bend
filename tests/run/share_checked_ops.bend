@@ -88,3 +88,4 @@ def main() -> IO(Unit):
 #|54
 #|1501500
 #|bend: a Nat past the largest immediate 2^48-1
+#|exit 1
