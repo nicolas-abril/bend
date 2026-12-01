@@ -2242,8 +2242,9 @@ function emit_lanes(sc: Scope, k: Name, ws: string[], ls: string[],
   const used = [...ctrs.keys()].filter((q) => new RegExp(`\\b${q}\\b`)
     .test(text));
   const enter = (l: string, to: (j: number) => string) => [...preds.map(
-    (al) => `Term ${al} = ${p} - 1 - ${l};`), ...l === "0" ? [] : used.map((q) =>
-    `u32 ${q} = (u32)(${u}k_${q} + ${ctrs.get(q)} * ${l});`),
+    (al) => `Term ${al} = ${p} - 1 - ${l};`), ...l === "0" ? []
+    : used.map((q) =>
+      `u32 ${q} = (u32)(${u}k_${q} + ${ctrs.get(q)} * ${l});`),
   ...ls.map((x) => x.trim()),
     ...k === b ? q((j) => `${to(j).slice(1)} = ${ws[j]};`)
       : [`${emit_native(sc, k, b)}(${["e", u + "d", ...ws, ...q(to)]
@@ -2274,11 +2275,13 @@ function emit_lanes(sc: Scope, k: Name, ws: string[], ls: string[],
     "}", "#endif");
   file_push(sc, "#if !DEVICE");
   block(sc, `if (${u}w && !(${hit}) && ${p} >= ${LANES}) {`, () => {
-    file_push(sc, `u32 ${u}e = 1;`, ...used.map((q) => `u32 ${u}k_${q} = ${q};`),
+    file_push(sc, `u32 ${u}e = 1;`,
+      ...used.map((q) => `u32 ${u}k_${q} = ${q};`),
       ...arrs.map((j) => `${u}a${j} = ${ws[j]};`));
     each(...enter("l", (j) => `&${u}q${j}[l]`),
       `${u}e &= ${u}q${c}[l] == ${u}q${c}[0];`);
-    file_push(sc, ...uni.map((j) => `${lay_c(kb[j])} ${u}u${j} = ${u}q${j}[0];`));
+    file_push(sc, ...uni.map((j) =>
+      `${lay_c(kb[j])} ${u}u${j} = ${u}q${j}[0];`));
     block(sc, `for (Term n = ${u}e ? ${u}q${c}[0] : 0; n != 0; n--) {`, () =>
       each(`${step}(${["e", u + "d", ...q((j) => j === c ? "n"
         : arrs.includes(j) ? `${u}a${j}` : uni.includes(j)
@@ -2342,8 +2345,9 @@ function lane_check(spins: Seg[]): void {
     seen.add(f);
     return s !== undefined && [...s.lines.slice(1).join("\n")
       .matchAll(/\b([A-Za-z_]\w*)\s*\(/g)].every(([, c]) =>
-      /^(?:blk_(?:loc|read|at|cls)|f32_\w+|u32_\w+|U32_BIN|WL_\w+|clz|if|for|while|switch|return|HOT|sizeof)$/
-        .test(c) || /^(?:spin|lane)_\w+$/.test(c) && pure(c, seen));
+      /^(?:blk_(?:loc|read|at|cls)|f32_\w+|u32_\w+|U32_BIN|WL_\w+|clz)$/
+        .test(c) || /^(?:if|for|while|switch|return|HOT|sizeof)$/.test(c)
+        || /^(?:spin|lane)_\w+$/.test(c) && pure(c, seen));
   };
   // the lane step's j-th word out is its j-th word in, through copies
   const same = (f: string, j: number): boolean => {
@@ -2834,9 +2838,9 @@ function set_run(sc: Scope, m: Spine): Val | null {
   }
   // an index is a variable plus a constant, or a constant (base -1)
   const at = its.map(({ args: [, i, v] }): [number, number] | null => {
-    const [x, c] = term_spine(term_strip(i)).t.$ === "Ref"
-      && term_spine(term_strip(i)).t.k === "U32.add"
-      ? term_spine(term_strip(i)).args.map(term_strip) : [term_strip(i)];
+    const g = term_spine(term_strip(i));
+    const [x, c] = g.t.$ === "Ref" && g.t.k === "U32.add"
+      ? g.args.map(term_strip) : [term_strip(i)];
     const n = (t: HTerm) => term_const(t) ? Bend.u32_from_term(t) : null;
     return term_strip(v).$ !== "Var" && !term_const(v) ? null
       : x.$ === "Var" && (!c || n(c) !== null) ? [x.i, c ? n(c)! : 0]
