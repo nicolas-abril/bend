@@ -113,14 +113,28 @@ def size(t: Two) -> Nat:
     case Two{a, b}:
       Nat.add(size(a), size(b))
 
+# fusion (a consumer run on its producer's results, c<p) does not see
+# through these, so every value above is built as the test means
+def mbuilt(m: Mid) -> Mid:
+  m
+
+def tbuilt(t: T3) -> T3:
+  t
+
+def dbuilt(t: Two) -> Two:
+  t
+
+def lbuilt(xs: List<U32>) -> List<U32>:
+  xs
+
 def main() -> IO(Unit):
   do IO<Unit>:
-    Unit <- IO.print(U32.show(mid.sum(mid(3000n, 5), 0)))
+    Unit <- IO.print(U32.show(mid.sum(mbuilt(mid(3000n, 5)), 0)))
     Unit <- IO.print(U32.show(score(even(3001n), 0)))
     xs : List<U32> = List.map(~U32, ~U32, ~(x => (x * 2 : U32)), gen(3000n, 1, []))
-    Unit <- IO.print(U32.show(mix(xs, 0)))
-    Unit <- IO.print(U32.show(t3.sum(right(2000n, 1))))
-    IO.print(Nat.show(size(dup(10n))))
+    Unit <- IO.print(U32.show(mix(lbuilt(xs), 0)))
+    Unit <- IO.print(U32.show(t3.sum(tbuilt(right(2000n, 1)))))
+    IO.print(Nat.show(size(dbuilt(dup(10n)))))
 
 #|2944146800
 #|240525077
