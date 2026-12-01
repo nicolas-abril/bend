@@ -36,6 +36,10 @@ type Seg = {
   fork: boolean;
   native: boolean;
   head?: string;
+  // a native's result words as its returns put them (null: two differ)
+  puts?: Map<number, string | null>;
+  // the locals assigned again after their declaration (term_keep, a loop)
+  reas?: Set<string>;
 };
 
 type Spine = {
@@ -67,7 +71,14 @@ type Scope = {
   inl?: boolean;
 };
 
-type Spare = { cls: number; name: string; taken: boolean };
+// A spare an owned match left (not taken: read in place) knows its node's
+// constructor and the local each field word was read into (ws, by field).
+// cand: the native call it may go to (spare_pass).
+type Spare = { cls: number; name: string; taken: boolean; k?: Name;
+  ws?: (string | null)[]; cand?: Cand };
+
+type Cand = { tok: number; used: boolean; frees: number;
+  pass: () => [string, string] };
 
 type Native = Record<Name, { intr: string; elim?: string[]; cond?: string }>;
 
@@ -85,7 +96,8 @@ type Dom = [Bend.Quant, Name, HTerm];
 
 type Unit = { name: string; segs: Seg[]; n: number; lent: Set<string>;
   arrs: Map<string, string[]>; places: Map<string, string[]>;
-  lends: [string, string][]; clos: Set<string>; emit: () => void };
+  lends: [string, string][]; clos: Set<string>; emit: () => void;
+  cands: Cand[] };
 
 type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 
@@ -684,13 +696,21 @@ function ty_value(K: HTerm | null): boolean {
     : !ty_holds(k, { tags: "ADT Qnt Eql", not: true });
 }
 
-function ty_srcs(T: HTerm): void {
+function ty_srcs(T: HTerm, add = src_add): void {
   const t = ty_wnf(T);
   if (t?.$ === "ADT" && !WORDS[t.k] && t.k !== "Array") {
-    src_add(t.k);
+    add(t.k);
   }
   (t?.$ === "All" ? [t.A, t.B(DUMMY)] : t?.$ === "Lam" ? [t.f(DUMMY)]
-    : t?.$ === "ADT" ? t.x : []).forEach(ty_srcs);
+    : t?.$ === "ADT" ? t.x : []).forEach((x) => ty_srcs(x, add));
+}
+
+// Foreign C lays out the types it names or takes, and what they hold.
+function ty_fix(k: Name): void {
+  const tld = tld_of(k);
+  if (!FL.fixed.has(k) && FL.fixed.add(k) && tld?.$ === "ADT") {
+    tld.c.forEach((c) => ctr_doms(c).forEach((F) => ty_srcs(F, ty_fix)));
+  }
 }
 
 // Lay
@@ -747,6 +767,27 @@ function lay_node(k: Name): Lay {
     }
     return lay;
   });
+}
+
+// A shared type's node seals its box fields (a count cell each), so that a
+// shared read can take them. A frozen constructor's never are: no match
+// takes its node ("thaw" otherwise: an owned match, or a borrowed read in a
+// unit that answers a borrowed part), so every read peeks it and its fields
+// stay its own; its root alone is counted. Not for a type the runtime or
+// foreign C reads (a node of words alone seals nothing).
+function node_seal(k: Name): boolean {
+  const f = FL.book.ctrs[k]?.f;
+  return fact("ctr", k) && (fact("thaw", k) || !f || OWNED.includes(f)
+    || FL.fixed.has(f) || !lay_node(k).ks.includes("box"));
+}
+
+// A thaw is a fact (another round) only once it can change a build.
+function node_thaw(k: Name): void {
+  if (!FL.thaws.has(k)) {
+    FL.thaws.add(k);
+    fact_when("ctr", k, () => lay_node(k).ks.includes("box")
+      && fact_add("thaw", k));
+  }
 }
 
 // An open type takes its value's layout.
@@ -839,11 +880,27 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
   }
   const cls = cls_fit(exprs.length);
   const alloc = `heap_alloc(e, ${cls})`;
-  const at = sc.spares.findIndex((s) => s.cls === cls);
+  // A spare of k's own node keeps the words the build passes through (each
+  // field the local read from it, at the same place, not assigned since):
+  // they go unwritten.
+  const keep = (s: Spare) => exprs.map((x, j) => !s.taken && s.k === k
+    && !!s.ws && !node_seal(k) && !!x && x === s.ws[j]
+    && !sc.seg.reas?.has(x));
+  const fit = sc.spares.map((s) => s.cls !== cls ? -1
+    : keep(s).filter((b) => b).length);
+  const best = Math.max(...fit);
+  const at = best > 0 ? fit.indexOf(best) : fit.indexOf(0);
   const [s] = at < 0 ? [] : sc.spares.splice(at, 1);
+  if (s?.cand) {
+    s.cand.used = true;
+  }
+  if (!s && sc.seg.native) {
+    FL.alcs.add(sc.seg.fid + " " + cls);
+  }
   const got = s?.taken ? `${s.name} >= HEAP_OFF ? ${s.name} : ${alloc}`
     : s?.name ?? alloc;
-  return `term_ctr(${cid}, ${node_fill(sc, "nd", got, exprs, fact("ctr", k))})`;
+  return `term_ctr(${cid}, ${node_fill(sc, "nd", got, exprs, node_seal(k),
+    s ? keep(s) : [])})`;
 }
 
 function ctr_packed(t: HTerm): boolean {
@@ -1215,6 +1272,7 @@ function file_new(book: Bend.Book, js: boolean) {
     flats: new Map<Name, boolean>(),
     funs: new Map<Name, Fun>(),
     nodes: new Map<Name, Lay>(),
+    fixed: new Set<Name>(),
     lays: new Map<string, Lay>(),
     teles: new Map<HTerm, { doms: Dom[]; ret: HTerm }>(),
     keys: new WeakMap<HTerm, string>(),
@@ -1223,6 +1281,7 @@ function file_new(book: Bend.Book, js: boolean) {
     locals: new Map<string, Name>(),
     names: new Map<number, string>(),
     facts: new Set<string>(),
+    thaws: new Set<Name>(),
     slots: new Set<string>(),
     probe: false,
     cand: new Map<Name, Set<string>>(),
@@ -1230,6 +1289,13 @@ function file_new(book: Bend.Book, js: boolean) {
     heat: new Set<string>(),
     when: new Map<string, (() => void)[]>(),
     units: new Map<string, Unit>(),
+    // natives emitted once (ptd), what each allocates (alc: a heuristic):
+    // kept over rounds, not facts, so they add no round
+    pts: new Map<string, number>(),
+    ptd: new Set<string>(),
+    npts: new Set<string>(),
+    alcs: new Set<string>(),
+    sps: new Map<string, number>(),
     unit: null as Unit | null,
     tabs: new Map<string, number>(),
     lits: new Map<string, number>(),
@@ -1405,6 +1471,12 @@ function facts_ctr(def: Name, c: Bend.Ctr, xs: HTerm[]): void {
 }
 
 function file_push(sc: Scope, ...lines: string[]): void {
+  for (const l of lines) {
+    const m = /^(_\w+) = /.exec(l);
+    if (m) {
+      (sc.seg.reas ??= new Set()).add(m[1]);
+    }
+  }
   sc.seg.lines.push(...seg_text(lines, sc.seg.tab));
 }
 
@@ -1427,8 +1499,59 @@ function cls_fit(words: number): number {
 // =====
 
 function spare_free(sc: Scope, s: Spare): void {
-  file_push(sc,
-    `${s.taken ? "spare_free" : "heap_free"}(e, ${s.cls}, ${s.name});`);
+  if (s.cand) {
+    s.cand.frees += 1;
+  }
+  file_push(sc, `${s.taken ? "spare_free" : "heap_free"}(e, ${s.cls}, ${
+    s.name});${s.cand ? `/*@sf${s.cand.tok}*/` : ""}`);
+}
+
+// A native call is offered a spare the caller holds, of a class the callee
+// (or a native it calls) allocates, if the callee does not loop: a call to a
+// copy of the callee that takes the spare's cell in place of one alloc, told
+// which of its parameter words the cell already holds (for ctr_build's
+// keep). Whether the call takes it is settled when the unit ends: only if
+// every path after the call frees the spare unused (those frees go).
+function spare_cand(sc: Scope, k: Name, name: string,
+  ws: string[]): Cand | null {
+  const at = FL.js || loop_of(k).length > 0 ? -1 : sc.spares.findIndex((s) =>
+    !s.taken && !s.cand && FL.alcs.has(name + " " + s.cls));
+  if (at < 0) {
+    return null;
+  }
+  const s = sc.spares[at];
+  const map = s.ws!.map((w) => w === null || sc.seg.reas?.has(w) ? -1
+    : ws.indexOf(w));
+  const cand: Cand = { tok: FL.unit!.cands.length, used: false, frees: 0,
+    pass: () => [emit_native(sc, k, { cls: s.cls, k: s.k!, map }), s.name] };
+  FL.unit!.cands.push(cand);
+  sc.spares[at] = { ...s, cand };
+  return cand;
+}
+
+function spare_settle(u: Unit): void {
+  if (u.cands.length === 0) {
+    return;
+  }
+  const go = u.cands.map((c) => !c.used && c.frees > 0 ? c.pass() : null);
+  const tok = /(\w+)\/\*@sp(\d+)\*\/|\/\*@s([af])(\d+)\*\//g;
+  u.segs.forEach((seg) => {
+    seg.lines = seg.lines.flatMap((l) => {
+      if (!l.includes("/*@s")) {
+        return [l];
+      }
+      let drop = false;
+      const x = l.replace(tok, (_, f, p, c, q) => {
+        const g = go[Number(p ?? q)];
+        if (p !== undefined) {
+          return g ? g[0] : f;
+        }
+        drop ||= c === "f" && !!g;
+        return c === "a" && g ? ", " + g[1] : "";
+      });
+      return drop ? [] : [x];
+    });
+  });
 }
 
 function spare_flush(sc: Scope): void {
@@ -1492,11 +1615,11 @@ function seg_open(sc: Scope, name: string, ret: Lay, frame: Seg["frame"],
 // ====
 
 function node_fill(sc: Scope, k: string, alloc: string,
-  exprs: string[], seal = false): string {
+  exprs: string[], seal = false, keep: boolean[] = []): string {
   const nd = name_local(sc, k);
   arr_event(sc, exprs);
-  file_push(sc, `u64 ${nd} = ${alloc};`, ...exprs.map((w, j) =>
-    `e.mem[${nd} + ${j}] = ${seal ? `rfc_seal(e, ${w})` : w};`));
+  file_push(sc, `u64 ${nd} = ${alloc};`, ...exprs.flatMap((w, j) => keep[j]
+    ? [] : [`e.mem[${nd} + ${j}] = ${seal ? `rfc_seal(e, ${w})` : w};`]));
   return nd;
 }
 
@@ -1506,6 +1629,9 @@ function node_fields(sc: Scope, t: string, r: string | null, k: Name,
   const n = node.ks.length;
   if (lay_packed(node)) {
     return val_arm(val_new(node.ks.map(() => `term_loc(${t})`), node));
+  }
+  if (r === null || FL.unit && FL.rets.has(unit_def())) {
+    node_thaw(k);
   }
   const taken = r === null && (fact("ctr", k) || fact("stat", k));
   const sp = name_local(sc, "sp");
@@ -1517,7 +1643,8 @@ function node_fields(sc: Scope, t: string, r: string | null, k: Name,
     : r === null ? `term_loc(${t})` : `term_peek(e.mem, ${t})`};`);
   const ws = emit_hold(sc, node.ks.map((_, j) =>
     taken ? `${fb}[${j}]` : `e.mem[${sp} + ${j}]`), "f", node.ks);
-  const spare = { cls: cls_fit(n), name: sp, taken };
+  const spare: Spare = { cls: cls_fit(n), name: sp, taken,
+    ...!taken && { k, ws } };
   if (r === null && tail) {
     sc.spares.push(spare);
   } else if (r === null) {
@@ -1802,8 +1929,9 @@ function unit_emit(u: Unit): void {
   FL.folds.clear();
   FL.unit = Object.assign(u, { segs: [], n: 0, lent: new Set(), lends: [],
     arrs: new Map(), places: new Map(),
-    clos: new Set() });
+    clos: new Set(), cands: [] });
   u.emit();
+  spare_settle(u);
   FL.unit = null;
 }
 
@@ -2227,6 +2355,9 @@ function emit_put(sc: Scope, dst: Val | null, v: Val): void {
   }
   const ws = lent ? w.ws : val_own(w);
   file_push(sc, ...ws.map((w, j) => `${dst?.ws[j] ?? "r" + j} = ${w};`));
+  const puts = sc.seg.puts;
+  ws.forEach((w, j) => puts && dst?.ws[j] === `o[${j}]` && puts.set(j,
+    puts.has(j) && puts.get(j) !== w ? null : w));
   if (dst === null) {
     file_push(sc, `WL_RETN(${ws.length});`);
   }
@@ -2244,9 +2375,25 @@ function emit_spin(sc: Scope, ck: Spine): Val {
   out.ws.forEach((w) => FL.locals.set(w, "o"));
   file_push(sc, `Term ${o}[${out.ws.length}];`);
   const ks = lays.flatMap((l) => l.ks);
+  // a result word the callee returns as its parameter word i, unchanged on
+  // every path, is the argument's own local
+  ret.ks.forEach((kd, j) => {
+    const key = name + " " + j, i = FL.pts.get(key) ?? -1;
+    if (!FL.js && kd !== "box" && i >= 0 && ks[i] === kd
+      && FL.ptd.has(name) && !FL.npts.has(key) && FL.locals.has(ws[i])) {
+      out.ws[j] = ws[i];
+    }
+  });
+  const cand = spare_cand(sc, k, name, ws);
   const xs = ws.flatMap((w, i) => !arr_q(ks[i]) ? [w]
     : [w = emit_alias(sc, w, "a"), arr_loc(sc, w)]);
-  block(sc, `if (${name}(${["e", o, ...xs].join(", ")}) == 0) {`, () =>
+  const t = cand === null ? "" : String(cand.tok);
+  // a native allocates what its callees do
+  for (let c = 0; sc.seg.native && c < 16; c++) {
+    FL.alcs.has(name + " " + c) && FL.alcs.add(sc.seg.fid + " " + c);
+  }
+  block(sc, `if (${name}${t && `/*@sp${t}*/`}(${["e",
+    o + (t && `/*@sa${t}*/`), ...xs].join(", ")}) == 0) {`, () =>
     file_push(sc, "return 0;"));
   bind_dead(sc, sc.rest,
     ck.xs.map(term_strip).filter((x) => x.$ === "Var").map(probe_of));
@@ -2266,13 +2413,48 @@ function emit_open(k: Name): [Scope, Val[]] {
   return [{ ...sc, seg: seg_new(k, ret, vals), def: k }, vals];
 }
 
-function emit_native(sc: Scope, k: Name): string {
-  const name = name_id("spin_", k);
-  memo(FL.units, "spin " + k, (n) => unit_new(n, () => {
+function emit_native(sc: Scope, k: Name,
+  sp?: { cls: number; k: Name; map: number[] }): string {
+  const at = sp ? `@${sp.cls}.${sp.k}.${sp.map.join(".")}` : "";
+  const key = k + at;
+  const name = name_id("spin_", at ? k + "_s"
+    + memo(FL.sps, key, () => FL.sps.size) : key);
+  memo(FL.units, "spin " + key, (n) => unit_new(n, () => {
     const [sl, vals] = emit_open(k);
-    const seg = Object.assign(sl.seg, { fid: name, native: true });
+    const seg = Object.assign(sl.seg, { fid: name, native: true,
+      puts: new Map() });
+    const pw = vals.flatMap((v) => v.ws);
+    if (sp) {
+      sl.spares.push({ cls: sp.cls, name: "r_sp", taken: false, k: sp.k,
+        ws: sp.map.map((i) => i < 0 ? null : pw[i]) });
+    }
     emit_body(sl, fun_of(k).h!, tld_of(k).T, vals,
       val_new(seg.ret.ks.map((_, j) => `o[${j}]`), seg.ret));
+    // a native's returns keep its spares (each arm of a match frees its
+    // own): the cell it was handed and used on no path is freed last
+    if (sp) {
+      spare_flush(sl);
+    }
+    if (sp && seg.spin) {
+      die("a spare passed to a native that loops: " + k);
+    }
+    // result word j is parameter word i on every return (pts); a pass that
+    // finds otherwise, or another i, rules j out for good (npts), and is a
+    // fact (another round) if a caller may have read it
+    FL.ptd.add(name);
+    seg.ret.ks.forEach((_, j) => {
+      const w = seg.puts.get(j), key = name + " " + j;
+      const i = w && !seg.reas?.has(w) ? pw.indexOf(w) : -1;
+      const at = FL.pts.get(key);
+      if (seg.spin || i < 0 || (at !== undefined && at !== i)) {
+        if (at !== undefined && !FL.npts.has(key)) {
+          fact_add("npt", key);
+        }
+        FL.npts.add(key);
+      } else if (!FL.npts.has(key)) {
+        FL.pts.set(key, i);
+      }
+    });
     const body = [...seg_text([...seg.ks.flatMap((kd, i) =>
       arr_q(kd) ? [`Term h${i} = r${i};`] : []), ...seg_take(seg),
       seg.spin ? "WL_SPIN" : "for (;;) {"],
@@ -2280,7 +2462,8 @@ function emit_native(sc: Scope, k: Name): string {
     const text = body.join("\n");
     const q = text.length + 1 < SPIN_FAR ? "INLINE"
       : seg.spin && /\bf32_(?:unbox|rewrap)\(/.test(text) ? "FAR" : "DFAR";
-    const head = `${q} Term ${name}(Env e, THR Term* o${seg.ks.map((kd, i) =>
+    const head = `${q} Term ${name}(Env e, THR Term* o${sp ? ", u64 r_sp"
+      : ""}${seg.ks.map((kd, i) =>
       `, ${lay_c(kd)} r${i}` + (arr_q(kd) ? `, u64 q${i}` : "")).join("")})`;
     FL.unit!.segs.push({ ...seg, head, lines: [head + " {", ...body] });
   }));
@@ -2867,6 +3050,7 @@ function effect_src(k: Name, tld: Bend.Def & { i: string[] }): void {
     x.endsWith(FL.js ? ".js" : ".c")) ?? die(miss + Bend.name_key(k)));
   const m = tld.m ?? "";
   const seen = FL.effs.get(path);
+  ty_srcs(tld.T, ty_fix);
   if (seen && seen[0] !== m) {
     die(`${path} is imported from two namespaces, '${seen[0]}' and '${m}'`);
   }
@@ -2875,7 +3059,10 @@ function effect_src(k: Name, tld: Bend.Def & { i: string[] }): void {
     const src = FL.js ? raw : raw.replace(/\\[ \t]*(\r\n?|\n)/g, "");
     FL.effs.set(path, [m, src]);
     if (!FL.js) c_ids(src, m, (p, q) => {
-      if (p === "CID" && q in FL.book.ctrs) src_add(FL.book.ctrs[q].f);
+      if (p === "CID" && q in FL.book.ctrs) {
+        src_add(FL.book.ctrs[q].f);
+        ty_fix(FL.book.ctrs[q].f);
+      }
       if (p === "FID" && fun_runs(tld_of(q))) {
         src_add(q);
         FL.fids.add(q);
