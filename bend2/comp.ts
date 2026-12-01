@@ -2577,7 +2577,7 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
   }
   const u = val_hold(sc, val_to(sc, args[0], word ? W32 : lay), "s");
   if (eta) {
-    bind_uses(sc, s, u, [eta], adt);
+    bind_uses(sc, s as Of<"Var">, u, [eta], adt);
     return emit_body(sc, eta, null, args.slice(1), dst);
   }
   if (rows !== null) {
@@ -2639,7 +2639,7 @@ type Cols = [HTerm, HTerm | null, number?, number?, Of<"Mat">[]?];
 function mat_cols(x: Of<"Mat">, ty: HTerm | null, adt: Of<"ADT">,
   args: Val[], lent: boolean): Cols {
   return memo(memo(FL.cols, x, () => new Map()), lent + args.map((a) =>
-    a.lay.ks + Object.keys(a.lay.arms ?? {})).join(), () => {
+    `${a.lay.ks}${Object.keys(a.lay.arms ?? {})}`).join(), () => {
     const [self, eta] = mat_eta(x, adt, lent);
     for (const [j, f, v] of eta ? [] : args.flatMap((a, i) =>
       (i && a.lay.arms ? Object.keys(a.lay.arms).length === 1 ? val_arm(a)
