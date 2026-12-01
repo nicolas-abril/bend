@@ -1571,7 +1571,8 @@ function flow_analyse(defs: Name[], es: Map<Name, any>) {
         if (h.$ === "Ref" && g?.$ === "Def" && xs.length === doms(h.k).length) {
           ns.forEach((n, j) => F.join(param(h.k, j), n));
           calls.push({ d, t, n: 0, g: h.k });
-          return h.b ? (ns.forEach((n) => F.esc(n)), F.esc(ret(h.k))) : ret(h.k);
+          return h.b ? (ns.forEach((n) => F.esc(n)), F.esc(ret(h.k)))
+            : ret(h.k);
         }
         if (h.$ === "Ref" && g?.$ === "Def") {
           doms(h.k).forEach((_, j) => F.esc(param(h.k, j)));
@@ -1684,7 +1685,8 @@ function flow_book(roots: Name[]): void {
     }
   }
   // a parameter is erased if its flow is; a def's new signature
-  const sig = new Map<Name, { drop: Set<number>; ty: Map<number | "r", HTerm> }>();
+  const sig = new Map<Name, { drop: Set<number>;
+    ty: Map<number | "r", HTerm> }>();
   const sigOf = (d: Name) => memo(sig, d, () => ({ drop: new Set<number>(),
     ty: new Map<number | "r", HTerm>() }));
   // the field's type at a position, the type's arguments there filled in
@@ -1747,7 +1749,8 @@ function flow_book(roots: Name[]): void {
       }
       const a = ty_all(t);
       return s?.drop.has(j) ? ty(a.B(DUMMY), j + 1)
-        : Bend.All(a.q, a.k, 0, s?.ty.get(j) ?? a.A, (x: HTerm) => ty(a.B(x), j + 1));
+        : Bend.All(a.q, a.k, 0, s?.ty.get(j) ?? a.A, (x: HTerm) =>
+          ty(a.B(x), j + 1));
     };
     const T = ty(tld.T, 0);
     const e = flow_lt(es.get(d), ds.length, s?.drop ?? new Set(), ctrAt,
