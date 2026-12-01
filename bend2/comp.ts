@@ -5671,6 +5671,10 @@ static Term io_work(IoWork* w, IoCall call, IoPack pack) {
   w->pack  = pack;
   io_busy += 1;
   if (io_busy > io_size && io_size < IO_HELP) {
+    if (io_size == 0 && (pipe(io_wake_fd)
+      || fcntl(io_wake_fd[0], F_SETFL, O_NONBLOCK))) {
+      err_fail("the event loop failed to open");
+    }
     pthread_t tid;
     if (pthread_create(&tid, NULL, io_help, NULL)) {
       err_fail("pthread_create");
@@ -5692,7 +5696,7 @@ static bool io_bit(u8* set, int fd, bool put) {
 }
 
 static void io_wait(Env e, bool block) {
-  int top  = io_wake_fd[0];
+  int top  = io_size != 0 ? io_wake_fd[0] : 0;
   u64 soon = io_park != NULL ? io_park->next->time : 0;
   io_parked(a) {
     if (a->evts != 0 && (int)a->word > top) {
@@ -5701,7 +5705,7 @@ static void io_wait(Env e, bool block) {
   }
   u64 len = (u64)top / 64 * 8 + 8;
   u8* set = io_mem(calloc(2, len));
-  io_bit(set, io_wake_fd[0], true);
+  io_bit(set, io_wake_fd[0], io_size != 0);
   io_parked(a) {
     if (a->evts != 0) {
       io_bit(set + (a->evts == POLLOUT) * len, (int)a->word, true);
@@ -5718,7 +5722,7 @@ static void io_wait(Env e, bool block) {
     }
     memset(set, 0, 2 * len);
   }
-  if (io_bit(set, io_wake_fd[0], false)) {
+  if (io_size != 0 && io_bit(set, io_wake_fd[0], false)) {
     io_take(e);
   }
   u64     now  = io_tick();
@@ -5833,9 +5837,6 @@ OUTLINE void io_loop(u64* H) {
   Env e = { H, ALC[0] };
   io_stk = pool_stack();
   signal(SIGPIPE, SIG_IGN);
-  if (pipe(io_wake_fd) || fcntl(io_wake_fd[0], F_SETFL, O_NONBLOCK)) {
-    err_fail("the event loop failed to open");
-  }
   Term m = corpus_eval(H, term_tsk(MAIN_FID, task_node(e, MAIN_FID,
     TERM_HOLE, 0, 0)));
   io_spawn(m);
