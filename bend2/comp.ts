@@ -1174,7 +1174,7 @@ function acc_def(d: Name): void {
   const v = Bend.term_higher(e);
   if (!term_any(v, (s) => s.$ === "Ref" && s.k === d)) {
     FL.made[w] = { $: "Def", n: f.n + 1, x: 0, v, e,
-      T: Bend.All(Bend.Many(), "acc", 0, R!, () => T) };
+      T: Bend.All<Bend.HBody>(Bend.Many(), "acc", 0, R!, () => T) };
     // a type var of d's own params reads as one only by T's name and level
     f.h = Bend.term_higher(Bend.term_lower(term_eta(Bend.App(Bend.Ref(w),
       Bend.Lit(R!.k as "Nat", 0)), T, f.n, true)));
