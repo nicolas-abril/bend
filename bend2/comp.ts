@@ -2278,8 +2278,7 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
   const doms = done_live(tld) && !def_foreign(tld) && !intr_of(k)
     && all.length === fun_of(k).n ? tele_unbind(tld.T).doms : [];
   const is = all.flatMap((a, i) => doms[i] && i < tld.n && dom_live(doms[i])
-    && Bend.term_strip(a).$ === "Lam" && Bend.tele_open(FL.book, doms[i][2])
-    ? [i] : []);
+    && clo_known(a, doms[i]) ? [i] : []);
   const g = is.length > 0 ? clo_site(c, k, all, is, d) : null;
   if (g === null) {
     return Bend.App(go(s.f), go(s.x), s.s);
@@ -2289,6 +2288,21 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
     Bend.term_lower(c.env[l].A!, d))), ...all.filter((_, i) =>
     !g.ks.includes(i)).map((a) => go(a))].reduce((f: Bend.LTerm, x) =>
     Bend.App(f, x), Bend.Ref(g.k));
+}
+
+// A call's argument that a copy of its def holds in place of its parameter:
+// a source lambda for a function.
+function clo_known(a: HTerm, dom: Dom): boolean {
+  return Bend.term_strip(a).$ === "Lam" && !!Bend.tele_open(FL.book, dom[2]);
+}
+
+// A known value's constructor and fields, for a match on it: a Nat literal
+// is Zero or Succ of the one below it.
+function clo_ctr(v: HTerm | null): { k: Name; xs: HTerm[] } | null {
+  const x = v && term_strip(v);
+  return !x ? null : x.$ === "Lit" && x.k === "Nat" ? { k: x.v ? "Succ"
+    : "Zero", xs: x.v ? [Bend.Ann(Bend.Lit("Nat", x.v - 1), Bend.Ref("Nat"))]
+    : [] } : x.$ === "Ctr" ? { k: x.k, xs: x.x } : null;
 }
 
 // The copy of k for the lambdas at is, made if new: its name and the levels
@@ -2427,12 +2441,15 @@ function clo_tele(T: HTerm, left: (HTerm | null)[]): HTerm {
     a.i, a.A, (x: HTerm) => clo_tele(a.B(x), left.slice(1)), a.s);
 }
 
-// A def's body, its parameters that left holds a value for bound to it.
+// A def's body, its parameters that left holds a value for bound to it: a
+// match on a known constructor keeps that constructor's arm, its fields
+// known in turn.
 function clo_rm(t: HTerm, left: (HTerm | null)[]): HTerm {
   if (!left.some((x) => x)) {
     return t;
   }
   const s = Bend.term_force(t);
+  const c = s.$ === "Mat" ? clo_ctr(left[0]) : null;
   return s.$ === "Ann" ? Bend.Ann(clo_rm(s.x, left), clo_tele(s.T, left), s.s)
     : s.$ === "Lam" ? left[0] ? clo_rm(s.f(left[0]), left.slice(1))
       : Bend.Lam(s.k, s.i, (x: HTerm) => clo_rm(s.f(x), left.slice(1)), s.s,
@@ -2440,6 +2457,8 @@ function clo_rm(t: HTerm, left: (HTerm | null)[]): HTerm {
     : s.$ === "Mat" && !left[0] ? Bend.Mat(s.k, clo_rm(s.h, [...Array(
       FL.book.ctrs[s.k].n).fill(null), ...left.slice(1)]), clo_rm(s.m, left),
       s.s)
+    : c ? c.k === s.k ? clo_rm(s.h, [...c.xs, ...left.slice(1)])
+      : clo_rm(s.m, left)
     : s.$ === "Efq" ? s : clo_fail();
 }
 
