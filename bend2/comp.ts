@@ -93,7 +93,12 @@ type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 // CLO_APPLY and IO~emit are runtime segments (~ keeps files from declaring
 // them). FOLD_FUEL caps what unfolds add to a segment; a SPIN_FAR-char spin
 // is a device call (DFAR), and a host call too if it loops on F32 math (SLP
-// misjudges it); a node past WIDE pads to its size class.
+// misjudges it); a loop's call to a spin of several sites and over HOT_SIZE
+// terms, its callees' included, is inlined there (HOT): clang would call it;
+// so is a call, in a loop or a def a loop calls, to a spin that loops or
+// calls one (nest_of): clang calls tar's chain walk, at 1.4x the cycles;
+// but not one that would grow its caller, inlined HOT callees included, past
+// HOT_MAX lines (hot_cap); a node past WIDE pads to its size class.
 
 const CLO_APPLY = "Clo~apply";
 
@@ -104,6 +109,10 @@ const EXACT = { fround: Math.fround, imul: Math.imul };
 const ROWS = new Map<string, (...xs: unknown[]) => Cell>();
 
 const SPIN_FAR = 8192;
+
+const HOT_SIZE = 1024;
+
+const HOT_MAX = 16384;
 
 const USE0 = Bend.Emp<number>();
 
@@ -1148,6 +1157,9 @@ function file_new(book: Bend.Book, js: boolean) {
     srcs: new Map<Name, Set<Name> | null>(),
     loops: new Map<Name, Name[]>(),
     flats: new Map<Name, boolean>(),
+    inner: new Set<Name>(),
+    nests: new Map<Name, number>(),
+    bigs: new Map<Name, boolean>(),
     funs: new Map<Name, Fun>(),
     nodes: new Map<Name, Lay>(),
     lays: new Map<string, Lay>(),
@@ -2077,11 +2089,63 @@ function emit_spin(sc: Scope, ck: Spine): Val {
   const ks = lays.flatMap((l) => l.ks);
   const xs = ws.flatMap((w, i) => !arr_q(ks[i]) ? [w]
     : [w = emit_alias(sc, w, "a"), arr_loc(sc, w)]);
-  block(sc, `if (${name}(${["e", o, ...xs].join(", ")}) == 0) {`, () =>
+  let n = 0;
+  const big = (d: Name): boolean => term_any(fun_of(d).h!, (y) =>
+    ++n > HOT_SIZE || y.$ === "Ref" && y.k !== d && !intr_of(y.k)
+      && flat_of(y.k) && big(y.k));
+  const hot = loop_of(sc.def).length > 0 && loop_of(k).length === 0
+    && FL.sites.get(k)! > 1 && memo(FL.bigs, k, () => big(k))
+    || nest_of(k) === 1
+    && (loop_of(sc.def).length > 0 || inner_of().has(sc.def)) ? "HOT " : "";
+  block(sc, `${hot}if (${name}(${["e", o, ...xs].join(", ")}) == 0) {`, () =>
     file_push(sc, "return 0;"));
   bind_dead(sc, sc.rest,
     ck.xs.map(term_strip).filter((x) => x.$ === "Var").map(probe_of));
   return out;
+}
+
+// A HOT call has clang inline its spin with the spin's own HOT calls, so
+// nested sites multiply: kostya/json's number parser grew to 47M lines,
+// past clang's memory. Each segment keeps its HOT calls, in order, while
+// its lines with theirs inlined stay within HOT_MAX (a cycle inlines none).
+function hot_cap(segs: Seg[]): void {
+  const by = new Map(segs.map((s) => [s.fid, s]));
+  const size = new Map<string, number>();
+  const grow = (s: Seg): number => memo(size, s.fid, () => {
+    size.set(s.fid, Infinity);
+    let n = 0;
+    s.lines = s.lines.map((x) => {
+      const c = /^\s*HOT if \((\w+)\(/.exec(x)?.[1];
+      const k = c === undefined ? 0 : by.has(c) ? grow(by.get(c)!) : 0;
+      const keep = n + k <= HOT_MAX;
+      n += x.split("\n").length + (keep ? k : 0);
+      return keep ? x : x.replace("HOT ", "");
+    });
+    return n;
+  });
+  segs.forEach(grow);
+}
+
+// Whether k, or a def it calls, loops (1) or does F32 math (2: SLP
+// misjudges it inlined).
+function nest_of(k: Name): number {
+  return memo(FL.nests, k, () => {
+    let m = FL.nests.set(k, 0) && loop_of(k).length > 0 ? 1 : 0;
+    term_any(fun_of(k).h!, (y) => (y.$ === "Ref" && (m |= y.k.startsWith("F32.")
+      ? 2 : !intr_of(y.k) && flat_of(y.k) ? nest_of(y.k) : 0), false));
+    return m;
+  });
+}
+
+// The defs a loop calls, their callees included ("" once built).
+function inner_of(): Set<Name> {
+  if (!FL.inner.has("")) {
+    FL.inner.add("");
+    const go = (d: Name) => FL.srcs.get(d)?.forEach((x) =>
+      FL.inner.has(x) || (FL.inner.add(x), go(x)));
+    [...FL.srcs.keys()].filter((d) => loop_of(d).length > 0).forEach(go);
+  }
+  return FL.inner;
 }
 
 // A foreign def's last parameter, past its live ones, is its continuation k.
@@ -2798,6 +2862,7 @@ export function compile_book(book: Bend.Book): string {
   const dev = reach([...[...FL.bangs].map(seg_fid), ...wide ? clos : []]);
   const segs = all.filter((s) => !s.native && live.has(s.fid));
   const spins = all.filter((s) => s.native && live.has(s.fid));
+  hot_cap([...spins, ...segs]);
   const tabs = c_header(segs, clos);
   // a spin may call one defined after it
   const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
@@ -3245,6 +3310,12 @@ using namespace metal;
 #endif
 #endif
 #define FAR static __attribute__((noinline))
+// clang 17 reads a statement's attribute in C11
+#if !DEVICE && __clang_major__ >= 17
+#define HOT [[clang::always_inline]]
+#else
+#define HOT
+#endif
 
 // The device inlines a spin once per caller, so a long one is a call there.
 // The host lets clang decide, but for a long F32 loop (emit_native).
