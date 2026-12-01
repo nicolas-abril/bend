@@ -2747,6 +2747,14 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
       s.q);
   }
   if (s.$ === "Let") {
+    // a function a call with a lambda picks, read once as a call's function
+    // outside a lambda: the call goes there, an over-applied call (#2's
+    // f = choose(flag, λa, λb); f(x))
+    if (s.k.length === 1 && clo_pick(s.v[0]) && clo_once(Bend.term_lower(
+      s.f([Bend.Var(s.k[0], d)]), d + 1), d)) {
+      c.hit = true;
+      return go(s.f([s.v[0]]), T);
+    }
     const xs = s.k.map((k, j): HTerm => Bend.Var(k, d + j));
     const vs = s.v.map((v) => go(v));
     s.k.forEach((k, j) => c.env[d + j] = { k, q: s.q[j], A: ty_ann(s.v[j]) });
@@ -2796,10 +2804,20 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
   }
   const k = h.$ === "Ref" && !h.b ? h.k : "";
   const tld = tld_of(k) as Bend.Def;
-  const doms = done_live(tld) && !def_foreign(tld) && !intr_of(k)
-    && all.length === fun_of(k).n ? tele_unbind(tld.T).doms : [];
-  const is = all.flatMap((a, i) => doms[i] && i < tld.n && dom_live(doms[i])
-    && clo_known(a, doms[i]) ? [i] : []);
+  const fn = k && tld ? fun_of(k).n : 0;
+  const ds = done_live(tld) && !def_foreign(tld) && !intr_of(k)
+    && all.length >= fn ? tele_unbind(tld.T).doms : [];
+  const known = all.flatMap((a, i) => ds[i] && i < tld.n && dom_live(ds[i])
+    && clo_known(a, ds[i]) ? [i] : []);
+  // An over-applied call with a known lambda (#2's choose(flag, λa, λb)(x)):
+  // its extra arguments, variables or constants, are known too, so its
+  // copy applies the lambda each arm returns (a variable a capture).
+  const more = all.length > fn && fn === tld?.n && known.some((i) =>
+    term_strip(all[i]).$ === "Lam") && all.slice(fn).every((a) =>
+    term_strip(a).$ === "Var" || clo_val(a)) ? all.slice(fn).map((_, j) =>
+    fn + j) : [];
+  const doms = all.length === fn || more.length > 0 ? ds : [];
+  const is = doms.length > 0 ? [...known, ...more] : [];
   const lam = is.filter((i) => Bend.term_strip(all[i]).$ === "Lam");
   // the call of g's copy, its captures first
   const call = (g: { k: Name; cs: number[]; ks: number[] }, xs: HTerm[],
@@ -2819,8 +2837,9 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
     const ks = clo_enum(A);
     return ks.length > 0 ? [[i, f, ks]] : [];
   };
-  const vars = T ? all.flatMap((a, i) => doms[i] && i < tld.n && !is.includes(
-    i) && dom_live(doms[i]) && term_strip(a).$ === "Var" ? [i] : []) : [];
+  const vars = T && more.length === 0 ? all.flatMap((a, i) => doms[i]
+    && i < tld.n && !is.includes(i) && dom_live(doms[i])
+    && term_strip(a).$ === "Var" ? [i] : []) : [];
   const en = vars.flatMap((i) => pk(i, -1, doms[i][2]));
   const recs = vars.flatMap((i) => {
     const t = ty_adt(doms[i][2]), adt = t && tld_of(t.k);
@@ -2919,9 +2938,43 @@ function clo_enum(A: HTerm): Name[] {
 // of constants and variables, its variables the copy's captures.
 function clo_known(a: HTerm, dom: Dom): boolean {
   const x = term_strip(a);
-  return x.$ === "Lam" ? !!Bend.tele_open(FL.book, dom[2]) : clo_val(a)
+  // a lambda's own type is a function's where its parameter's is a variable
+  // (#2's choose(-A: Type, flag: Bool, a: A, b: A))
+  const fun = (t: HTerm): boolean => !!Bend.tele_open(FL.book, t);
+  const own = (t: HTerm): boolean => t.$ === "Ann" && (fun(t.T)
+    || own(Bend.term_force(t.x)));
+  return x.$ === "Lam" ? fun(dom[2]) || own(Bend.term_force(a)) : clo_val(a)
     || x.$ === "Ctr" && x.x.some((y) => clo_val(y)) && x.x.every((y) =>
       clo_val(y) || term_strip(y).$ === "Var");
+}
+
+// A call of a def with a lambda among its arguments.
+function clo_pick(v: HTerm): boolean {
+  const xs: HTerm[] = [];
+  let h = Bend.term_force(v);
+  for (; h.$ === "App" || h.$ === "Ann"; h = Bend.term_force(h.$ === "App"
+    ? (xs.push(h.x), h.f) : h.x));
+  return h.$ === "Ref" && !h.b && !intr_of(h.k) && xs.some((x) =>
+    term_strip(x).$ === "Lam");
+}
+
+// Whether level l is read once in t, as a call's function, under no lambda
+// (a match arm's field binders aside): so its value, put there, runs as
+// often as before.
+function clo_once(t: any, l: number): boolean {
+  let n = 0;
+  const go = (x: any, lam: boolean, head: boolean): boolean =>
+    !x || typeof x !== "object" ? true : Array.isArray(x) ? x.every((y) =>
+      go(y, lam, false)) : x.$ === "Var" ? x.i !== l || (++n === 1 && head
+      && !lam) : x.$ === "Ann" ? go(x.x, lam, head) && go(x.T, true, false)
+      : x.$ === "App" ? go(x.f, lam, true) && go(x.x, lam, false)
+      : x.$ === "Lam" ? go(x.f, true, false)
+      : x.$ === "Mat" ? arm(x.h, FL.book.ctrs[x.k]?.n ?? 0, lam)
+        && go(x.m, lam, false)
+      : Object.entries(x).every(([j, y]) => j === "s" || go(y, lam, false));
+  const arm = (x: any, k: number, lam: boolean): boolean => k > 0
+    && x?.$ === "Lam" ? arm(x.f, k - 1, lam) : go(x, lam, false);
+  return go(t, false, false) && n === 1;
 }
 
 // A constant: a Nat or U32 literal, or a constructor whose fields are
@@ -2950,8 +3003,8 @@ function clo_site(c: CloDef, k: Name, all: HTerm[], is: number[], d: number):
   { k: Name; cs: number[]; ks: number[] } | null {
   const tld = tld_of(k) as Bend.Def;
   const doms = tele_unbind(tld.T).doms;
-  const ks = all.flatMap((_, i) => i < tld.n && (is.includes(i)
-    || !dom_live(doms[i])) ? [i] : []);
+  const ks = all.flatMap((_, i) => is.includes(i) || i < tld.n
+    && !dom_live(doms[i]) ? [i] : []);
   const live = new Set<number>();
   is.forEach((i) => clo_live(Bend.term_strip(all[i]), d, d, live));
   // a lambda keeps its own type, the innermost
@@ -2998,8 +3051,8 @@ function clo_site(c: CloDef, k: Name, all: HTerm[], is: number[], d: number):
     mine.set(key, (mine.size + 1) * clo_size(k) > CLO_GROW
       || mine.size >= CLO_MAX || grows(c.d)
       || clo_size(k) > CLO_SIZE ? null
-      : clo_make(c, k, ks, xs, cs, qs, tys, n, is.filter((i) =>
-        Bend.term_strip(all[i]).$ !== "Lam")));
+      : clo_make(c, k, ks, xs, cs, qs, tys, n, is.filter((i) => i < tld.n
+        && Bend.term_strip(all[i]).$ !== "Lam"), all.length));
   }
   const g = mine.get(key);
   return g ? { k: g, cs, ks } : null;
@@ -3034,14 +3087,14 @@ function clo_size(k: Name): number {
 // are its def's, and the copy's are not.
 function clo_make(c: CloDef, k: Name, ks: number[], xs: Bend.LTerm[],
   cs: number[], qs: boolean[], tys: Map<number, Bend.LTerm>, n: number,
-  vs: number[] = []): Name | null {
+  vs: number[] = [], len = fun_of(k).n): Name | null {
   const tld = tld_of(k) as Bend.Def;
   const f = fun_of(k);
   const [h, T0] = [f.h!, tld.T].map((t) =>
     Bend.term_higher(Bend.term_lower(t)));
   let g = "";
   for (let j = 0; tld_of(g = k + "~c" + j); j++);
-  const left = (env: Bend.Env) => Array.from({ length: f.n }, (_, i) =>
+  const left = (env: Bend.Env) => Array.from({ length: len }, (_, i) =>
     ks.includes(i) ? Bend.term_higher(xs[ks.indexOf(i)], env) : null);
   const caps = <X>(mk: (b: CloBind, q: Bend.Quant, A: HTerm,
     B: (x: HTerm) => X) => X, end: (env: Bend.Env) => X): X => {
@@ -3070,7 +3123,7 @@ function clo_make(c: CloDef, k: Name, ks: number[], xs: Bend.LTerm[],
       key(y[i], (l) => l) !== key(xs[ks.indexOf(i)], (l) => cs.indexOf(l)))))) {
       clo_fail();
     }
-    FL.made[g] = { $: "Def", n: cs.length + tld.n - ks.length, x: 0, T,
+    FL.made[g] = { $: "Def", n: cs.length + len - ks.length, x: 0, T,
       v: Bend.term_higher(e), e, u: tld.u || tld_of(c.d).u };
   } catch (x) {
     if (x !== CLO_FAIL) {
@@ -3110,7 +3163,8 @@ function clo_rm(t: HTerm, left: (HTerm | null)[]): HTerm {
       s.s)
     : s.$ === "Mat" && c ? c.k === s.k ? clo_rm(s.h, [...c.xs,
       ...left.slice(1)]) : clo_rm(s.m, left)
-    : s.$ === "Efq" ? s : clo_fail();
+    : s.$ === "Efq" ? s : left[0] ? clo_rm(Bend.App(s, left[0]), left.slice(1))
+    : clo_fail();
 }
 
 function clo_fail(): never {
