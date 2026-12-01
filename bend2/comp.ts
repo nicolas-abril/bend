@@ -38,6 +38,8 @@ type Seg = {
   head?: string;
   // a native's result words as its returns put them (null: two differ)
   puts?: Map<number, string | null>;
+  // the locals assigned again after their declaration (term_keep, a loop)
+  reas?: Set<string>;
 };
 
 type Spine = {
@@ -879,9 +881,11 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
   const cls = cls_fit(exprs.length);
   const alloc = `heap_alloc(e, ${cls})`;
   // A spare of k's own node keeps the words the build passes through (each
-  // field the local read from it, at the same place): they go unwritten.
+  // field the local read from it, at the same place, not assigned since):
+  // they go unwritten.
   const keep = (s: Spare) => exprs.map((x, j) => !s.taken && s.k === k
-    && !!s.ws && !node_seal(k) && !!x && x === s.ws[j]);
+    && !!s.ws && !node_seal(k) && !!x && x === s.ws[j]
+    && !sc.seg.reas?.has(x));
   const fit = sc.spares.map((s) => s.cls !== cls ? -1
     : keep(s).filter((b) => b).length);
   const best = Math.max(...fit);
@@ -1462,6 +1466,12 @@ function facts_ctr(def: Name, c: Bend.Ctr, xs: HTerm[]): void {
 }
 
 function file_push(sc: Scope, ...lines: string[]): void {
+  for (const l of lines) {
+    const m = /^(_\w+) = /.exec(l);
+    if (m) {
+      (sc.seg.reas ??= new Set()).add(m[1]);
+    }
+  }
   sc.seg.lines.push(...seg_text(lines, sc.seg.tab));
 }
 
@@ -1505,7 +1515,8 @@ function spare_cand(sc: Scope, k: Name, name: string,
     return null;
   }
   const s = sc.spares[at];
-  const map = s.ws!.map((w) => w === null ? -1 : ws.indexOf(w));
+  const map = s.ws!.map((w) => w === null || sc.seg.reas?.has(w) ? -1
+    : ws.indexOf(w));
   const cand: Cand = { tok: FL.unit!.cands.length, used: false, frees: 0,
     pass: () => [emit_native(sc, k, { cls: s.cls, k: s.k!, map }), s.name] };
   FL.unit!.cands.push(cand);
@@ -2426,7 +2437,8 @@ function emit_native(sc: Scope, k: Name,
     // finds otherwise, or another i, rules j out for good (npt)
     fact_add("ptd", name);
     seg.ret.ks.forEach((_, j) => {
-      const w = seg.puts.get(j), i = w ? pw.indexOf(w) : -1;
+      const w = seg.puts.get(j);
+      const i = w && !seg.reas?.has(w) ? pw.indexOf(w) : -1;
       const at = FL.pts.get(name + " " + j);
       if (seg.spin || i < 0 || (at !== undefined && at !== i)) {
         fact_add("npt", name + " " + j);
