@@ -769,6 +769,15 @@ function node_seal(k: Name): boolean {
     || FL.fixed.has(f) || !lay_node(k).ks.includes("box"));
 }
 
+// A thaw is a fact (another round) only once it can change a build.
+function node_thaw(k: Name): void {
+  if (!FL.thaws.has(k)) {
+    FL.thaws.add(k);
+    fact_when("ctr", k, () => lay_node(k).ks.includes("box")
+      && fact_add("thaw", k));
+  }
+}
+
 // An open type takes its value's layout.
 function lay_at(A: HTerm | null, v: Val): Lay {
   return A && memo(FL.ty_opens, ty_key(A), () =>
@@ -1244,6 +1253,7 @@ function file_new(book: Bend.Book, js: boolean) {
     locals: new Map<string, Name>(),
     names: new Map<number, string>(),
     facts: new Set<string>(),
+    thaws: new Set<Name>(),
     slots: new Set<string>(),
     probe: false,
     cand: new Map<Name, Set<string>>(),
@@ -1529,7 +1539,7 @@ function node_fields(sc: Scope, t: string, r: string | null, k: Name,
     return val_arm(val_new(node.ks.map(() => `term_loc(${t})`), node));
   }
   if (r === null || FL.unit && FL.rets.has(unit_def())) {
-    fact_add("thaw", k);
+    node_thaw(k);
   }
   const taken = r === null && (fact("ctr", k) || fact("stat", k));
   const sp = name_local(sc, "sp");
