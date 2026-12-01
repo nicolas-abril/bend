@@ -36,6 +36,8 @@ type Seg = {
   fork: boolean;
   native: boolean;
   head?: string;
+  // a lazy fork's noted-frame return: drops the note, then its continuation
+  pass?: string;
 };
 
 type Spine = {
@@ -2425,6 +2427,42 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
   }
 }
 
+// The s segment, on the noted frame of a fork's first call: the second
+// call's arguments as its first continuation reads them, into a task whose
+// result goes to the future in r0; the frame's continuation becomes the w
+// segment. The w segment, its return target: the first result as the first
+// continuation keeps it, then the future's words as the second call's.
+function fork_lazy(k1: [Scope, Seg["frame"], [Of<"Var">, Bind][], Val, HTerm[]],
+  sname: string, c: Spine, after: HTerm, k2: string, n: number,
+  p: Of<"Var">, A: HTerm): void {
+  const [sc0, frame, held, rs, rest] = k1;
+  const wname = seg_name("w");
+  const fut = val_new([name_local(sc0, "fk")], W64);
+  const ss = seg_open(sc0, sname, sc0.seg.ret, frame, held, fut, rest);
+  const cargs = emit_args({ ...ss, rest: [after] }, c)
+    .flatMap((v) => v.ws);
+  spare_flush(ss);
+  const fj = seg_fid(c.k!);
+  file_push(ss, `STK(0) = ${seg_ref(ss, seg_fid(wname))};`,
+    `return term_tsk(${seg_ref(ss, fj)}, ${emit_task(ss, fj, 0, cargs,
+      fut.ws[0], 0)});`);
+  const wr = val_new(rs.ws.map(() => name_local(sc0, p.k)), rs.lay, rs.rs);
+  const ws = seg_open(sc0, wname, sc0.seg.ret, frame, held, wr, rest);
+  bind_uses(ws, p, wr, rest, A);
+  const ls = [...ws.uses].filter(([q]) => q === p).flatMap(([, b]) =>
+    b.val.ws);
+  if (ls.length !== n) {
+    die(`lazy fork: ${ls.length} words where the first continuation keeps ${
+      n}`);
+  }
+  const rw = fun_of(c.k!).ret.ks.length;
+  file_push(ws, ...n > 0 ? [`WL_ROOM(${n});`,
+    ...ls.map((w, j) => `STK(${j}) = ${w};`), `WL_PUSHN(${n});`] : [],
+    "{", `  DEV Term* fk_v = WL_FKWAIT;`,
+    ...[...Array(rw).keys()].map((j) => `  r${j} = fk_v[${j}];`),
+    "  WL_FKFREE(fk_v);", "}", `WL_JMP(${seg_ref(ws, k2)});`);
+}
+
 function emit_fork(sc: Scope, x: Of<"Let">): void {
   const o = term_open(x);
   const calls = x.v.map(term_spine);
@@ -2458,6 +2496,16 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
     let_open(o.ps.slice(i + 1), x.v.slice(i + 1), o.b));
   const pos = new Map<Of<"Var">, number>();
   let depth = 0;
+  // A two-call fork run in sequence notes its first frame on the thread's
+  // fork list; a hungry pool turns the oldest noted frame's second call into
+  // a task (the s segment, on that frame) and the frame's continuation into
+  // the w segment, which waits for the task's result. A noted frame returns
+  // through its d segment (pass), which drops the note: the continuation
+  // itself tests nothing.
+  const lazy = !FL.js && calls.length === 2 && !calls.some((c) => c.b);
+  const sname = lazy ? seg_name("s") : "";
+  let k1: [Scope, Seg["frame"], [Of<"Var">, Bind][], Val, HTerm[]] | null =
+    null;
   calls.forEach((c, i) => {
     const cargs = emit_args({ ...sc, rest: [chain[i]] }, c)
       .flatMap((v) => v.ws);
@@ -2467,10 +2515,24 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
       .flatMap(([p, b]) => (pos.set(p, depth), depth += b.val.ws.length,
         b.val.ws));
     const kf = seg_fid(kn);
+    if (lazy && i === 1) {
+      fork_lazy(k1!, sname, c, chain[1], kf, ws.length, o.ps[0],
+        ty_ann(x.v[0])!);
+    }
     emit_chain(sc, [["seq", () => {
-      const fr = [...ws, seg_ref(sc, kf)];
-      file_push(sc, `WL_ROOM(${fr.length});`,
-        ...fr.map((w, j) => `STK(${j}) = ${w};`), `WL_PUSHN(${fr.length});`);
+      const note = lazy && i === 0;
+      const kd = note ? seg_new(seg_name("d"), sc.seg.ret, []) : null;
+      if (kd) {
+        kd.pass = kf;
+        kd.lines = [`WL_FKPASS(${kf});`];
+        kd.refs.add(kf);
+        FL.unit!.segs.push(kd);
+      }
+      const fr = [...ws, kd ? `WL_FKID(${seg_ref(sc, kf)})` : seg_ref(sc, kf)];
+      file_push(sc, ...kd ? [`u32 wl_fk = WL_FKNOTE(${ws.length}, ${
+        seg_ref(sc, seg_fid(sname))}, ${kf}, ${seg_ref(sc, kd.fid)});`] : [],
+        `WL_ROOM(${fr.length});`, ...fr.map((w, j) => `STK(${j}) = ${w};`),
+        `WL_PUSHN(${fr.length});`);
     }], ...fork ? [] : [["", () => file_push(sc, `WL_CONT = term_tsk(${kf}, ${
       emit_task(sc, kf, 1, ws)});`,
       `WL_IDX = ${ws.length};`)] as [string, () => void]]]);
@@ -2480,9 +2542,10 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
     const { ret } = fun_of(c.k!);
     const rest = [...hold.keys(), chain[i]];
     const rs = val_new(ret.ks.map(() => name_local(sc, o.ps[i].k)), ret);
-    sc = seg_open(sc, kn, sc.seg.ret, { pop: depth - top,
-      at: held.flatMap(([p, b]) => b.val.ws.map((_, j) =>
-        pos.get(p)! + j - top)) }, held, rs, rest);
+    const frame = { pop: depth - top, at: held.flatMap(([p, b]) =>
+      b.val.ws.map((_, j) => pos.get(p)! + j - top)) };
+    k1 = i === 0 ? [sc, frame, held, rs, rest] : k1;
+    sc = seg_open(sc, kn, sc.seg.ret, frame, held, rs, rest);
     bind_uses(sc, o.ps[i], rs, rest, ty_ann(x.v[i])!);
   });
   if (fork) {
@@ -2729,8 +2792,11 @@ function c_units(): Unit[] {
 
 function c_header(segs: Seg[], clos: string[]): string {
   const arg = val_new([""], W64);
+  // Fk~fut: a split's future, as wide as any result
+  const fut = Math.max(1, ...segs.map((s) => s.ret.ks.length));
   const entries = [...segs, seg_new("IO~emit", BOX, [arg]),
-    seg_new(CLO_APPLY, BOX, [arg, arg])];
+    seg_new(CLO_APPLY, BOX, [arg, arg]),
+    seg_new("Fk~fut", BOX, Array(fut).fill(arg))];
   const cids = new Map<Name, number[]>();
   const cid = (k: Name, n: number, d = 0) =>
     cids.set(k, [n > WIDE ? 240 + Math.log2(n) : n, d]);
@@ -2775,6 +2841,7 @@ function c_header(segs: Seg[], clos: string[]): string {
   `#define WL_LAST(X) switch (war) { ${reg("case #: r# = (X); break;")} }`,
   `#define WL_SAVE(V) ${reg("(V)[#] = r#;", resw)}`,
   `#define WL_TAKE(V) ${reg("r# = (V)[#];", resw)}`,
+  `#define WL_ZERO ${reg("r# = 0;")}`,
   `#define WL_SIG Env e, DEV Term* sp, u32 seq, u32 rn, Term ${ws.join(
     ", Term ")}`, `#define WL_ALL e, sp, seq, rn, ${ws.join(", ")}`,
   `#define WL_TABLE ${entries.map((s) => `WL_X(${s.fid})`).join(" ")
@@ -2782,6 +2849,101 @@ function c_header(segs: Seg[], clos: string[]): string {
   `#define BLK_SHR ${Number(fact("type", "Array"))}`);
   return [defs.join("\n"), ...[...FL.tabs].map(([r, i]) =>
     `CONSTV u64 TAB_${i}[] = { ${r} };`)].join("\n\n");
+}
+
+// A grow runs what precedes a fork on few threads; where a def that forks
+// lazily reaches its leaf, an outer spin (one only segments call) whose step
+// runs a loop, a grow thread would run the whole leaf while the other
+// threads wait for the turn to end. So a grow defers the leaf: the segment
+// returns a task that reruns it in sequence (fk_defer), dealt to the next
+// drain like any task. The rerun repeats what precedes the deferral, so
+// that is only matches and arithmetic on the segment's own words; calls
+// that lead straight to the leaf come after it, and run once. The spin and
+// the code in sequence are as they were (Lazy forks).
+function leaf_defer(segs: Seg[], spins: Seg[], dev: Set<string>): void {
+  const forks = new Set(segs.filter((s) => s.lines.some((l) =>
+    l.includes("WL_FKNOTE("))).map((s) => s.def));
+  // the spins a segment's lines call, from its first line or its second
+  // on: each name a call's name ends in, as a test of "f(" in a line reads
+  const named = new Map<Seg, Set<string>[]>();
+  const tails = (w: string) =>
+    [...w.matchAll(/spin_|lane_/g)].map((m) => w.slice(m.index));
+  const called = (s: Seg, from: number): Set<string> => memo(named, s, () =>
+    [0, 1].map((j) => new Set(s.lines.slice(j).flatMap((l) =>
+      !/spin_|lane_/.test(l) ? []
+        : [...l.matchAll(/(\w+)\(/g)].flatMap(([, w]) => tails(w))))))[from];
+  const calls = (ss: Seg[], f: string) => ss.some((s) => s.fid !== f
+    && called(s, 0).has(f));
+  const loops = (s: Seg) => s.lines.some((l) => /\bWL_SPIN\b/.test(l));
+  const inner = (s: Seg) => spins.filter((t) => t.fid !== s.fid
+    && called(s, 1).has(t.fid));
+  const heavy = new Map<string, boolean>();
+  const runs = (s: Seg): boolean => heavy.get(s.fid) ?? (heavy.set(s.fid,
+    false), heavy.set(s.fid, loops(s) || inner(s).some(runs)).get(s.fid)!);
+  // a leaf: a spin a segment calls, no spin calls, that loops over a
+  // spin that runs; tested only for the spins the pattern below names
+  const byFid = new Map(spins.map((s) => [s.fid, s]));
+  const leaf = new Map<string, boolean>();
+  const isLeaf = (f: string) => memo(leaf, f, () => {
+    const s = byFid.get(f);
+    return !!s && calls(segs, f) && !calls(spins, f) && loops(s)
+      && inner(s).some(runs);
+  });
+  const pure = (l: string) => [/^(\} else )?if \(.*\) \{$|^\}( else \{)?$/,
+    /^(Term|u32|u64) _\w+ = [^;]*;$/].some((r) => r.test(l.trim()))
+    && [...l.matchAll(/\b(\w+)\(/g)].every(([, f]) =>
+    /^(U32_BIN|if|nat_\w+|u64|u32)$/.test(f));
+  const OUT = /^\s*Term (_o_\d+)\[\d+\];$/;
+  const CALL = /^\s*(?:HOT )?if \(spin_\w+\(e, (_o_\d+),.*\) == 0\) \{$/;
+  const DECL = /^\s*\w+ _\w+ = [^;{}]*;$/;
+  for (const h of segs.filter((h) => forks.has(h.def) && !dev.has(h.fid)
+    && h.frame === null)) {
+    for (let i = 0; i < h.lines.length; i += 1) {
+      const m = h.lines[i].match(/^(\s*)Term (_o_\d+)\[\d+\];$/);
+      const c = h.lines[i + 1]?.match(/^\s*if \((spin_\w+)\(e, (_o_\d+), /);
+      if (!m || !c || c[2] !== m[2] || !isLeaf(c[1])) {
+        continue;
+      }
+      // the grow defers before the calls and reads that lead straight to
+      // the leaf (isPrime(i) in go(n, i, 0, isPrime(i))): they run once, in
+      // the rerun, so they need not be pure; a run with no call leaves the
+      // deferral at the leaf
+      let k = i;
+      let crossed = false;
+      while (k > 0) {
+        const o = k >= 4 ? h.lines[k - 4].match(OUT)?.[1] : undefined;
+        if (o !== undefined && h.lines[k - 3].match(CALL)?.[1] === o
+          && h.lines[k - 2].trim() === "return 0;"
+          && h.lines[k - 1].trim() === "}") {
+          k -= 4;
+          crossed = true;
+        } else if (DECL.test(h.lines[k - 1])) {
+          k -= 1;
+        } else {
+          break;
+        }
+      }
+      const j = crossed ? k : i;
+      if (!h.lines.slice(0, j).every(pure) || h.lines.slice(0, j).some((l) =>
+        h.params.some((p) => l.trim().startsWith(p + " = ")))) {
+        continue;
+      }
+      const lf = h.fid + "_lf";
+      h.lines.splice(j, 0, `${m[1]}if (!DEVICE && !seq) {`,
+        `${m[1]}  Term _lw[] = { ${h.params.join(", ") || 0} };`,
+        `${m[1]}  Term _lt = fk_defer(e, sp, ${lf}, _lw);`,
+        `${m[1]}  if (_lt != 0) {`, `${m[1]}    return _lt;`, `${m[1]}  }`,
+        `${m[1]}}`);
+      h.refs.add(lf);
+      // no ref back: a rerun in sequence forks no task, so its id is nofk
+      const seg = seg_new("", h.ret, h.ks.map((kd, n) =>
+        val_new([`_lp_${n}`], { ks: [kd], arms: null })));
+      seg.fid = lf;
+      seg.lines = ["seq |= 1;", `WL_JMP(${h.fid});`];
+      segs.push(seg);
+      break;
+    }
+  }
 }
 
 export function compile_book(book: Bend.Book): string {
@@ -2798,12 +2960,17 @@ export function compile_book(book: Bend.Book): string {
   const dev = reach([...[...FL.bangs].map(seg_fid), ...wide ? clos : []]);
   const segs = all.filter((s) => !s.native && live.has(s.fid));
   const spins = all.filter((s) => s.native && live.has(s.fid));
+  leaf_defer(segs, spins, dev);
   const tabs = c_header(segs, clos);
   // a spin may call one defined after it
   const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
     spins.map((s) => s.head + ";").join("\n"),
     ...spins.map((s) => s.lines.join("\n"))].join("\n\n");
   const text = segs.map((seg) => {
+    if (seg.pass) {
+      return ["#if !DEVICE", `  WL_CASE(${seg.fid})`, `    ${seg.lines[0]}`,
+        "  }", "#endif"].join("\n");
+    }
     const out = [`  WL_CASE(${seg.fid})`, ...seg_text([...seg_take(seg),
       "WL_OPEN", ...seg.spin ? ["WL_SPIN", ...seg.lines, "WL_SPUN"]
         : seg.lines], 2), "  }}"];
@@ -3294,6 +3461,24 @@ using namespace metal;
     err_post(e.mem, ERR_DEEP); \
     return 0; \
   }
+// A task run in sequence by a thread with a fork list (seq's FK_SEQ bit)
+// may note a two-call fork, so that a hungry pool can split the oldest (Lazy
+// forks). wl_fk is the frame's id: K, or its D segment (pass) if noted.
+#define WL_FKID(K) wl_fk
+#if DEVICE
+#define WL_FKNOTE(N, S, K, D) (K)
+#define WL_FKWAIT   (err_post(e.mem, ERR_FIDS), e.mem)
+#define WL_FKFREE(V)
+#else
+#define WL_FKNOTE(N, S, K, D) \
+  ((seq & FK_SEQ) ? fk_note(e, sp + (N), S, K, D, FK_WIN(N)) : (K))
+#define WL_FKPASS(K) \
+  fk_drop(e); \
+  __attribute__((musttail)) return WL_##K(WL_ALL)
+#define WL_FKWAIT       fk_wait(e, sp)
+#define WL_FKFREE(V)    heap_free(e, cls_fit(fid_arity(FID(Fk~fut)) + 2), \
+  (u64)((V) - e.mem))
+#endif
 
 // Types
 // =====
@@ -3393,6 +3578,16 @@ enum { ERR_RING = 1, ERR_TAGS, ERR_HEAP, ERR_FIDS, ERR_NATS, ERR_RFCS,
 #define STAT_OFF (STAK_OFF + CUBE * STAK_LEN)
 #define HEAP_OFF (STAT_OFF + PAGE_UP(STAT_LEN))
 
+// a thread's fork list, past its allocator's words (Lazy forks)
+#define FK_TOP  (3 * NCLS_ALL)
+#define FK_SEQ  4
+#define FK_ON(e) (DEVICE ? 0 : (e).alc[FK_TOP] ? FK_SEQ : 0)
+#define FK_LOW  (FK_TOP + 1)
+#define FK_BITS (FK_TOP + 2)
+#define FK_ME   (FK_TOP + 3)
+#define FK_NEXT (FK_TOP + 4)
+#define FK_SPIN (FK_TOP + 5)
+
 // Globals
 // =======
 
@@ -3402,7 +3597,7 @@ enum { ERR_RING = 1, ERR_TAGS, ERR_HEAP, ERR_FIDS, ERR_NATS, ERR_RFCS,
 #if !DEVICE
 
 static u64*    CORPUS;
-static u64    ALC[CUBE_T][3 * NCLS_ALL] __attribute__((aligned(128)));
+static u64    ALC[CUBE_T][4 * NCLS_ALL] __attribute__((aligned(128)));
 static u32    KEEP_WORDS;
 static u32    CUBE_LOG = 7;
 static u32    bank_lock;
@@ -4062,18 +4257,30 @@ INLINE Term term_word(Env e, Term w) {
     return term_blk(0, 0, n); \
   }
 
-INLINE DEV u32a* blk_ptr(DEV u64* H, u64 loc, u32 i) {
+// A cell index is a u64 on the CPU: an index is below 2^31 (a block's
+// class has 5 bits), so a field's offset added to it never wraps, and clang
+// folds it into the load (one add per element, not a mov and a bfi per
+// field). The M4's E-cores run fewer register writes per cycle when most go
+// to registers of one parity, which a loop's allocation decides: the pairs
+// cost ocaml-nbody-imm's leaf loop 7% there.
+#if DEVICE
+typedef u32 BlkIx;
+#else
+typedef u64 BlkIx;
+#endif
+
+INLINE DEV u32a* blk_ptr(DEV u64* H, u64 loc, BlkIx i) {
   return (DEV u32a*)(H + loc) + i;
 }
 
-INLINE Term blk_read(DEV u64* H, bool arr, u64 loc, u32 i) {
+INLINE Term blk_read(DEV u64* H, bool arr, u64 loc, BlkIx i) {
   if (arr) {
     return H[loc + i];
   }
   return (u64)*blk_ptr(H, loc, i);
 }
 
-INLINE void blk_write(DEV u64* H, bool arr, u64 loc, u32 i, Term v) {
+INLINE void blk_write(DEV u64* H, bool arr, u64 loc, BlkIx i, Term v) {
   if (arr) {
     H[loc + i] = v;
   } else {
@@ -4307,6 +4514,26 @@ static u32 root_take(DEV u64* H, THR Term* v) {
   return n;
 }
 
+// A grow with idle threads (fewer rows than threads) defers a forking def's
+// leaf as a task that reruns its segment in sequence, up to FK_DEFER of them
+// a turn a thread: past that, leaves are many and small, and the grow runs
+// them as it would (leaf_defer).
+#if !DEVICE
+#define FK_DEFER 4
+static u32 fk_defers;
+static u32 fk_cap;
+OUTLINE Term fk_defer(Env e, DEV Term* sp, u32 fid, Term* w) {
+  if (a32_add(&fk_defers, 1) >= fk_cap) {
+    return 0;
+  }
+  u64 loc = task_node(e, fid, WL_CONT, WL_IDX, 0);
+  for (u32 i = 0; i < fid_arity(fid); i += 1) {
+    e.mem[loc + i] = w[i];
+  }
+  return term_tsk(fid, loc);
+}
+#endif
+
 // Spins
 // =====
 
@@ -4332,6 +4559,263 @@ WL_TABLE WL_X(FID_ENTER)
 static const WlFn wl_tab[] = { WL_TABLE };
 #undef WL_X
 FAR Term work_loop(Env e, DEV Term* sp, Term t, u32 seq);
+
+// Lazy forks
+// ==========
+
+// A drain runs its tasks in sequence. A two-call fork there may note its
+// first call's frame on the thread's fork list (FK_TOP; the frame's id word
+// and its s segment; see fk_note): a noted frame's id is its d segment,
+// which drops the note and continues. While threads hunt (fk_hungry, past
+// their claims) and fewer tasks wait than hunt, a fork turns the thread's
+// oldest unsplit noted frame into a task: the s segment reads
+// the second call's arguments off that frame into a task whose result goes
+// to a future, in a slot of the thread's box, and puts the w segment in the
+// frame's id word. Returning there, w takes the task back and runs it, or
+// waits for whoever took it, running others' tasks meanwhile. The oldest
+// frame holds the largest part left; a drain ends when its claims do, as a
+// claim waits for every task split off it. A split task's last delivery
+// hands back its future like a join; whoever ran the task drops it. Threads
+// hunt only on cores no claim holds (fk_busy): with more threads than cores,
+// a spinning hunter would slow the claim it waits on.
+
+typedef struct { DEV Term* at; u32 site; u32 slot; Term task; Term fut; } FkEnt;
+
+static void* pool_mmap(u64 bytes);
+
+#define FK_SLOTS 64
+static u32  fk_hungry;
+static u32  fk_boxed;
+static u32  fk_hunters;
+static u32  fk_sleepers;
+static u32  fk_busy;
+static u32  fk_cores;
+static pthread_mutex_t fk_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  fk_bell = PTHREAD_COND_INITIALIZER;
+static u64  fk_mask[CUBE_T] __attribute__((aligned(128)));
+static Term fk_box[CUBE_T][FK_SLOTS] __attribute__((aligned(128)));
+
+#if defined(__aarch64__)
+#define fk_relax() __asm__ volatile("yield")
+#elif defined(__x86_64__)
+#define fk_relax() __builtin_ia32_pause()
+#else
+#define fk_relax() ((void)0)
+#endif
+
+static long cpu_count(void);
+
+static void fk_init(u64* alc, u32 w) {
+  if (pool_size < 2) {
+    return;
+  }
+  fk_cores = (u32)cpu_count();
+  FkEnt* l = pool_mmap(1ull << 32);
+  alc[FK_TOP]  = (u64)l;
+  alc[FK_LOW]  = (u64)l;
+  alc[FK_BITS] = 0;
+  alc[FK_ME]   = w;
+}
+
+static Term fk_call(Env e, DEV Term* sp, u32 site, Term fut) {
+  WL_BANK
+  u32 rn  = 0;
+  u32 seq = 1;
+  WL_ZERO
+  r0 = fut;
+  return wl_tab[site](WL_ALL);
+}
+
+static Term fk_take(Env e) {
+  if (a32_load(&fk_boxed) == 0) {
+    return 0;
+  }
+  u32 me = (u32)e.alc[FK_ME];
+  for (u32 i = 0; i < pool_size; i += 1) {
+    u32 w = (me + 1 + i) % pool_size;
+    u64 m = __atomic_load_n(&fk_mask[w], __ATOMIC_ACQUIRE);
+    while (m != 0) {
+      u32  s = __builtin_ctzll(m);
+      Term t = __atomic_load_n(&fk_box[w][s], __ATOMIC_ACQUIRE);
+      m &= m - 1;
+      if (t != 0 && __atomic_compare_exchange_n(&fk_box[w][s], &t, 0, false,
+          __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+        __atomic_fetch_and(&fk_mask[w], ~(1ull << s), __ATOMIC_RELAXED);
+        a32_sub(&fk_boxed, 1);
+        return t;
+      }
+    }
+  }
+  return 0;
+}
+
+// The thread's oldest unsplit frame becomes a task when the polling fork's
+// frame (at) is FK_DEEP words above it (a frame near the top of the stack
+// holds little) and it is not the newest note (whose frame may not be
+// written yet), at most once per FK_GAP ns of a thread: tasks too small to
+// be worth a split would otherwise be split at every fork while a drain's
+// tail is hungry.
+#define FK_GAP  20000
+#define FK_DEEP 16
+static u64 io_tick(void);
+
+FAR void fk_poll(Env e, DEV Term* at) {
+  FkEnt* lo   = (FkEnt*)e.alc[FK_LOW];
+  FkEnt* hi   = (FkEnt*)e.alc[FK_TOP] - 1;
+  u64    bits = e.alc[FK_BITS];
+  if (lo >= hi || at < lo->at + FK_DEEP || ~bits == 0 || err_seen(e.mem)) {
+    return;
+  }
+  u64 now = io_tick();
+  if (now < e.alc[FK_NEXT]) {
+    return;
+  }
+  e.alc[FK_NEXT] = now + FK_GAP;
+  u32 me   = (u32)e.alc[FK_ME];
+  u32 slot = __builtin_ctzll(~bits);
+  e.alc[FK_LOW]  = (u64)(lo + 1);
+  e.alc[FK_BITS] = bits | 1ull << slot;
+  Term fut = term_tsk(FID(Fk~fut), task_node(e, FID(Fk~fut), TERM_HOLE, 0, 1));
+  Term t   = fk_call(e, lo->at, lo->site, fut);
+  lo->slot = slot;
+  lo->task = t;
+  lo->fut  = fut;
+  a32_add(&fk_boxed, 1);
+  __atomic_store_n(&fk_box[me][slot], t, __ATOMIC_RELEASE);
+  __atomic_fetch_or(&fk_mask[me], 1ull << slot, __ATOMIC_RELEASE);
+  if (a32_load(&fk_sleepers) != 0) {
+    pthread_mutex_lock(&fk_lock);
+    pthread_cond_signal(&fk_bell);
+    pthread_mutex_unlock(&fk_lock);
+  }
+}
+
+// A hunter that found nothing for its spin (FK_SPIN ns) sleeps until a task
+// is boxed or the drain's claims end (or a millisecond passes). The spin is
+// timed, not counted (4096 empty rounds took 25 us on idle cores and 170 us
+// with 10 threads yielding), and adapts like POOL_WAIT's: a hunt whose drain
+// ended within a spin of its sleep doubles it (up to FK_IDLE_MAX), a longer
+// sleep halves it (down to FK_IDLE). A sleeper costs the drain's end its
+// wake: ocaml-nbody-imm's tails, near the fixed limit, slept ~800 times a run
+// (3% at 10 threads); a fixed 200 us cost the BFS ports up to 9% more CPU.
+#define FK_IDLE     25000
+#define FK_IDLE_MAX 1000000
+static void fk_sleep(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_REALTIME, &ts);
+  ts.tv_nsec += 1000000;
+  ts.tv_sec  += ts.tv_nsec / 1000000000;
+  ts.tv_nsec %= 1000000000;
+  pthread_mutex_lock(&fk_lock);
+  a32_add(&fk_sleepers, 1);
+  if (a32_load(&fk_boxed) == 0 && a32_load_acq(&pool_done) != 0) {
+    pthread_cond_timedwait(&fk_bell, &fk_lock, &ts);
+  }
+  a32_sub(&fk_sleepers, 1);
+  pthread_mutex_unlock(&fk_lock);
+}
+
+static void fk_wake(void) {
+  pthread_mutex_lock(&fk_lock);
+  pthread_cond_broadcast(&fk_bell);
+  pthread_mutex_unlock(&fk_lock);
+}
+
+// A fork is noted only while threads hunt or when its frame is within FK_WIN
+// of its thread's stack base (stacks are FK_ALIGN-aligned, so the test is a
+// mask of sp): a split takes the oldest frame, so a task's first FK_LEVELS
+// levels of forks are enough until a thread is hungry. A note at every fork
+// cost a fork every ~38 instructions (osprey fib) +48% instructions at 2+
+// threads. Noted frames return through their d segment, which drops the
+// note; the first continuation tests nothing. Every fork polls. The tests
+// are laid out as unlikely: a taken branch per fork cost fib 30% at 2
+// threads.
+#define FK_ALIGN  (1ull << 24)
+#define FK_LEVELS 8
+#define FK_WIN(N) (FK_LEVELS * ((N) + 2) * sizeof(Term))
+
+// The note itself is out of line: inlined, it cost the code around a fork
+// (osprey pascal +5% cycles at 1 thread, where it never runs).
+FAR u32 fk_noted(Env e, DEV Term* at, u32 site, u32 d, bool want) {
+  FkEnt* t = (FkEnt*)e.alc[FK_TOP];
+  t->at   = at;
+  t->site = site;
+  e.alc[FK_TOP] = (u64)(t + 1);
+  if (want) {
+    fk_poll(e, at);
+  }
+  return d;
+}
+
+INLINE u32 fk_note(Env e, DEV Term* at, u32 site, u32 k, u32 d, u64 win) {
+  bool want = a32_load(&fk_hungry) > a32_load(&fk_boxed);
+  if (__builtin_expect(((u64)at & (FK_ALIGN - 1)) < win || want, 0)) {
+    return fk_noted(e, at, site, d, want);
+  }
+  return k;
+}
+
+// A noted frame's return: the frames below LOW are split, so only fk_wait
+// (a split frame's) moves LOW down.
+INLINE void fk_drop(Env e) {
+  e.alc[FK_TOP] -= sizeof(FkEnt);
+}
+
+// Runs others' tasks until *c is 0 (with c NULL, until the drain's claims
+// are done).
+static void fk_help(Env e, DEV Term* sp, DEV u32* c) {
+  a32_add(&fk_hungry, 1);
+  u64 spin  = e.alc[FK_SPIN] < FK_IDLE ? FK_IDLE : e.alc[FK_SPIN];
+  u64 idle  = 0;
+  u64 slept = 0;
+  for (u32 n = 0; (c ? a32_load_acq(c) : a32_load_acq(&pool_done)) != 0
+    && !err_seen(e.mem);) {
+    Term t = fk_take(e);
+    if (t != 0) {
+      a32_sub(&fk_hungry, 1);
+      work_loop(e, sp, t, 1 | FK_SEQ);
+      a32_add(&fk_hungry, 1);
+      n = 0;
+    } else if (++n % 64 == 0) {
+      u64 now = c == NULL ? io_tick() : 0;
+      idle = n == 64 ? now : idle;
+      if (now - idle < spin) {
+        sched_yield();
+      } else {
+        slept = slept != 0 ? slept : now;
+        fk_sleep();
+      }
+    } else {
+      fk_relax();
+    }
+  }
+  if (slept != 0) {
+    e.alc[FK_SPIN] = io_tick() - slept >= spin ? spin / 2
+      : spin < FK_IDLE_MAX ? 2 * spin : spin;
+  }
+  a32_sub(&fk_hungry, 1);
+}
+
+// w's wait: the second call's result words.
+FAR DEV Term* fk_wait(Env e, DEV Term* sp) {
+  fk_drop(e);
+  e.alc[FK_LOW] = e.alc[FK_LOW] > e.alc[FK_TOP] ? e.alc[FK_TOP]
+    : e.alc[FK_LOW];
+  FkEnt* t   = (FkEnt*)e.alc[FK_TOP];
+  u32    me  = (u32)e.alc[FK_ME];
+  Term   tk  = t->task;
+  Term   fut = t->fut;
+  e.alc[FK_BITS] &= ~(1ull << t->slot);
+  if (__atomic_compare_exchange_n(&fk_box[me][t->slot], &tk, 0, false,
+      __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+    __atomic_fetch_and(&fk_mask[me], ~(1ull << t->slot), __ATOMIC_RELAXED);
+    a32_sub(&fk_boxed, 1);
+    work_loop(e, sp, tk, 1 | FK_SEQ);
+  } else {
+    fk_help(e, sp, a32_at(e.mem, task_tail(fut) + 1));
+  }
+  return e.mem + term_loc(fut);
+}
 #endif
 
 static Term work_loop(Env e, DEV Term* sp, Term t, u32 seq) {
@@ -4396,6 +4880,12 @@ ${segs}
     WL_DYN(f);
   }}
 
+  WL_CASE(FID(Fk~fut))
+    WL_OPEN
+    err_post(e.mem, ERR_FIDS);
+    return 0;
+  }}
+
   WL_CASE(FID_EXIT)
     u32  n = rn;
     Term rv[WL_RESW];
@@ -4452,7 +4942,7 @@ INLINE u32 monk_step(Env e, DEV Term* stk, u32 rg, u32 put0, u32 base, u32 strid
   }
   a32_store_rel(get, *get + 1);
   for (;;) {
-    Term r = work_loop(e, stk, t, seq);
+    Term r = work_loop(e, stk, t, seq ? 1 | FK_ON(e) : 0);
     if (r == 0 || err_seen(H)) {
       return 2;
     }
@@ -4694,10 +5184,12 @@ static void* pool_mmap(u64 bytes) {
   return p;
 }
 
+// A stack starts FK_ALIGN-aligned (Lazy forks).
 static Term* pool_stack(void) {
   u64   len = 1ull << 31;
   u64   alt = 4 * SIGSTKSZ;
-  char* p   = pool_mmap(len + 16384 + alt);
+  char* p   = pool_mmap(len + 16384 + alt + FK_ALIGN);
+  p = (char*)(((uintptr_t)p + FK_ALIGN - 1) & ~(uintptr_t)(FK_ALIGN - 1));
   if (mprotect(p + len, 16384, PROT_NONE)) {
     err_fail("stack guard failed");
   }
@@ -4729,16 +5221,30 @@ static u32 pool_step(u32 rows) {
 
 static u32 pool_rows(Env e, DEV Term* stk) {
   u32 n = 0;
+  a32_add(&fk_busy, 1);
   for (;;) {
     u32 c    = a32_add(&pool_row, 1);
     u32 r    = c & 32767;
     u32 rows = c >> 15 & 255;
     u32 step = c >> 23 & 1 ? 1 : pool_step(rows);
     if (r >= rows * step) {
+      a32_sub(&fk_busy, 1);
+      bool hunt = !(c >> 23 & 1) && e.alc[FK_TOP]
+        && a32_load(&fk_hunters) + a32_load(&fk_busy) < fk_cores;
+      if (hunt) {
+        a32_add(&fk_hunters, 1);
+      }
       if (n != 0 && a32_sub_rel(&pool_done, n) == n) {
         pthread_mutex_lock(&pool_lock);
         pthread_cond_signal(&pool_join);
         pthread_mutex_unlock(&pool_lock);
+        if (a32_load(&fk_sleepers) != 0) {
+          fk_wake();
+        }
+      }
+      if (hunt) {
+        fk_help(e, stk, NULL);
+        a32_sub_rel(&fk_hunters, 1);
       }
       return c >> 24;
     }
@@ -4760,6 +5266,7 @@ static u32 pool_rows(Env e, DEV Term* stk) {
 
 static void* pool_work(void* arg) {
   Term* stk  = pool_stack();
+  fk_init(ALC[(uintptr_t)arg], (u32)(uintptr_t)arg);
   u32   seen = 0;
   for (;;) {
     POOL_WAIT(a32_load(&pool_row) >> 24 == seen, pool_wake)
@@ -4773,6 +5280,7 @@ OUTLINE void pool_open(void) {
     return;
   }
   up = true;
+  fk_init(ALC[0], 0);
   for (u32 w = 1; w < pool_size; w += 1) {
     pthread_t tid;
     if (pthread_create(&tid, NULL, pool_work, (void*)(uintptr_t)w)) {
@@ -4822,6 +5330,9 @@ OUTLINE void pool_turn(bool grow, u32 rows) {
   pthread_mutex_unlock(&pool_lock);
   pool_rows((Env){ CORPUS, ALC[0] }, io_stk);
   POOL_WAIT(a32_load_acq(&pool_done) != 0, pool_join)
+  while (a32_load_acq(&fk_hunters) != 0) {
+    fk_relax();
+  }
 }
 
 // Gpu
@@ -5205,6 +5716,8 @@ static void cube_run(u64* H, bool gpu) {
     } else {
       u32 rows = f;
       u32 want = (pool_size - 1) / (CUBE_T / LINE) + 1;
+      a32_store(&fk_defers, 0);
+      fk_cap = f < pool_size ? FK_DEFER * pool_size : 0;
       if (f < want) {
         u32 cur = row_grow((Env){ H, ALC[0] }, io_stk, 0, CUBE_G, want, f);
         rows = cur > f ? cur : f;
