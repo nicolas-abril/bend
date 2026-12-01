@@ -1988,6 +1988,7 @@ const CLO_SIZE = 4096;
 const CLO_GROW = 16384;
 const CLO_FAIL = { clo: true };
 const CLO_VAL = 16;
+const CLO_SPLIT = 4;
 
 type CloBind = { k: Name; q: Bend.Quant; A: HTerm | null };
 
@@ -2124,16 +2125,72 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
   const is = all.flatMap((a, i) => doms[i] && i < tld.n && dom_live(doms[i])
     && clo_known(a, doms[i]) ? [i] : []);
   const lam = is.filter((i) => Bend.term_strip(all[i]).$ === "Lam");
+  // the call of g's copy, its captures first
+  const call = (g: { k: Name; cs: number[]; ks: number[] }, xs: HTerm[]) =>
+    [...g.cs.map((l) => Bend.Ann(Bend.Var(c.env[l].k, l), Bend.term_lower(
+      c.env[l].A!, d))), ...xs.filter((_, i) => !g.ks.includes(i)).map((a) =>
+      go(a))].reduce((f: Bend.LTerm, x) => Bend.App(f, x), Bend.Ref(g.k));
+  // A variable of a field-less enum (Bool, at most CLO_SPLIT combinations)
+  // k's recursion passes on as it is splits the call: a match on it calls a
+  // copy of k per constructor, each fixed to it (#51's flag split, here as
+  // terms). Its copies made, k's calls in them pass the constant again.
+  const sp: [number, Name[]][] = T ? all.flatMap((a, i) => {
+    const ks = doms[i] && i < tld.n && !is.includes(i) && dom_live(doms[i])
+      ? clo_enum(a, doms[i][2]) : [];
+    return ks.length > 0 ? [[i, ks] as [number, Name[]]] : [];
+  }) : [];
+  // all the candidates at once, else each alone: a variable the recursion
+  // changes (double.at's yes beside its odd) fails the copies
+  for (const pick of [sp, ...sp.length > 1 ? sp.map((x) => [x]) : []]) {
+    const r = clo_split(pick);
+    if (r) {
+      c.hit = true;
+      return r;
+    }
+  }
+  function clo_split(sp: [number, Name[]][]): Bend.LTerm | null {
+    const ways = sp.reduce((n, [, ks]) => n * ks.length, 1);
+    if (sp.length === 0 || ways > CLO_SPLIT) {
+      return null;
+    }
+    const at = sp.map(([i]) => i);
+    const combo = (vs: Name[]) => all.map((a, i) => at.includes(i) ? Bend.Ann(
+      Bend.Ctr(vs[at.indexOf(i)], []), doms[i][2]) : a);
+    const tree = (j: number, vs: Name[]): Bend.LTerm | null => {
+      if (j === sp.length) {
+        const xs = combo(vs);
+        const g = clo_site(c, k, xs, [...is, ...at], d);
+        return g && Bend.Ann(call(g, xs), Bend.term_lower(T!, d));
+      }
+      const ks = sp[j][1];
+      const arms = ks.map((kk) => tree(j + 1, [...vs, kk]));
+      if (arms.some((x) => x === null)) {
+        return null;
+      }
+      const A = doms[at[j]][2];
+      const mat = ks.reduceRight((m: Bend.LTerm, kk, i) => Bend.Mat(kk,
+        arms[i]!, m), Bend.Efq());
+      return Bend.Ann(Bend.App(Bend.Ann(mat, Bend.All(Bend.Many(), "x", d,
+        Bend.term_lower(A, d), Bend.term_lower(T!, d + 1))), go(all[at[j]])),
+        Bend.term_lower(T!, d));
+    };
+    return tree(0, []);
+  }
   const g = is.length > 0 ? clo_site(c, k, all, is, d) ?? (lam.length > 0
     && lam.length < is.length ? clo_site(c, k, all, lam, d) : null) : null;
   if (g === null) {
     return Bend.App(go(s.f), go(s.x), s.s);
   }
   c.hit = true;
-  return [...g.cs.map((l) => Bend.Ann(Bend.Var(c.env[l].k, l),
-    Bend.term_lower(c.env[l].A!, d))), ...all.filter((_, i) =>
-    !g.ks.includes(i)).map((a) => go(a))].reduce((f: Bend.LTerm, x) =>
-    Bend.App(f, x), Bend.Ref(g.k));
+  return call(g, all);
+}
+
+// A variable whose type is a datatype of field-less constructors, at most
+// CLO_SPLIT: those constructors (none for any other argument).
+function clo_enum(a: HTerm, A: HTerm): Name[] {
+  const t = ty_adt(A), tld = t && tld_of(t.k);
+  return term_strip(a).$ !== "Var" || tld?.$ !== "ADT" || tld.c.length
+    > CLO_SPLIT || tld.c.some((c) => c.n !== 0) ? [] : tld.c.map((c) => c.k);
 }
 
 // A call's argument that a copy of its def holds in place of its parameter:
@@ -2279,8 +2336,9 @@ function clo_make(c: CloDef, k: Name, ks: number[], xs: Bend.LTerm[],
     // only itself: not a count the recursion steps (binom's n 27, which
     // would unroll), nor a copy and k calling each other (coins' neg false:
     // +137% cycles, its accumulator loop split between two defs)
-    const key = (t: any) => JSON.stringify(t, (j, v) => j === "s" ? undefined
-      : v?.$ === "Ann" ? v.x : v);
+    const bare = (t: any): any => t?.$ === "Ann" ? bare(t.x) : t;
+    const key = (t: any) => JSON.stringify(bare(t), (j, v) => j === "s"
+      ? undefined : bare(v));
     const ys = vs.length > 0 ? clo_calls(e, k) : [];
     if (vs.length > 0 && (ys.length === 0 || ys.some((y) => vs.some((i) =>
       key(y[i]) !== key(xs[ks.indexOf(i)]))))) {
