@@ -1114,7 +1114,8 @@ function fuse_of(c: Name, p: Name): Name | null {
         return s.q.every((q) => q.$ === "Lone")
           && term_strip(let_end(s)).$ === "Ctr"
           ? leaf(s.f(s.v), zs, fk || s.v.length > 1)
-          : Bend.Let(s.k, s.i, s.v, (vs: HTerm[]) => leaf(s.f(vs), zs), s.s, s.q);
+          : Bend.Let(s.k, s.i, s.v, (vs: HTerm[]) => leaf(s.f(vs), zs), s.s,
+            s.q);
       }
       let b = Bend.term_higher(dc.e!);
       for (let xs = [s, ...zs], w = term_strip(b); xs.length > 0;
@@ -1156,6 +1157,35 @@ function fuse_of(c: Name, p: Name): Name | null {
     d.e = Bend.term_lower(def_fuse(v));
     return k;
   });
+}
+
+function term_map(t: HTerm, f: (s: HTerm) => HTerm | null): HTerm {
+  const s = Bend.term_force(t);
+  const go = (x: HTerm) => term_map(x, f);
+  const got = term_const(s) ? s : f(s);
+  if (got !== null) {
+    return got;
+  }
+  const re = (ys: HTerm[], mk: (xs: HTerm[]) => HTerm) => {
+    const xs = ys.map(go);
+    return xs.every((x, j) => x === ys[j]) ? s : mk(xs);
+  };
+  if (s.$ === "Lam" || s.$ === "Let") {
+    const o = term_open(s);
+    return re([o.b, ...s.$ === "Let" ? s.v : []], ([b, ...vs]) => {
+      const l = (s.$ === "Lam"
+        ? Bend.Lam(s.k, s.i, (y: HTerm) => go(s.f(y)), s.s, s.q)
+        : Bend.Let(s.k, s.i, vs, (ys: HTerm[]) => go(s.f(ys)), s.s, s.q)) as
+        Of<"Lam"> | Of<"Let">;
+      FL.opens.set(l, { ps: o.ps, b });
+      return l;
+    });
+  }
+  return s.$ === "Ann" ? re([s.x], ([x]) => Bend.Ann(x, s.T, s.s))
+    : s.$ === "App" ? re([s.f, s.x], ([f, x]) => Bend.App(f, x, s.s))
+    : s.$ === "Ctr" ? re(s.x, (xs) => Bend.Ctr(s.k, xs, s.s))
+    : s.$ === "Mat" ? re([s.h, s.m], ([h, m]) => Bend.Mat(s.k, h, m, s.s))
+    : s.$ === "Rwt" ? re([s.f], ([f]) => Bend.Rwt(s.e, s.p, f, s.s)) : s;
 }
 
 function def_fuse(t: HTerm): HTerm {
