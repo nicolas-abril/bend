@@ -873,6 +873,8 @@ function mat_arms(t: HTerm) {
   return { arms, end };
 }
 
+type LitPlan = [HTerm, number, number, number][];
+
 // Which levels of x answer for themselves does not hang on self: the walk
 // is kept with x (FL.wlits) and each call re-forms its own rows from it.
 function mat_lits(x: HTerm, k: Name, self: HTerm): Row[] {
@@ -883,8 +885,8 @@ function mat_lits(x: HTerm, k: Name, self: HTerm): Row[] {
     }
     return Bend.Ctr(k, [w]);
   };
-  const plan = memo(memo(FL.wlits, x, () => new Map()), k, () => {
-    const ws: [HTerm, number, number, number][] = [];
+  const plan: LitPlan = memo(memo(FL.wlits, x, () => new Map()), k, () => {
+    const ws: LitPlan = [];
     const walk = (t: HTerm, bits: number, val: number,
       cov: ((w: HTerm) => HTerm) | null) => {
       const h = mat_arms(t).arms[0]?.[1];
@@ -1219,9 +1221,9 @@ function file_new(book: Bend.Book, js: boolean) {
     fids: new Set<Name>(),
     effs: new Map<string, [string, string]>(),
     hold: new Map<string, boolean>(),
-    wlits: new WeakMap<HTerm, Map<Name, [HTerm, number, number, number][]>>(),
-    selfs: new WeakMap<HTerm, { n: number; ps: Of<"Var">[]; bks: [number, HTerm][];
-      b: HTerm; on: boolean[] }[]>(),
+    wlits: new WeakMap<HTerm, Map<Name, LitPlan>>(),
+    selfs: new WeakMap<HTerm, { n: number; ps: Of<"Var">[];
+      bks: [number, HTerm][]; b: HTerm; on: boolean[] }[]>(),
   };
 }
 
@@ -2778,7 +2780,7 @@ function nv_step(x: HTerm, cx: NvCx, deep = 0,
     const q = p.$ === "Var" ? cx.ps.get(p.i) : undefined;
     const by = nv_const(c);
     return q !== undefined && by !== null && by >= 2
-      && (cx.env.get(p.i as number) ?? NV_TOP)[0] >= 1
+      && (cx.env.get((p as Of<"Var">).i) ?? NV_TOP)[0] >= 1
       ? { p: q, c: by, how: "div" } : null;
   }
   for (const [y, z] of [[a, c], [c, a]]) {
@@ -2823,7 +2825,7 @@ function nv_rel_fix(cx: NvCx, j: number | undefined,
   const na: Nv = op === "eq" ? [Math.max(a[0], b[0]), Math.min(a[1], b[1])]
     : [a[0], Math.min(a[1], b[1] - d)];
   const nb: Nv = op === "eq" ? na : [Math.max(b[0], a[0] + d), b[1]];
-  return [[pa, na], [pb, nb]].filter(([p]) => p >= 0) as [number, Nv][];
+  return ([[pa, na], [pb, nb]] as [number, Nv][]).filter(([p]) => p >= 0);
 }
 
 function emit_intr(sc: Scope, k: Name, m: Spine, ty: HTerm | null): Val {
