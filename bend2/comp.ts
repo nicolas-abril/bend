@@ -8847,12 +8847,7 @@ function memo_book(book: Bend.Book): Bend.Book {
   }
   FL = file_new(book, false);
   FL.mprobe = true;
-  drop_book(["main", ...RUNTIME_ADTS]);
-  flow_book(["main", ...RUNTIME_ADTS]);
-  clo_book(["main"]);
-  cf_book(["main"]);
-  file_book(["main", ...RUNTIME_ADTS]);
-  nv_book();
+  book_passes();
   const cands: MemoCand[] = [];
   const dev = memo_dev();
   let all = 0;
@@ -8960,15 +8955,22 @@ static inline u64 memo_put(u64 *t, u64 i, u64 v) {
 #define MEMO_PUT(t, i, v) (v)
 #endif`;
 
-export function compile_book(book: Bend.Book): string {
-  LANE_SITES = [];
-  FL = file_new(memo_book(main_pure(book)), false);
+// The passes over FL.book before C is emitted, run by compile_book and by
+// memo's probe. Other front passes belong here, so memo's probe sees them
+// (tak tables only after the closure pass and literal folding).
+function book_passes(): void {
   drop_book(["main", ...RUNTIME_ADTS]);
   flow_book(["main", ...RUNTIME_ADTS]);
   clo_book(["main"]);
   cf_book(["main"]);
   file_book(["main", ...RUNTIME_ADTS]);
   nv_book();
+}
+
+export function compile_book(book: Bend.Book): string {
+  LANE_SITES = [];
+  FL = file_new(memo_book(main_pure(book)), false);
+  book_passes();
   const us = c_units();
   const all = us.flatMap((u) => u.segs);
   const clos = us.flatMap((u) => [...u.clos]);
