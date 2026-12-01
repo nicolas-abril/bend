@@ -1401,7 +1401,7 @@ function seg_text(lines: string[], tab: number): string[] {
 function seg_pure(seg: Seg): boolean {
   let lv = seg.tab;
   let skip = false;
-  for (const l of seg.lines.toReversed()) {
+  for (const l of [...seg.lines].reverse()) {
     const t = l.trimStart();
     const d = (l.length - t.length) / 2;
     if (d > lv && skip) {
