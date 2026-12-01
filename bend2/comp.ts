@@ -6554,12 +6554,14 @@ function memo_book(book: Bend.Book): Bend.Book {
   if (mode === "off") {
     return book;
   }
+  const census = !!process.env.BEND_MEMO_CENSUS;
+  const count = mode === "count";
   FL = file_new(book, false);
   // a cheap look first: a def that calls itself on words
   const some = Object.keys(book.tlds).some((k) => {
     const tld = book.tlds[k];
     return tld.$ === "Def" && !tld.b && done_live(tld) && !def_foreign(tld)
-      && tld.e && term_calls(fun_of(k).h!, k) >= 2
+      && tld.e && term_calls(fun_of(k).h!, k) >= (count || census ? 1 : 2)
       && memo_sig(k) !== null;
   });
   if (!some) {
@@ -6581,16 +6583,23 @@ function memo_book(book: Bend.Book): Bend.Book {
     }
     const selfs = term_calls(fun_of(k).h!, k);
     const size = memo_size(ds);
-    if (!dev.has(k) && selfs >= 2 && size <= MEMO_DOM
-      && all + size <= MEMO_ALL) {
-      all += size;
+    const bang = dev.has(k);
+    const ok = !bang && selfs >= 2 && size <= MEMO_DOM
+      && all + size <= MEMO_ALL;
+    all += ok ? size : 0;
+    if (census) {
+      console.error("MEMO-CENSUS " + JSON.stringify({ k, selfs, size,
+        doms: ds, bang, ok }));
+    }
+    if (count ? !bang && selfs >= 1 : ok) {
       cands.push({ k, doms: ds as MDom[], size });
     }
   }
-  return cands.length === 0 ? book : memo_rewrite(book, cands);
+  return cands.length === 0 ? book : memo_rewrite(book, cands, count);
 }
 
-function memo_rewrite(book: Bend.Book, cands: MemoCand[]): Bend.Book {
+function memo_rewrite(book: Bend.Book, cands: MemoCand[],
+  count: boolean): Bend.Book {
   const ks = Object.keys({ ...book.tlds, ...book.ctrs });
   // no name of the book starts as a made one does
   const fresh = (p: string): string => ks.some((k) => k.split(":").at(-1)!
@@ -6626,7 +6635,7 @@ function memo_rewrite(book: Bend.Book, cands: MemoCand[]): Bend.Book {
       `def ${mk}(${ps}) -> Nat:\n  0n`,
       `def ${mp}(i: Nat, y: ${R}) -> ${R}:\n  y`,
       `def ${ms}(${c("", "c: Nat", ps).slice(1, -1)}) -> ${R}:\n  match c:\n`
-      + `    case 0n:\n      ${c(mp, c(mk, xs), c(mb, xs))}`
+      + `    case 0n:\n      ${count ? c(mb, xs) : c(mp, c(mk, xs), c(mb, xs))}`
       + `\n    case 1n:\n      ${c(mv, xs)}`
       + `\n    case 2n+q:\n      ${c(mb, xs)}`,
       `def ${mw}(${ps}) -> ${R}:\n  ${c(ms, c(mh, xs), xs)}`);
@@ -6636,17 +6645,27 @@ function memo_rewrite(book: Bend.Book, cands: MemoCand[]): Bend.Book {
     // the table over the ops' arguments $0..: entry i holds the answer + 1;
     // past the last, a slot that takes a store outside the domain
     const t = "MEMO_T" + n;
+    const dense = size <= MEMO_DOM;
     const at = (j: number) => doms[j].lo === 0 ? `(u64)($${j})`
       : `((u64)($${j}) - ${doms[j].lo}ull)`;
-    const ok = doms.map((d, j) => `${at(j)} < ${d.n}ull`).join(" && ") || "1";
-    const ix = doms.reduce((a: string, d, j) => j === 0 ? at(0)
-      : `(${a}) * ${d.n}ull + ${at(j)}`, "") || "0";
-    MEMO_C.push(`#define ${t} (MEMO_POOL + ${pool}ull)`);
-    pool += size + 1;
-    OPERATIONS[mh] = { C: `MEMO_HAS(${t}, (${ok}), (${ix}))` };
-    OPERATIONS[mv] = { C: `MEMO_VAL(${t}, (${ix}))` };
-    OPERATIONS[mk] = { C: `MEMO_KEY((${ok}), (${ix}), ${size}ull)` };
-    OPERATIONS[mp] = { C: `MEMO_PUT(${t}, $0, $1)` };
+    const ok = !dense ? "0" : doms.map((d, j) => `${at(j)} < ${d.n}ull`)
+      .join(" && ") || "1";
+    const ix = !dense ? "0" : doms.reduce((a: string, d, j) => j === 0
+      ? at(0) : `(${a}) * ${d.n}ull + ${at(j)}`, "") || "0";
+    if (count) {
+      MEMO_C.push(`#if !DEVICE\nstatic u64 ${t}[${Math.min(size, MEMO_DOM)}];`
+        + `\nstatic u64 ${t}_n[3];\n#endif`);
+      OPERATIONS[mh] = { C: `MEMO_SEE(${t}, ${t}_n, "${Bend.name_key(k)}",`
+        + ` ${dense ? 1 : 0}, (${ok}), (${ix}), (${
+          T.doms.map((_, j) => `$${j}`).join(", ") || 0}))` };
+    } else {
+      MEMO_C.push(`#define ${t} (MEMO_POOL + ${pool}ull)`);
+      pool += size + 1;
+      OPERATIONS[mh] = { C: `MEMO_HAS(${t}, (${ok}), (${ix}))` };
+      OPERATIONS[mv] = { C: `MEMO_VAL(${t}, (${ix}))` };
+      OPERATIONS[mk] = { C: `MEMO_KEY((${ok}), (${ix}), ${size}ull)` };
+      OPERATIONS[mp] = { C: `MEMO_PUT(${t}, $0, $1)` };
+    }
     MEMO_OPS.push(mh, mv, mk, mp);
   });
   Bend.parse_book(b, "", src.join("\n\n"), "", file.al);
@@ -6657,7 +6676,7 @@ function memo_rewrite(book: Bend.Book, cands: MemoCand[]): Bend.Book {
     b.order[b.order.indexOf(mw)] = k;
   }
   MEMO_OPS.forEach((k) => (b.tlds[k] as Bend.Def).b = true);
-  MEMO_C.unshift(MEMO_RUN_C
+  MEMO_C.unshift(count ? MEMO_COUNT_C : MEMO_RUN_C
     + `\n#if !DEVICE\nstatic u64 MEMO_POOL[${pool}];\n#endif`);
   return b;
 }
@@ -6676,6 +6695,66 @@ static inline u64 memo_put(u64 *t, u64 i, u64 v) {
 #define MEMO_VAL(t, ix) 0
 #define MEMO_KEY(ok, ix, n) 0
 #define MEMO_PUT(t, i, v) (v)
+#endif`;
+
+// count: every call of a def that calls itself on words, how many have
+// arguments seen before (the table, or a hash of them past MEMO_DOM)
+const MEMO_COUNT_C = `#if !DEVICE
+#include <stdio.h>
+#include <stdlib.h>
+#define MEMO_HS (1u << 23)
+static u64 *memo_hs;
+static u64 memo_hn;
+typedef struct { u64 *n; const char *k; } MemoRow;
+static MemoRow memo_rows[256];
+static int memo_nrows;
+static void memo_dump(void) {
+  for (int i = 0; i < memo_nrows; i++) {
+    fprintf(stderr, "MEMO-COUNT %s calls=%llu distinct=%llu lost=%llu\\n",
+      memo_rows[i].k, (unsigned long long)memo_rows[i].n[0],
+      (unsigned long long)memo_rows[i].n[1],
+      (unsigned long long)memo_rows[i].n[2]);
+  }
+}
+static int memo_hash_add(u64 h) {
+  if (!memo_hs) { memo_hs = calloc(MEMO_HS, 8); }
+  h |= 1;
+  for (u64 i = (h * 0x9E3779B97F4A7C15ull) >> 41, j = 0; j < 64; j++, i = (i + 1) & (MEMO_HS - 1)) {
+    if (memo_hs[i] == h) return 0;
+    if (memo_hs[i] == 0) {
+      if (memo_hn * 4 > (u64)MEMO_HS * 3) return -1;
+      memo_hs[i] = h; memo_hn++; return 1;
+    }
+  }
+  return -1;
+}
+static int memo_see(u64 *t, u64 *n, const char *k, int dense, int ok, u64 ix, u64 h) {
+  if (n[0]++ == 0 && memo_nrows < 256) {
+    if (memo_nrows == 0) atexit(memo_dump);
+    memo_rows[memo_nrows].n = n; memo_rows[memo_nrows].k = k; memo_nrows++;
+  }
+  if (dense && ok) {
+    if (t[ix] == 0) { t[ix] = 1; n[1]++; }
+    return 0;
+  }
+  int r = memo_hash_add(h ^ ((u64)(uintptr_t)n * 0xff51afd7ed558ccdull));
+  if (r > 0) n[1]++; else if (r < 0) n[2]++;
+  return 0;
+}
+static inline u64 memo_mix(u64 a, u64 b) {
+  return (a ^ (b + 0x9E3779B97F4A7C15ull + (a << 6) + (a >> 2))) * 0xbf58476d1ce4e5b9ull;
+}
+#define MEMO_H1(a) memo_mix(1, (u64)(a))
+#define MEMO_H2(a, b) memo_mix(MEMO_H1(a), (u64)(b))
+#define MEMO_H3(a, b, c) memo_mix(MEMO_H2(a, b), (u64)(c))
+#define MEMO_H4(a, b, c, d) memo_mix(MEMO_H3(a, b, c), (u64)(d))
+#define MEMO_H5(a, b, c, d, f) memo_mix(MEMO_H4(a, b, c, d), (u64)(f))
+#define MEMO_H6(a, b, c, d, f, g) memo_mix(MEMO_H5(a, b, c, d, f), (u64)(g))
+#define MEMO_HN(_1, _2, _3, _4, _5, _6, N, ...) N
+#define MEMO_HASH(...) MEMO_HN(__VA_ARGS__, MEMO_H6, MEMO_H5, MEMO_H4, MEMO_H3, MEMO_H2, MEMO_H1)(__VA_ARGS__)
+#define MEMO_SEE(t, n, k, dense, ok, ix, args) memo_see(t, n, k, dense, ok, (ok) ? (ix) : 0, MEMO_HASH args)
+#else
+#define MEMO_SEE(t, n, k, dense, ok, ix, args) 0
 #endif`;
 
 export function compile_book(book: Bend.Book): string {
