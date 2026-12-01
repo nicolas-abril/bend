@@ -1992,7 +1992,9 @@ const CLO_SPLIT = 4;
 
 type CloBind = { k: Name; q: Bend.Quant; A: HTerm | null };
 
-type CloDef = { d: Name; env: CloBind[]; hit: boolean };
+// sub: the constructor a split fixed a variable (by level) to, in its arm
+type CloDef = { d: Name; env: CloBind[]; hit: boolean; sub?: Map<number,
+  HTerm> };
 
 function clo_book(roots: Name[]): void {
   const todo = [...roots];
@@ -2092,7 +2094,8 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
       go(s.f, T), s.s);
   }
   if (s.$ !== "App") {
-    return Bend.term_lower(s, d);
+    return s.$ === "Var" && c.sub?.has(s.i) ? go(c.sub.get(s.i)!, T)
+      : Bend.term_lower(s, d);
   }
   const apps: Of<"App">[] = [];
   let h: HTerm = s;
@@ -2106,7 +2109,10 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
       U = h.T;
     }
   }
-  const all = apps.map((a) => a.x);
+  const all = apps.map((a) => {
+    const x = term_strip(a.x);
+    return x.$ === "Var" && c.sub?.get(x.i) || a.x;
+  });
   if (h.$ === "Lam") {
     // a lambda applied in place
     c.hit = true;
@@ -2158,9 +2164,17 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
       Bend.Ctr(vs[at.indexOf(i)], []), doms[i][2]) : a);
     const tree = (j: number, vs: Name[]): Bend.LTerm | null => {
       if (j === sp.length) {
+        // in its arm the other arguments see each split variable fixed
+        // (bitonic's warp(sa, sb, s) under flow's split on s)
         const xs = combo(vs);
         const g = clo_site(c, k, xs, [...is, ...at], d);
-        return g && Bend.Ann(call(g, xs), Bend.term_lower(T!, d));
+        const was = c.sub;
+        c.sub = new Map(was);
+        at.forEach((i, j) => c.sub!.set((term_strip(all[i]) as Of<"Var">).i,
+          xs[i]));
+        const r = g && Bend.Ann(call(g, xs), Bend.term_lower(T!, d));
+        c.sub = was;
+        return r;
       }
       const ks = sp[j][1];
       const arms = ks.map((kk) => tree(j + 1, [...vs, kk]));
@@ -2440,6 +2454,9 @@ function file_new(book: Bend.Book, js: boolean) {
     js,
     bangs: new Set<Name>(),
     sites: new Map<Name, number>(),
+    // the def of each site of a def (the closure pass's copies of one def
+    // name the def they copy)
+    froms: new Map<Name, Name[]>(),
     srcs: new Map<Name, Set<Name> | null>(),
     loops: new Map<Name, Name[]>(),
     flats: new Map<Name, boolean>(),
@@ -2569,6 +2586,7 @@ function file_book(roots: Name[]): void {
           src_add(s.k);
           [s.k, d + " " + s.k].forEach((k) =>
             FL.sites.set(k, (FL.sites.get(k) ?? 0) + 1));
+          FL.froms.set(s.k, [...FL.froms.get(s.k) ?? [], d]);
         }
       }
       const ck = term_spine(s);
@@ -2582,7 +2600,8 @@ function file_book(roots: Name[]): void {
     FL.srcs.set(d, flat ? deps : null);
   }
   if ([...own].filter(def_fix).length > 0) {
-    [FL.sites, FL.loops, FL.flats, FL.inner, FL.nests].forEach((m) => m.clear());
+    [FL.sites, FL.froms, FL.loops, FL.flats, FL.inner, FL.nests].forEach((m) =>
+      m.clear());
     file_book(roots);
   }
 }
@@ -3660,8 +3679,14 @@ function emit_spin(sc: Scope, ck: Spine): Val {
     const big = (d: Name): boolean => term_any(fun_of(d).h!, (y) =>
       ++n > HOT_SIZE || y.$ === "Ref" && y.k !== d && !intr_of(y.k)
         && flat_of(y.k) && big(y.k));
+    // a spin of one site before the closure pass copied its caller, one
+    // site per copy now: clang inlined it there (bitonic's warp_zip under
+    // the copies of warp, called out of line: +23% instructions)
+    const ds = FL.froms.get(k) ?? [];
     const hot = loop_of(sc.def).length > 0 && loop_of(k).length === 0
       && FL.sites.get(k)! > 1 && memo(FL.bigs, k, () => big(k))
+      || ds.length > 1 && new Set(ds).size === ds.length && new Set(ds.map((d) =>
+        FL.clo_of.get(d)?.src ?? d)).size === 1
       || nest_of(k) === 1
       && (loop_of(sc.def).length > 0 || inner_of().has(sc.def)) ? "HOT " : "";
     emit_lanes(sc, k, ws, ls, o);
