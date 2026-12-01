@@ -1211,7 +1211,7 @@ function file_new(book: Bend.Book, js: boolean) {
     flats: new Map<Name, boolean>(),
     funs: new Map<Name, Fun>(),
     nodes: new Map<Name, Lay>(),
-    packs: new Map<Name, { n: number; at: number[][] } | null>(),
+    packs: new Map<Name, { n: number; at: number[][]; raw: number } | null>(),
     fixed: new Set<Name>(),
     lays: new Map<string, Lay>(),
     teles: new Map<HTerm, { doms: Dom[]; ret: HTerm }>(),
@@ -1512,7 +1512,8 @@ function node_fields(sc: Scope, t: string, r: string | null, k: Name,
   const ws = emit_hold(sc, node.ks.map((_, j) => {
     const [q, s, b] = pk?.at[j] ?? [j, 0, 64];
     const w = taken ? `${fb}[${q}]` : `e.mem[${sp} + ${q}]`;
-    return b > 32 ? w : `(u32)(${w} >> ${s})${b < 32 ? ` & ${2 ** b - 1}u` : ""}`;
+    return b > 32 ? w
+      : `(u32)(${w} >> ${s})${b < 32 ? ` & ${2 ** b - 1}u` : ""}`;
   }), "f", node.ks);
   const spare = { cls: cls_fit(n), name: sp, taken };
   if (r === null && tail) {
@@ -2809,7 +2810,8 @@ function c_header(segs: Seg[], clos: string[]): string {
     cids.set(k, [n > WIDE ? 240 + Math.log2(n) : n, d, raw]);
   for (const k of FL.srcs.keys()) {
     for (const c of (tld_of(k) as Bend.ADT).c ?? []) {
-      const lay = lay_node(c.k), pk = node_pack(c.k), n = pk?.n ?? lay.ks.length;
+      const lay = lay_node(c.k), pk = node_pack(c.k);
+      const n = pk?.n ?? lay.ks.length;
       const at = lay_holds(tele_unbind(c.T).ret, lay, k).ks.lastIndexOf("box");
       const raw = pk?.raw ?? 0;
       cid(c.k, n, at < 0 ? 0 : n - raw - 1 - (pk?.at[at][0] ?? at), raw);
