@@ -1110,10 +1110,10 @@ function flat_of(k: Name): boolean {
 // ===
 
 // A call of a def on closed arguments (no variable in them) runs at compile
-// time, on the checker's evaluator (term_wnf) with CF_FUEL def unfoldings (CF_ALL in
-// a program), and becomes its value when that is a constant of at most
-// CF_SIZE nodes: Nats, U32s, strings and other constructors, no F32, no
-// function, no Array. Nothing that reaches an @unsafe def is run: its
+// time, on the checker's evaluator (term_wnf) with CF_FUEL def unfoldings
+// (CF_ALL in a program), and becomes its value when that is a constant of
+// at most CF_SIZE nodes: Nats, U32s, strings and other constructors, no
+// F32, no function, no Array. Nothing that reaches an @unsafe def is run: its
 // copies of an Array alias at run time (tests/run/array_lent). A call whose
 // one open argument calls a def that answers a closed constant from every
 // arm of its match (word(k) in textstats) calls a copy of that def whose
@@ -1274,8 +1274,8 @@ function cf_call(t: any): any | null {
     kf = e ? `${g.k}~lit${FL.cfk.size}` : null;
     FL.cfk.set(key, kf);
     if (e) {
-      FL.made[kf!] = { ...gd!, T: Bend.term_higher(cf_ret(Bend.term_lower(gd!.T),
-        t.T)), v: Bend.term_higher(e), e };
+      FL.made[kf!] = { ...gd!, T: Bend.term_higher(cf_ret(
+        Bend.term_lower(gd!.T), t.T)), v: Bend.term_higher(e), e };
     }
   }
   return kf && cf_swap(m.xs[j], -1, null, kf, t.T);
@@ -1313,7 +1313,7 @@ function cf_eval(t: any): any | null {
       return s.$ === "Lit" && s.k === "U32" ? s.v : null;
     }
     let [w, v] = [wnf(s.x[0]), 0];
-    for (let i = 0; i < 32; i++, w = wnf(w.x[1])) {
+    for (let i = 0; i < 32; i++, w = wnf((w as Of<"Ctr">).x[1])) {
       const b = w.$ === "Ctr" && w.k === "WCon" ? wnf(w.x[0]) : null;
       if (b?.$ !== "Ctr" || (b.k !== "True" && b.k !== "False")) {
         return null;
@@ -1340,7 +1340,8 @@ function cf_eval(t: any): any | null {
         k++;
       }
       k += s.$ === "Lit" && s.k === "Nat" ? s.v : 0;
-      return (s.$ === "Lit" && s.k === "Nat") || (s.$ === "Ctr" && s.k === "Zero")
+      return (s.$ === "Lit" && s.k === "Nat")
+        || (s.$ === "Ctr" && s.k === "Zero")
         ? k < 2 ** 48 ? Bend.Lit("Nat", k) : null : null;
     }
     if (s.k === "SCon" || s.k === "SNil") {
@@ -1390,7 +1391,8 @@ const CF_ARITH: Record<Name, string> = {
 
 function cf_low(t: any): number {
   const sk = (t: any): string => t.$ === "Ann" ? sk(t.x)
-    : t.$ === "Lam" ? "\\" + sk(t.f) : t.$ === "Mat" ? `${t.k}(${sk(t.h)},${sk(t.m)})`
+    : t.$ === "Lam" ? "\\" + sk(t.f)
+    : t.$ === "Mat" ? `${t.k}(${sk(t.h)},${sk(t.m)})`
     : t.$ === "App" ? `(${sk(t.f)} ${sk(t.x)})` : t.$ === "Var" ? `${t.i}`
     : t.$ === "Ref" ? t.k : t.$ === "Lit" ? t.k + t.v : t.$ === "Efq" ? "!"
     : t.$ === "Ctr" ? `${t.k}(${t.x.map(sk)})` : "?";
@@ -1407,11 +1409,12 @@ function cf_low(t: any): number {
       return t.k === "Nat" ? [BigInt(t.v), 0n] : null;
     }
     if (t.$ === "Ctr" && (t.k === "Zero" || t.k === "Succ")) {
-      const r = t.k === "Zero" ? [0n, 0n] as [bigint, bigint] : go(t.x[0], deep);
+      const r = t.k === "Zero" ? [0n, 0n] as [bigint, bigint]
+        : go(t.x[0], deep);
       return r && [r[0] + BigInt(t.k === "Succ"), r[1]];
     }
     const m = deep < 16 ? cf_spine(t) : null;
-    const d = m && tld_of(m.k) as Bend.Def;
+    const d = (m && tld_of(m.k)) as Bend.Def;
     if (m && m.xs.length === 0 && d.e && !d.u) {
       nodes += cf_nodes(d);
       const r = go(d.e, deep + 1);
