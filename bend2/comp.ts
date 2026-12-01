@@ -2452,7 +2452,8 @@ function fork_lazy(k1: [Scope, Seg["frame"], [Of<"Var">, Bind][], Val, HTerm[]],
   const ls = [...ws.uses].filter(([q]) => q === p).flatMap(([, b]) =>
     b.val.ws);
   if (ls.length !== n) {
-    die(`lazy fork: ${ls.length} words where the first continuation keeps ${n}`);
+    die(`lazy fork: ${ls.length} words where the first continuation keeps ${
+      n}`);
   }
   const rw = fun_of(c.k!).ret.ks.length;
   file_push(ws, ...n > 0 ? [`WL_ROOM(${n});`,
@@ -2503,7 +2504,8 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
   // itself tests nothing.
   const lazy = !FL.js && calls.length === 2 && !calls.some((c) => c.b);
   const sname = lazy ? seg_name("s") : "";
-  let k1: [Scope, Seg["frame"], [Of<"Var">, Bind][], Val, HTerm[]] | null = null;
+  let k1: [Scope, Seg["frame"], [Of<"Var">, Bind][], Val, HTerm[]] | null =
+    null;
   calls.forEach((c, i) => {
     const cargs = emit_args({ ...sc, rest: [chain[i]] }, c)
       .flatMap((v) => v.ws);
@@ -3374,7 +3376,9 @@ using namespace metal;
 #else
 #define WL_FKNOTE(N, S, K, D) \
   ((seq & FK_SEQ) ? fk_note(e, sp + (N), S, K, D, FK_WIN(N)) : (K))
-#define WL_FKPASS(K)    fk_drop(e); __attribute__((musttail)) return WL_##K(WL_ALL)
+#define WL_FKPASS(K) \
+  fk_drop(e); \
+  __attribute__((musttail)) return WL_##K(WL_ALL)
 #define WL_FKWAIT       fk_wait(e, sp)
 #define WL_FKFREE(V)    heap_free(e, cls_fit(fid_arity(FID(Fk~fut)) + 2), \
   (u64)((V) - e.mem))
