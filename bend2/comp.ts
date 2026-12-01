@@ -2780,8 +2780,10 @@ function c_header(segs: Seg[], clos: string[]): string {
   `#define WL_LAST(X) switch (war) { ${reg("case #: r# = (X); break;")} }`,
   `#define WL_SAVE(V) ${reg("(V)[#] = r#;", resw)}`,
   `#define WL_TAKE(V) ${reg("r# = (V)[#];", resw)}`,
-  `#define WL_PUT(V, N) do { ${reg("if ((N) <= #) break; (V)[#] = r#;")} } while (0);`,
-  `#define WL_GET(V, N) do { ${reg("if ((N) <= #) break; r# = (V)[#];")} } while (0);`,
+  `#define WL_PUT(V, N) do { ${reg("if ((N) <= #) break; (V)[#] = r#;")
+    } } while (0);`,
+  `#define WL_GET(V, N) do { ${reg("if ((N) <= #) break; r# = (V)[#];")
+    } } while (0);`,
   `#define WL_REGS ${n}`,
   `#define WL_SIG Env e, DEV Term* sp, u32 seq, u32 rn, Term ${ws.join(
     ", Term ")}`, `#define WL_ALL e, sp, seq, rn, ${ws.join(", ")}`,
@@ -2839,8 +2841,8 @@ export function compile_book(book: Bend.Book): string {
     ds.forEach((d) => grp.set(d.fid, g));
     n += ds.length;
     for (const d of [...ds].reverse()) {
-      todo.push(...[...d.refs].sort((x, y) => Number(unit.get(y) === unit.get(f))
-        - Number(unit.get(x) === unit.get(f))));
+      const same = (x: string) => Number(unit.get(x) === unit.get(f));
+      todo.push(...[...d.refs].sort((x, y) => same(y) - same(x)));
     }
   }
   const text = segs.map((seg) => {
@@ -2848,20 +2850,22 @@ export function compile_book(book: Bend.Book): string {
       "WL_OPEN", ...seg.spin ? ["WL_SPIN", ...seg.lines, "WL_SPUN"]
         : seg.lines], 2), "  }}"].join("\n");
     if (parted && dev.has(seg.fid)) {
-      const pt = memo(parts, grp.get(seg.fid)!, () => [0, []]);
+      const pt = memo(parts, grp.get(seg.fid)!,
+        (): [number, string[]] => [0, []]);
       pt[0] = Math.max(pt[0], take(seg), seg.ret.ks.length,
         ...[...seg.refs].map((r) => take(fids.get(r))));
       pt[1].push(out);
     }
     return dev.has(seg.fid) && !parted ? out : `#if !DEVICE\n${out}\n#endif`;
   }).join("\n\n");
+  const grps = segs.map((s) => grp.get(s.fid) ?? 65535).join(", ");
+  const cases = [...parts.keys()].map((p) =>
+    `\n  case ${p}: return wl_part_${p}(e, w);`).join("");
   const hops = [...parts].map(([p, [n, cs]]) => [`WL_PART(${p}, ${n})`, ...cs,
-    `WL_TRAP(${n})`].join("\n")).concat(`CONSTV u16 WL_GRP[] = { ${segs.map((s) =>
-    grp.get(s.fid) ?? 65535).join(", ")} };
+    `WL_TRAP(${n})`].join("\n")).concat(`CONSTV u16 WL_GRP[] = { ${grps} };
 
 static Term wl_hop(Env e, THR Wl* w) {
-  switch (w->fid < ${segs.length} ? WL_GRP[w->fid] : 65535) {${[...parts.keys()].map((p) => `
-  case ${p}: return wl_part_${p}(e, w);`).join("")}
+  switch (w->fid < ${segs.length} ? WL_GRP[w->fid] : 65535) {${cases}
   }
   err_post(e.mem, ERR_FIDS);
   return 0;
