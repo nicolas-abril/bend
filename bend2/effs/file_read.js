@@ -6,19 +6,20 @@
 // a caller that asked for n bytes gets n unless the file ends first; a
 // line stops after its '\n', read a byte at a time so nothing past it
 // leaves the file. An error after some bytes answers them (a pipe has
-// already given them up). readvSync makes the syscall even for 0 bytes
-// (Bun's readSync skips it), so a 0-byte read of a bad handle fails as C
-// does, and it needs no bun:ffi, which node lacks.
+// already given them up). Bun's readSync skips the syscall for 0 bytes,
+// so a 0-byte read goes through readvSync and fails on a bad handle as C
+// does; neither needs bun:ffi, which node lacks.
 // max is a cap, not a size: the buffer starts at what a regular file holds
-// (one byte more, to see its end) or 64 KiB, and doubles up to max as bytes
-// arrive, so a read capped far above the file commits only what it reads
-// (#1983). A line stops early, so it starts at 64 KiB whatever the file.
-function file_read_room(fs, file, len, line) {
+// past the given offset (one byte more, to see its end) or 64 KiB. It doubles
+// up to max as bytes arrive, so a read capped far above the available data
+// commits only what it reads (#1983). A line starts at 64 KiB whatever the file.
+function file_read_room(fs, file, len, line, offset) {
   let room = 65536;
   try {
-    const st = line ? null : fs.fstatSync(file);
+    // A cap within room already determines the buffer size.
+    const st = line || len <= room ? null : fs.fstatSync(file);
     if (st?.isFile()) {
-      room = Math.max(room, st.size + 1);
+      room = Math.max(room, st.size - (offset ?? 0) + 1);
     }
   } catch {}
   return Math.max(Math.min(len, room), 1);
@@ -27,7 +28,7 @@ function file_read_room(fs, file, len, line) {
 function file_read_with(file, max, offset, pack, line = false) {
   const fs = require("fs");
   const len = Math.min(max, 2147483647);
-  let b = new Uint8Array(file_read_room(fs, file, len, line));
+  let b = new Uint8Array(file_read_room(fs, file, len, line, offset));
   let got = 0;
   do {
     if (got === b.length) {
@@ -38,8 +39,9 @@ function file_read_with(file, max, offset, pack, line = false) {
     const want = line && got < len ? 1 : Math.min(b.length, len) - got;
     let n;
     try {
-      n = fs.readvSync(file, [b.subarray(got, got + want)],
-        offset === null ? null : offset + got);
+      const at = offset === null ? null : offset + got;
+      n = want === 0 ? fs.readvSync(file, [b.subarray(0, 0)], at)
+        : fs.readSync(file, b, got, want, at);
     } catch (e) {
       // libuv retries EINTR for most calls, but not for read
       if (Math.abs(e.errno) === 4) {
