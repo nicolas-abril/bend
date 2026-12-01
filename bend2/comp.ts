@@ -2285,6 +2285,22 @@ function def_fix(k: Name): boolean {
   return true;
 }
 
+// The argument lists of the calls of def d in the lowered term e.
+function clo_calls(e: any, d: Name): any[][] {
+  const out: any[][] = [];
+  cf_walk(e, (t) => {
+    const xs: any[] = [];
+    let s = t;
+    for (; s.$ === "Ann" || s.$ === "App"; s = s.$ === "Ann" ? s.x : s.f) {
+      s.$ === "App" && xs.unshift(s.x);
+    }
+    s.$ === "Ref" && s.k === d && xs.length === (tld_of(d) as Bend.Def).n
+      && out.push(xs);
+    return null;
+  });
+  return out;
+}
+
 // Fold
 // ===
 
@@ -2339,8 +2355,8 @@ function cf_body(k: Name): HTerm {
   return FL.funs.get(k)?.h ?? FL.cfh.get(k) ?? Bend.term_higher(tld.e!);
 }
 
-function cf_walk(t: any): any {
-  const r = t.$ === "Ann" ? cf_call(t) : null;
+function cf_walk(t: any, call: (t: any) => any = cf_call): any {
+  const r = t.$ === "Ann" ? call(t) : null;
   let out = r ?? t;
   const put = (j: string, v: any) => {
     if (v !== out[j]) {
@@ -2351,10 +2367,10 @@ function cf_walk(t: any): any {
   for (const j of ["f", "x", "h", "m", "v"]) {
     const y = out[j];
     if (Array.isArray(y)) {
-      const vs = y.map(cf_walk);
+      const vs = y.map((v: any) => cf_walk(v, call));
       vs.some((v, i) => v !== y[i]) && put(j, vs);
     } else if (y && typeof y === "object" && y.$) {
-      put(j, cf_walk(y));
+      put(j, cf_walk(y, call));
     }
   }
   return out;
@@ -2634,10 +2650,14 @@ const CLO_MAX = 64;
 const CLO_SIZE = 4096;
 const CLO_GROW = 16384;
 const CLO_FAIL = { clo: true };
+const CLO_VAL = 16;
+const CLO_SPLIT = 4;
 
 type CloBind = { k: Name; q: Bend.Quant; A: HTerm | null };
 
-type CloDef = { d: Name; env: CloBind[]; hit: boolean };
+// sub: the constructor a split fixed a variable (by level) to, in its arm
+type CloDef = { d: Name; env: CloBind[]; hit: boolean; sub?: Map<number,
+  HTerm> };
 
 function clo_book(roots: Name[]): void {
   const todo = [...roots];
@@ -2651,10 +2671,10 @@ function clo_book(roots: Name[]): void {
     }
     seen.add(k);
     const f = fun_of(k);
-    // a body with no lambda in a call is not walked
+    // a body with no lambda nor constant in a call is not walked
     const strip = (t: any): any => t.$ === "Ann" ? strip(t.x) : t;
     if (tld.e && !lt_any(tld.e, (t) => t.$ === "App"
-      && (strip(t.f).$ === "Lam" || strip(t.x).$ === "Lam"))) {
+      && (strip(t.f).$ === "Lam" || "Lam Lit Ctr".includes(strip(t.x).$)))) {
       clo_refs(tld.e, todo);
       continue;
     }
@@ -2744,7 +2764,8 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
       go(s.f, T), s.s);
   }
   if (s.$ !== "App") {
-    return Bend.term_lower(s, d);
+    return s.$ === "Var" && c.sub?.has(s.i) ? go(c.sub.get(s.i)!, T)
+      : Bend.term_lower(s, d);
   }
   const apps: Of<"App">[] = [];
   let h: HTerm = s;
@@ -2758,7 +2779,10 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
       U = h.T;
     }
   }
-  const all = apps.map((a) => a.x);
+  const all = apps.map((a) => {
+    const x = term_strip(a.x);
+    return x.$ === "Var" && c.sub?.get(x.i) || a.x;
+  });
   if (h.$ === "Lam") {
     // a lambda applied in place
     c.hit = true;
@@ -2775,17 +2799,146 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
   const doms = done_live(tld) && !def_foreign(tld) && !intr_of(k)
     && all.length === fun_of(k).n ? tele_unbind(tld.T).doms : [];
   const is = all.flatMap((a, i) => doms[i] && i < tld.n && dom_live(doms[i])
-    && Bend.term_strip(a).$ === "Lam" && Bend.tele_open(FL.book, doms[i][2])
-    ? [i] : []);
-  const g = is.length > 0 ? clo_site(c, k, all, is, d) : null;
+    && clo_known(a, doms[i]) ? [i] : []);
+  const lam = is.filter((i) => Bend.term_strip(all[i]).$ === "Lam");
+  // the call of g's copy, its captures first
+  const call = (g: { k: Name; cs: number[]; ks: number[] }, xs: HTerm[],
+    n = d) => [...g.cs.map((l): Bend.LTerm => Bend.Ann(Bend.Var(c.env[l].k, l),
+    Bend.term_lower(c.env[l].A!, n))), ...xs.filter((_, i) => !g.ks.includes(
+      i)).map((a) => go(a, null, n))].reduce<Bend.LTerm>((f, x) =>
+      Bend.App(f, x), Bend.Ref(g.k));
+  // A variable of a field-less enum (Bool) k's recursion passes on as it is
+  // splits the call: a match on it calls a copy of k per constructor, each
+  // fixed to it (#51's flag split, here as terms); so does a record (one
+  // constructor, no parameters) of such fields, taken apart first: tar's
+  // level settings cf, whose slow and fast pick its matcher. Its copies
+  // made, k's calls in them pass the constant again. At most CLO_SPLIT ways.
+  // A pick: the argument, its field (-1: itself), the constructors.
+  type Pick = [number, number, Name[]];
+  const pk = (i: number, f: number, A: HTerm): Pick[] => {
+    const ks = clo_enum(A);
+    return ks.length > 0 ? [[i, f, ks]] : [];
+  };
+  const vars = T ? all.flatMap((a, i) => doms[i] && i < tld.n && !is.includes(
+    i) && dom_live(doms[i]) && term_strip(a).$ === "Var" ? [i] : []) : [];
+  const en = vars.flatMap((i) => pk(i, -1, doms[i][2]));
+  const recs = vars.flatMap((i) => {
+    const t = ty_adt(doms[i][2]), adt = t && tld_of(t.k);
+    const ctr = adt?.$ === "ADT" && adt.n === 0 && adt.c.length === 1
+      ? adt.c[0] : null, fs = ctr ? ctr_tail(ctr) : [];
+    const ps = fs.length === ctr?.n ? fs.flatMap(([, , F], f) =>
+      pk(i, f, F)) : [];
+    return ps.length > 0 ? [ps] : [];
+  });
+  // a record, else all the variables at once, else each alone: a variable
+  // the recursion changes (double.at's yes beside its odd) fails the copies
+  for (const ps of [...recs, en, ...en.length > 1 ? en.map((p) => [p]) : []]) {
+    const r = clo_split(ps);
+    if (r) {
+      c.hit = true;
+      return r;
+    }
+  }
+  function clo_split(ps: Pick[]): Bend.LTerm | null {
+    if (ps.length === 0 || ps.reduce((n, p) => n * p[2].length, 1)
+      > CLO_SPLIT) {
+      return null;
+    }
+    const ri = ps[0][1] < 0 ? -1 : ps[0][0], A = ri < 0 ? null : doms[ri][2];
+    const ctr = A && (tld_of(ty_adt(A)!.k) as Bend.ADT).c[0];
+    const fs = ctr ? ctr_tail(ctr) : [], n = d + fs.length;
+    fs.forEach(([q, f, F], j) => c.env[d + j] = { k: f, q, A: F });
+    const at = (x: number, f: number) => ps.findIndex(([i, g]) => i === x
+      && g === f);
+    const tree = (j: number, vs: Name[]): Bend.LTerm | null => {
+      if (j === ps.length) {
+        const fix = (x: number, F: HTerm, f = -1): HTerm => Bend.Ann(Bend.Ctr(
+          vs[at(x, f)], []), F);
+        const xs = all.map((a, x) => x === ri ? Bend.Ann(Bend.Ctr(ctr!.k,
+          fs.map(([, f, F], m): HTerm => at(x, m) >= 0 ? fix(x, F, m)
+            : Bend.Var(f, d + m))), A!) : at(x, -1) >= 0 ? fix(x, doms[x][2])
+          : a);
+        const g = clo_site(c, k, xs, [...is, ...new Set(ps.map(([i]) => i))],
+          n);
+        // in its arm the other arguments see each split variable fixed
+        // (bitonic's warp(sa, sb, s) under flow's split on s)
+        const was = c.sub;
+        c.sub = new Map(was);
+        ps.forEach(([i]) => c.sub!.set((term_strip(all[i]) as Of<"Var">).i,
+          xs[i]));
+        const r = g && Bend.Ann(call(g, xs, n), Bend.term_lower(T!, n));
+        c.sub = was;
+        return r;
+      }
+      const [i, f, ks] = ps[j];
+      const arms = ks.map((kk) => tree(j + 1, [...vs, kk]));
+      return arms.some((x) => x === null) ? null : Bend.Ann(Bend.App(Bend.Ann(
+        ks.reduceRight<Bend.LTerm>((m, kk, x) => Bend.Mat(kk, arms[x]!, m),
+          Bend.Efq()), Bend.All(Bend.Many(), "x", n, Bend.term_lower(f < 0
+          ? doms[i][2] : fs[f][2], n), Bend.term_lower(T!, n + 1))), f < 0
+        ? go(all[i], null, n) : Bend.Var(fs[f][1], d + f)), Bend.term_lower(T!,
+        n));
+    };
+    const r = tree(0, []);
+    // a record's fields bound in turn, the split below them
+    return !r || ri < 0 ? r : Bend.Ann(Bend.App(Bend.Ann(Bend.Mat(ctr!.k,
+      Bend.Ann(fs.reduceRight((b: Bend.LTerm, [, f], j) => Bend.Lam(f, d + j,
+        b), r), fs.reduceRight((b: Bend.LTerm, [q, f, F], j) => Bend.All(q, f,
+        d + j, Bend.term_lower(F, d + j), b), Bend.term_lower(T!, n))),
+      Bend.Efq()), Bend.All(Bend.Many(), "x", d, Bend.term_lower(A!, d),
+      Bend.term_lower(T!, d + 1))), go(all[ri])), Bend.term_lower(T!, d));
+  }
+  // all the known arguments, else the lambdas, else each alone: coins'
+  // ways(False, amount, kp, 0n) has no copy for its False (the recursion
+  // changes it), but d's 0n alone is the copy its sibling call made; held
+  // to the original, copy and original called each other (+143% cycles)
+  let g: ReturnType<typeof clo_site> = null;
+  for (const x of [is, lam, ...is.length > 1 ? is.map((i) => [i]) : []]) {
+    if (x.length > 0 && (x === is || x.length < is.length)
+      && (g = clo_site(c, k, all, x, d))) {
+      break;
+    }
+  }
   if (g === null) {
     return Bend.App(go(s.f), go(s.x), s.s);
   }
   c.hit = true;
-  return [...g.cs.map((l) => Bend.Ann(Bend.Var(c.env[l].k, l),
-    Bend.term_lower(c.env[l].A!, d))), ...all.filter((_, i) =>
-    !g.ks.includes(i)).map((a) => go(a))].reduce((f: Bend.LTerm, x) =>
-    Bend.App(f, x), Bend.Ref(g.k));
+  return call(g, all);
+}
+
+// A datatype of field-less constructors, at most CLO_SPLIT: those
+// constructors (none for any other type).
+function clo_enum(A: HTerm): Name[] {
+  const t = ty_adt(A), tld = t && tld_of(t.k);
+  return tld?.$ !== "ADT" || tld.c.length > CLO_SPLIT || tld.c.some((c) =>
+    c.n !== 0) ? [] : tld.c.map((c) => c.k);
+}
+
+// A call's argument that a copy of its def holds in place of its parameter:
+// a source lambda for a function, a constant (clo_val), or a constructor
+// of constants and variables, its variables the copy's captures.
+function clo_known(a: HTerm, dom: Dom): boolean {
+  const x = term_strip(a);
+  return x.$ === "Lam" ? !!Bend.tele_open(FL.book, dom[2]) : clo_val(a)
+    || x.$ === "Ctr" && x.x.some((y) => clo_val(y)) && x.x.every((y) =>
+      clo_val(y) || term_strip(y).$ === "Var");
+}
+
+// A constant: a Nat or U32 literal, or a constructor whose fields are
+// constants, CLO_VAL nodes at most.
+function clo_val(a: HTerm, n = { left: CLO_VAL }): boolean {
+  const x = term_strip(a);
+  return --n.left >= 0 && (x.$ === "Lit" && (x.k === "Nat" || x.k === "U32")
+    || x.$ === "Ctr" && x.k in FL.book.ctrs && x.x.every((y) => clo_val(y, n)));
+}
+
+// A known value's constructor and fields, for a match on it: a Nat literal
+// is Zero or Succ of the one below it.
+function clo_ctr(v: HTerm | null): { k: Name; xs: HTerm[] } | null {
+  const x = v && term_strip(v);
+  return !x ? null : x.$ === "Lit" && x.k === "Nat" ? { k: x.v ? "Succ"
+    : "Zero", xs: x.v ? [Bend.Ann(Bend.Lit("Nat", x.v - 1), Bend.Ref("Nat"))]
+    : [] } : x.$ === "Ctr" ? { k: x.k, xs: x.x } : null;
 }
 
 // The copy of k for the lambdas at is, made if new: its name and the levels
@@ -2845,7 +2998,8 @@ function clo_site(c: CloDef, k: Name, all: HTerm[], is: number[], d: number):
     mine.set(key, (mine.size + 1) * clo_size(k) > CLO_GROW
       || mine.size >= CLO_MAX || grows(c.d)
       || clo_size(k) > CLO_SIZE ? null
-      : clo_make(c, k, ks, xs, cs, qs, tys, n));
+      : clo_make(c, k, ks, xs, cs, qs, tys, n, is.filter((i) =>
+        Bend.term_strip(all[i]).$ !== "Lam")));
   }
   const g = mine.get(key);
   return g ? { k: g, cs, ks } : null;
@@ -2879,8 +3033,8 @@ function clo_size(k: Name): number {
 // k's body and type are lowered and raised again first: a cell's levels
 // are its def's, and the copy's are not.
 function clo_make(c: CloDef, k: Name, ks: number[], xs: Bend.LTerm[],
-  cs: number[], qs: boolean[], tys: Map<number, Bend.LTerm>, n: number):
-  Name | null {
+  cs: number[], qs: boolean[], tys: Map<number, Bend.LTerm>, n: number,
+  vs: number[] = []): Name | null {
   const tld = tld_of(k) as Bend.Def;
   const f = fun_of(k);
   const [h, T0] = [f.h!, tld.T].map((t) =>
@@ -2902,6 +3056,20 @@ function clo_make(c: CloDef, k: Name, ks: number[], xs: Bend.LTerm[],
       (env) => clo_tele(T0, left(env)));
     const e = Bend.term_lower(Bend.Ann(caps<HTerm>((b, _q, _A, B) =>
       Bend.Lam(b.k, 0, B), (env) => clo_rm(h, left(env))), T));
+    // a constant the copy's own calls of k all pass again, so the copy calls
+    // only itself: not a count the recursion steps (binom's n 27, which
+    // would unroll), nor a copy and k calling each other (coins' neg false:
+    // +137% cycles, its accumulator loop split between two defs)
+    // variables by capture place: the copy's at levels 0.., k's call's at cs
+    const bare = (t: any): any => t?.$ === "Ann" ? bare(t.x) : t;
+    const key = (t: any, at: (l: number) => number) => JSON.stringify(bare(t),
+      (j, v) => j === "s" ? undefined : v?.$ === "Var" ? "$" + at(v.i)
+        : bare(v));
+    const ys = vs.length > 0 ? clo_calls(e, k) : [];
+    if (vs.length > 0 && (ys.length === 0 || ys.some((y) => vs.some((i) =>
+      key(y[i], (l) => l) !== key(xs[ks.indexOf(i)], (l) => cs.indexOf(l)))))) {
+      clo_fail();
+    }
     FL.made[g] = { $: "Def", n: cs.length + tld.n - ks.length, x: 0, T,
       v: Bend.term_higher(e), e, u: tld.u || tld_of(c.d).u };
   } catch (x) {
@@ -2924,12 +3092,15 @@ function clo_tele(T: HTerm, left: (HTerm | null)[]): HTerm {
     a.i, a.A, (x: HTerm) => clo_tele(a.B(x), left.slice(1)), a.s);
 }
 
-// A def's body, its parameters that left holds a value for bound to it.
+// A def's body, its parameters that left holds a value for bound to it: a
+// match on a known constructor keeps that constructor's arm, its fields
+// known in turn.
 function clo_rm(t: HTerm, left: (HTerm | null)[]): HTerm {
   if (!left.some((x) => x)) {
     return t;
   }
   const s = Bend.term_force(t);
+  const c = s.$ === "Mat" ? clo_ctr(left[0]) : null;
   return s.$ === "Ann" ? Bend.Ann(clo_rm(s.x, left), clo_tele(s.T, left), s.s)
     : s.$ === "Lam" ? left[0] ? clo_rm(s.f(left[0]), left.slice(1))
       : Bend.Lam(s.k, s.i, (x: HTerm) => clo_rm(s.f(x), left.slice(1)), s.s,
@@ -2937,6 +3108,8 @@ function clo_rm(t: HTerm, left: (HTerm | null)[]): HTerm {
     : s.$ === "Mat" && !left[0] ? Bend.Mat(s.k, clo_rm(s.h, [...Array(
       FL.book.ctrs[s.k].n).fill(null), ...left.slice(1)]), clo_rm(s.m, left),
       s.s)
+    : s.$ === "Mat" && c ? c.k === s.k ? clo_rm(s.h, [...c.xs,
+      ...left.slice(1)]) : clo_rm(s.m, left)
     : s.$ === "Efq" ? s : clo_fail();
 }
 
@@ -3844,6 +4017,9 @@ function file_new(book: Bend.Book, js: boolean) {
     js,
     bangs: new Set<Name>(),
     sites: new Map<Name, number>(),
+    // the def of each site of a def (the closure pass's copies of one def
+    // name the def they copy)
+    froms: new Map<Name, Name[]>(),
     srcs: new Map<Name, Set<Name> | null>(),
     loops: new Map<Name, Name[]>(),
     flats: new Map<Name, boolean>(),
@@ -3995,6 +4171,7 @@ function file_book(roots: Name[]): void {
           src_add(s.k);
           [s.k, d + " " + s.k].forEach((k) =>
             FL.sites.set(k, (FL.sites.get(k) ?? 0) + 1));
+          FL.froms.set(s.k, [...FL.froms.get(s.k) ?? [], d]);
         }
       }
       const ck = term_spine(s);
@@ -4008,7 +4185,8 @@ function file_book(roots: Name[]): void {
     FL.srcs.set(d, flat ? deps : null);
   }
   if (!FL.mprobe && [...own].filter(def_fix).length > 0) {
-    [FL.sites, FL.loops, FL.flats, FL.inner, FL.nests].forEach((m) => m.clear());
+    [FL.sites, FL.froms, FL.loops, FL.flats, FL.inner, FL.nests].forEach((m) =>
+      m.clear());
     file_book(roots);
   }
 }
@@ -5232,10 +5410,16 @@ function emit_spin(sc: Scope, ck: Spine): Val {
     const big = (d: Name): boolean => term_any(fun_of(d).h!, (y) =>
       ++n > HOT_SIZE || y.$ === "Ref" && y.k !== d && !intr_of(y.k)
         && flat_of(y.k) && big(y.k));
+    // a spin of one site before the closure pass copied its caller, one
+    // site per copy now: clang inlined it there (bitonic's warp_zip under
+    // the copies of warp, called out of line: +23% instructions)
+    const ds = FL.froms.get(k) ?? [];
     // a spin called once in the source (but from its own loop) is called
     // from a def and its copy too (grp_defs); clang inlines one with one site
     const hot = loop_of(sc.def).length > 0 && loop_of(k).length === 0
       && FL.sites.get(k)! > 1 && memo(FL.bigs, k, () => big(k))
+      || ds.length > 1 && new Set(ds).size === ds.length
+        && new Set(ds.map((d) => FL.clo_of.get(d)?.src ?? d)).size === 1
       || nest_of(k) === 1
       && (loop_of(sc.def).length > 0 || inner_of().has(sc.def))
       || FL.sites.get(k)!
@@ -6692,10 +6876,58 @@ function set_run(sc: Scope, m: Spine): Val | null {
   return val_new([a], BOX);
 }
 
+// A funnel, (lo >> s) | ((hi << 1) << (31 - s)) or with the << 1 outside,
+// and s and 31 - s both maybe & 31: [lo, hi, both amounts]
+function funnel(m: Spine): HTerm[] | null {
+  const sp = (t: HTerm, k: string) => {
+    const q = term_spine(term_strip(t));
+    return q.t.$ === "Ref" && q.t.k === k ? q.args : null;
+  };
+  const lit = (t: HTerm, v: number) => Bend.u32_from_term(term_strip(t)) === v;
+  const by1 = (t: HTerm) => {
+    const a = sp(t, "U32.shln");
+    return a && nat_peel(a[1]).join() === ",1" ? a[0] : null;
+  };
+  const un = (t: HTerm): [HTerm, boolean] => {
+    const a = sp(t, "U32.and");
+    return a && lit(a[1], 31) ? [term_strip(a[0]), true] : [term_strip(t), false];
+  };
+  for (const [a, b] of [m.args, [...m.args].reverse()]) {
+    const A = sp(a, "U32.shrn");
+    const B = sp(b, "U32.shln");
+    const h = B && by1(B[0]);
+    const x = by1(b);
+    for (const [hi, t] of [h ? [h, B![1]] : [], x && sp(x, "U32.shln") || []]) {
+      const s = A && sp(A[1], "U32.to_nat");
+      const d = t ? sp(t, "U32.to_nat") : null;
+      if (!s || !d) continue;
+      const [v, mv] = un(s[0]);
+      const [w, mw] = un(d[0]);
+      const D = sp(w, "U32.sub");
+      const r = D && term_strip(D[1]);
+      if (v.$ === "Var" && mv === mw && D && lit(D[0], 31)
+        && r?.$ === "Var" && r.k === v.k && r.i === v.i) {
+        return [A![0], hi, A![1], t];
+      }
+    }
+  }
+  return null;
+}
+
 function emit_intr(sc: Scope, k: Name, m: Spine, ty: HTerm | null): Val {
   const run = k === "Array.set" ? set_run(sc, m) : null;
   if (run) {
     return run;
+  }
+  const fun = k === "U32.or" && !FL.js ? funnel(m) : null;
+  if (fun) {
+    // the second amount holds the same s: emitted for its use only
+    const as = emit_each(sc, fun).slice(0, 3).map((v, i) => {
+      const w = val_own(val_to(sc, v,
+        fun_of(i < 2 ? "U32.or" : "U32.shrn").lays[i ? 1 : 0]))[0];
+      return op_bare(fun[i]) ? w : emit_alias(sc, w, "a");
+    });
+    return val_new([`U32_FUN(${as.join(", ")})`], lay_of(ty));
   }
   const steal = k === "Array.set" && place_take(sc, m.args.map(term_strip));
   const bare = ix_site(sc, k, m);
@@ -9489,6 +9721,16 @@ ${SHIMS}
 #endif
 
 #define U32_BIN(a, o, b) ((u64)((u32)(a) o (u32)(b)))
+// b:a >> s's low word (0 from s = 32): one 64-bit shift, one load when a
+// and b are a word pair (a constant s keeps the word funnel: one extr)
+#if DEVICE
+#define U32_K(s) 0
+#else
+#define U32_K(s) __builtin_constant_p(s)
+#endif
+#define U32_FUN(a, b, s) ((u32)(s) >= 32 ? 0ull : U32_K(s) \
+  ? (u64)((u32)(a) >> (u32)(s) | (u32)(b) << 1 << (31 - (u32)(s))) \
+  : (u64)(u32)(((u64)(u32)(b) << 32 | (u32)(a)) >> (u32)(s)))
 
 INLINE u64 u32_pow(u32 a, u64 n) {
   u32 r = 1;
