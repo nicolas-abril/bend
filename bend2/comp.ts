@@ -45,6 +45,8 @@ type Seg = {
   pass?: string;
   // a two-copy spin: the mask-free copy's lines, right after the head
   ix?: number;
+  // a native's result words as its returns put them (null: two differ)
+  puts?: Map<number, string | null>;
 };
 
 type Spine = {
@@ -79,7 +81,14 @@ type Scope = {
   low?: number;
 };
 
-type Spare = { cls: number; name: string; taken: boolean };
+// A spare an owned match left (not taken: read in place) knows its node's
+// constructor and the local each field word was read into (ws, by field).
+// cand: the native call it may go to (spare_pass).
+type Spare = { cls: number; name: string; taken: boolean; k?: Name;
+  ws?: (string | null)[]; cand?: Cand };
+
+type Cand = { tok: number; used: boolean; frees: number;
+  pass: () => [string, string] };
 
 type Native = Record<Name, { intr: string; elim?: string[]; cond?: string }>;
 
@@ -123,7 +132,7 @@ type Dom = [Bend.Quant, Name, HTerm];
 type Unit = { name: string; segs: Seg[]; n: number; lent: Set<string>;
   arrs: Map<string, string[]>; places: Map<string, string[]>;
   lends: [string, string][]; clos: Set<string>; emit: () => void;
-  brd: Set<Name>; kept: boolean };
+  brd: Set<Name>; kept: boolean; cands: Cand[] };
 
 type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 
@@ -987,6 +996,7 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
     return `term_pak(${cid}, ${exprs[0] ?? 0})`;
   }
   const pk = node_pack(k);
+  const fs = exprs;
   exprs = !pk ? exprs : [...Array(pk.n).keys()].map((q) => pk.at.flatMap(
     ([p, s, b], j) => p !== q ? [] : b > 32 ? [exprs[j]] : [`(u64)((u32)(${
       exprs[j]})${b < 32 ? ` & ${2 ** b - 1}u` : ""}) << ${s}`]).join(" | "));
@@ -998,12 +1008,26 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
   }
   const cls = cls_fit(exprs.length);
   const alloc = `heap_alloc(e, ${cls})`;
-  const at = sc.spares.findIndex((s) => s.cls === cls);
+  // A spare of k's own node keeps the words the build passes through (each
+  // field the local read from it, at the same place): they go unwritten.
+  const keep = (s: Spare) => exprs.map((_, q) => !s.taken && s.k === k
+    && !!s.ws && !node_seal(k) && fs.every((x, j) =>
+      (pk ? pk.at[j][0] : j) !== q || (!!x && x === s.ws![j])));
+  const fit = sc.spares.map((s) => s.cls !== cls ? -1
+    : keep(s).filter((b) => b).length);
+  const best = Math.max(...fit);
+  const at = best > 0 ? fit.indexOf(best) : fit.indexOf(0);
   const [s] = at < 0 ? [] : sc.spares.splice(at, 1);
+  if (s?.cand) {
+    s.cand.used = true;
+  }
+  if (!s && sc.seg.native) {
+    fact_add("alc", sc.seg.fid + " " + cls);
+  }
   const got = s?.taken ? `${s.name} >= HEAP_OFF ? ${s.name} : ${alloc}`
     : s?.name ?? alloc;
   return `term_ctr(${cid}, ${node_fill(sc, "nd", got, exprs, node_seal(k),
-    pk?.raw)})`;
+    pk?.raw, s ? keep(s) : [])})`;
 }
 
 function ctr_packed(t: HTerm): boolean {
@@ -3578,6 +3602,8 @@ function file_new(book: Bend.Book, js: boolean) {
     deep: js,
     when: new Map<string, (() => void)[]>(),
     units: new Map<string, Unit>(),
+    pts: new Map<string, number>(),
+    sps: new Map<string, number>(),
     unit: null as Unit | null,
     tabs: new Map<string, number>(),
     lits: new Map<string, number>(),
@@ -3798,8 +3824,59 @@ function cls_fit(words: number): number {
 // =====
 
 function spare_free(sc: Scope, s: Spare): void {
-  file_push(sc,
-    `${s.taken ? "spare_free" : "heap_free"}(e, ${s.cls}, ${s.name});`);
+  if (s.cand) {
+    s.cand.frees += 1;
+  }
+  file_push(sc, `${s.taken ? "spare_free" : "heap_free"}(e, ${s.cls}, ${
+    s.name});${s.cand ? `/*@sf${s.cand.tok}*/` : ""}`);
+}
+
+// A native call is offered a spare the caller holds, of a class the callee
+// (or a native it calls) allocates, if the callee does not loop: a call to a
+// copy of the callee that takes the spare's cell in place of one alloc, told
+// which of its parameter words the cell already holds (for ctr_build's
+// keep). Whether the call takes it is settled when the unit ends: only if
+// every path after the call frees the spare unused (those frees go).
+function spare_cand(sc: Scope, k: Name, name: string, lend: boolean[],
+  ws: string[]): Cand | null {
+  const at = FL.js || loop_of(k).length > 0 ? -1 : sc.spares.findIndex((s) =>
+    !s.taken && !s.cand && fact("alc", name + " " + s.cls));
+  if (at < 0) {
+    return null;
+  }
+  const s = sc.spares[at];
+  const map = s.ws!.map((w) => w === null ? -1 : ws.indexOf(w));
+  const cand: Cand = { tok: FL.unit!.cands.length, used: false, frees: 0,
+    pass: () => [emit_native(sc, k, undefined, lend,
+      { cls: s.cls, k: s.k!, map }), s.name] };
+  FL.unit!.cands.push(cand);
+  sc.spares[at] = { ...s, cand };
+  return cand;
+}
+
+function spare_settle(u: Unit): void {
+  if (u.cands.length === 0) {
+    return;
+  }
+  const go = u.cands.map((c) => !c.used && c.frees > 0 ? c.pass() : null);
+  const tok = /(\w+)\/\*@sp(\d+)\*\/|\/\*@s([af])(\d+)\*\//g;
+  u.segs.forEach((seg) => {
+    seg.lines = seg.lines.flatMap((l) => {
+      if (!l.includes("/*@s")) {
+        return [l];
+      }
+      let drop = false;
+      const x = l.replace(tok, (_, f, p, c, q) => {
+        const g = go[Number(p ?? q)];
+        if (p !== undefined) {
+          return g ? g[0] : f;
+        }
+        drop ||= c === "f" && !!g;
+        return c === "a" && g ? ", " + g[1] : "";
+      });
+      return drop ? [] : [x];
+    });
+  });
 }
 
 function spare_flush(sc: Scope): void {
@@ -3864,10 +3941,11 @@ function seg_open(sc: Scope, name: string, ret: Lay, frame: Seg["frame"],
 // ====
 
 function node_fill(sc: Scope, k: string, alloc: string,
-  exprs: string[], seal = false, raw = 0): string {
+  exprs: string[], seal = false, raw = 0, keep: boolean[] = []): string {
   const nd = name_local(sc, k);
   arr_event(sc, exprs);
   file_push(sc, `u64 ${nd} = ${alloc};`, ...exprs.flatMap((w, j) => w
+    && !keep[j]
     ? [`e.mem[${nd} + ${j}] = ${seal && j < exprs.length - raw
       ? `rfc_seal(e, ${w})` : w};`] : []));
   return nd;
@@ -3911,7 +3989,8 @@ function node_fields(sc: Scope, t: string, r: string | null, k: Name,
     : r === null ? `term_loc(${t})` : `term_peek(e.mem, ${t})`};`);
   const ws = emit_hold(sc, node.ks.map((_, j) => node_word(k, j, (q) =>
     hot ? `${fb}[${q}]` : `e.mem[${sp} + ${q}]`)), "f", node.ks);
-  const spare = { cls: cls_fit(n), name: sp, taken };
+  const spare: Spare = { cls: cls_fit(n), name: sp, taken,
+    ...!taken && { k, ws } };
   if (r === null && tail) {
     sc.spares.push(spare);
   } else if (r === null) {
@@ -4262,8 +4341,9 @@ function unit_emit(u: Unit): void {
   FL.spent.clear();
   FL.unit = Object.assign(u, { segs: [], n: 0, lent: new Set(), lends: [],
     arrs: new Map(), places: new Map(),
-    clos: new Set(), brd: new Set<Name>(), kept: false });
+    clos: new Set(), brd: new Set<Name>(), kept: false, cands: [] });
   u.emit();
+  spare_settle(u);
   FL.unit = null;
 }
 
@@ -4740,6 +4820,9 @@ function emit_put(sc: Scope, dst: Val | null, v: Val): void {
     ws.forEach((x, j) => ix_out(sc, dst.ws[j], x));
   }
   file_push(sc, ...ws.map((w, j) => `${dst?.ws[j] ?? "r" + j} = ${w};`));
+  const puts = sc.seg.puts;
+  ws.forEach((w, j) => puts && dst?.ws[j] === `o[${j}]` && puts.set(j,
+    puts.has(j) && puts.get(j) !== w ? null : w));
   if (dst === null) {
     file_push(sc, `WL_RETN(${ws.length});`);
   }
@@ -4772,6 +4855,16 @@ function emit_spin(sc: Scope, ck: Spine): Val {
     out.ws.forEach((w) => FL.locals.set(w, "o"));
     file_push(sc, `Term ${o}[${out.ws.length}];`);
     const ks = lays.flatMap((l) => l.ks);
+    // a result word the callee returns as its parameter word i, unchanged on
+    // every path, is the argument's own local
+    ret.ks.forEach((kd, j) => {
+      const key = name + " " + j, i = FL.pts.get(key) ?? -1;
+      if (!FL.js && kd !== "box" && i >= 0 && ks[i] === kd
+        && fact("ptd", name) && !fact("npt", key) && FL.locals.has(ws[i])) {
+        out.ws[j] = ws[i];
+      }
+    });
+    const cand = spare_cand(sc, k, name, lend!, ws);
     const xs = ws.flatMap((w, i) => !arr_q(ks[i]) ? [w]
       : [w = emit_alias(sc, w, "a"), arr_loc(sc, w)]);
     let n = 0;
@@ -4783,7 +4876,13 @@ function emit_spin(sc: Scope, ck: Spine): Val {
       || nest_of(k) === 1
       && (loop_of(sc.def).length > 0 || inner_of().has(sc.def)) ? "HOT " : "";
     emit_lanes(sc, k, ws, ls, o);
-    block(sc, `${hot}if (${name}(${["e", o, ...xs].join(", ")}) == 0) {`, () =>
+    const t = cand === null ? "" : String(cand.tok);
+    // a native allocates what its callees do
+    for (let c = 0; sc.seg.native && c < 16; c++) {
+      fact("alc", name + " " + c) && fact_add("alc", sc.seg.fid + " " + c);
+    }
+    block(sc, `${hot}if (${name}${t && `/*@sp${t}*/`}(${["e",
+      o + (t && `/*@sa${t}*/`), ...xs].join(", ")}) == 0) {`, () =>
       file_push(sc, "return 0;"));
   }
   bind_dead(sc, sc.rest,
@@ -5075,18 +5174,43 @@ function def_vals(k: Name, ws: string[][], lend: boolean[] = []): Val[] {
 }
 
 function emit_native(sc: Scope, k: Name, to?: Name,
-  lend: boolean[] = []): string {
-  const key = k + lend.map((l, i) => l ? "~" + i : "").join("");
-  const name = name_id(to ? "lane_" : "spin_", key);
+  lend: boolean[] = [], sp?: { cls: number; k: Name; map: number[] }):
+  string {
+  const base = k + lend.map((l, i) => l ? "~" + i : "").join("");
+  const at = sp ? `@${sp.cls}.${sp.k}.${sp.map.join(".")}` : "";
+  const key = base + at;
+  const name = name_id(to ? "lane_" : "spin_", at ? base + "_s"
+    + memo(FL.sps, key, () => FL.sps.size) : key);
   memo(FL.units, (to ? "lane " : "spin ") + key, (n) => unit_new(n, () => {
     const go = () => {
       // a pass names its words as the last did: what those lent is not its
       FL.unit!.arrs.clear();
       const [sl, vals] = emit_open(k, lend);
       nv_params(k, vals);
-      const seg = Object.assign(sl.seg, { fid: name, native: true, lane: to });
+      const seg = Object.assign(sl.seg, { fid: name, native: true, lane: to,
+        puts: new Map() });
+      const pw = vals.flatMap((v) => v.ws);
+      if (sp) {
+        sl.spares.push({ cls: sp.cls, name: "r_sp", taken: false, k: sp.k,
+          ws: sp.map.map((i) => i < 0 ? null : pw[i]) });
+      }
       emit_body(sl, fun_of(k).h!, tld_of(k).T, vals,
         val_new(seg.ret.ks.map((_, j) => `o[${j}]`), seg.ret));
+      if (sp && seg.spin) {
+        die("a spare passed to a native that loops: " + k);
+      }
+      // result word j is parameter word i on every return (pts); a pass that
+      // finds otherwise, or another i, rules j out for good (npt)
+      fact_add("ptd", name);
+      seg.ret.ks.forEach((_, j) => {
+        const w = seg.puts.get(j), i = w ? pw.indexOf(w) : -1;
+        const at = FL.pts.get(name + " " + j);
+        if (seg.spin || to || i < 0 || (at !== undefined && at !== i)) {
+          fact_add("npt", name + " " + j);
+        } else {
+          FL.pts.set(name + " " + j, i);
+        }
+      });
       return seg;
     };
     const ix: Ix = FL.ix = { forms: new Map(), roles: null, info: new Map(),
@@ -5162,7 +5286,8 @@ function emit_native(sc: Scope, k: Name, to?: Name,
     const far = text.length + 1 >= SPIN_FAR;
     const q = to || !far ? "INLINE"
       : seg.spin && /\bf32_(?:unbox|rewrap)\(/.test(text) ? "FAR" : "DFAR";
-    const head = `${q} Term ${name}(Env e, THR Term* o${seg.ks.map((kd, i) =>
+    const head = `${q} Term ${name}(Env e, THR Term* o${sp ? ", u64 r_sp"
+      : ""}${seg.ks.map((kd, i) =>
       `, ${lay_c(kd)} r${i}` + (arr_q(kd) ? `, u64 q${i}` : "")).join("")}${
       to ? fun_of(to).lays.flatMap((l) => l.ks).map((kd, i) =>
         `, THR ${lay_c(kd)}* lq${i}`).join("") : ""})`;
