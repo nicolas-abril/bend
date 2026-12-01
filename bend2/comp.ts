@@ -2218,8 +2218,17 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
       Bend.Efq()), Bend.All(Bend.Many(), "x", d, Bend.term_lower(A!, d),
       Bend.term_lower(T!, d + 1))), go(all[ri])), Bend.term_lower(T!, d));
   }
-  const g = is.length > 0 ? clo_site(c, k, all, is, d) ?? (lam.length > 0
-    && lam.length < is.length ? clo_site(c, k, all, lam, d) : null) : null;
+  // all the known arguments, else the lambdas, else each alone: coins'
+  // ways(False, amount, kp, 0n) has no copy for its False (the recursion
+  // changes it), but d's 0n alone is the copy its sibling call made; held
+  // to the original, copy and original called each other (+143% cycles)
+  let g: ReturnType<typeof clo_site> = null;
+  for (const x of [is, lam, ...is.length > 1 ? is.map((i) => [i]) : []]) {
+    if (x.length > 0 && (x === is || x.length < is.length)
+      && (g = clo_site(c, k, all, x, d))) {
+      break;
+    }
+  }
   if (g === null) {
     return Bend.App(go(s.f), go(s.x), s.s);
   }
