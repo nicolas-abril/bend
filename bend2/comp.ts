@@ -1130,8 +1130,9 @@ function acc_def(d: Name): void {
       term_spine(y).k === d)) ? k : "";
     return op !== "";
   });
+  op ||= R?.k + ".add" in ops ? R!.k + ".add" : "";
   const unit = ops[op];
-  const uv = (t: HTerm) => t.$ === "Ctr" && !t.x.length ? t.k
+  const uv = (t: HTerm) => t.$ === "Ctr" && /^(True|False)$/.test(t.k) ? t.k
     : Bend.u32_from_term(t) ?? nat_peel(t)[1];
   const w = d + "~acc";
   if (FL.js || !op || !intr_of(op) || f.lays.length >= WIDE
