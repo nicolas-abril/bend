@@ -37,6 +37,7 @@ type Seg = {
   fork: boolean;
   native: boolean;
   head?: string;
+  kept?: number;
   als: Map<string, string>;
   st: number[];
   pre: string[];
@@ -154,6 +155,8 @@ const EXACT = { fround: Math.fround, imul: Math.imul };
 const ROWS = new Map<string, (...xs: unknown[]) => Cell>();
 
 const SPIN_FAR = 8192;
+
+const PURE = /^(\} else \{|(\} else )?if \(.*\) \{|\w+ \w+ = \(\w+ - \d+\);)$/;
 
 const HOT_SIZE = 1024;
 
@@ -3832,6 +3835,26 @@ function seg_text(lines: string[], tab: number): string[] {
   return lines.map((l) => "  ".repeat(tab) + l);
 }
 
+// Whether the lines that ran to reach here only tested and named words (the
+// arms left behind are skipped): the segment may then start over.
+function seg_pure(seg: Seg): boolean {
+  let lv = seg.tab;
+  let skip = false;
+  for (const l of seg.lines.toReversed()) {
+    const t = l.trimStart();
+    const d = (l.length - t.length) / 2;
+    if (d > lv && skip) {
+      continue;
+    }
+    if (d > lv || !PURE.test(t)) {
+      return false;
+    }
+    skip = d < lv ? t[0] === "}" : skip && t[0] === "}";
+    lv = d;
+  }
+  return true;
+}
+
 function seg_ref(sc: Scope, fid: string): string {
   sc.seg.refs.add(fid);
   return fid;
@@ -4603,6 +4626,10 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false,
   const slot = xs.map((_, i) => slot_q(k, i));
   const brw = brw_of(k).map((b, i) => b && !(slot[i] && xs[i].$ === "Var"
     && (fact_add("own", arg_key(k, i)), true)));
+  // a borrowed copy's self jump passes its borrowed parameter on as it is
+  if (jump && sc.seg.def === k && sc.seg.kept !== undefined) {
+    brw[sc.seg.kept] = true;
+  }
   ck.all.forEach((a, q) =>
     fact("arg", arg_key(k, q)) && facts_hot(sc.def, a, true));
   const vars = xs.filter((x) => x.$ === "Var");
@@ -5074,9 +5101,12 @@ function def_vals(k: Name, ws: string[][], lend: boolean[] = []): Val[] {
   return vals;
 }
 
+// kept: a loop's borrowed copy, entered where its lent parameter is shared
+// (emit_match); its self jumps keep the parameter borrowed (emit_args)
 function emit_native(sc: Scope, k: Name, to?: Name,
-  lend: boolean[] = []): string {
-  const key = k + lend.map((l, i) => l ? "~" + i : "").join("");
+  lend: boolean[] = [], kept = false): string {
+  const key = k + lend.map((l, i) => l ? "~" + i : "").join("")
+    + (kept ? "~kept" : "");
   const name = name_id(to ? "lane_" : "spin_", key);
   memo(FL.units, (to ? "lane " : "spin ") + key, (n) => unit_new(n, () => {
     const go = () => {
@@ -5084,7 +5114,8 @@ function emit_native(sc: Scope, k: Name, to?: Name,
       FL.unit!.arrs.clear();
       const [sl, vals] = emit_open(k, lend);
       nv_params(k, vals);
-      const seg = Object.assign(sl.seg, { fid: name, native: true, lane: to });
+      const seg = Object.assign(sl.seg, { fid: name, native: true, lane: to,
+        kept: kept ? lend.indexOf(true) : undefined });
       emit_body(sl, fun_of(k).h!, tld_of(k).T, vals,
         val_new(seg.ret.ks.map((_, j) => `o[${j}]`), seg.ret));
       return seg;
@@ -6591,6 +6622,12 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
           "return 2;");
       }
       const { h, ret } = fun_of(ck.k);
+      const kept = sc.seg.def === ck.k ? sc.seg.kept : undefined;
+      const a = kept === undefined ? null : term_strip(ck.xs[kept]);
+      if (a && !(a.$ === "Var"
+        && sc.uses.get(probe_of(a))?.val.rs[0] === "+")) {
+        return emit_put(sc, dst, emit_spin(sc, ck));
+      }
       const once = FL.sites.get(ck.k) === 1 && !ck.b && !def_foreign(ck.tld)
         && (ret !== BOX || sc.seg.ret === BOX);
       if (sc.seg.def !== ck.k && (flat_call(x) || (dst === null && once))) {
@@ -6890,6 +6927,22 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
     bind_uses(sc, self, u, rows.map(([a]) => a), adt);
   }
   const sw = u.ws[0];
+  const d = sc.seg.def;
+  const wi = sc.seg.params.indexOf(sw);
+  let n = 0;
+  const pi = fun_of(d).lays.findIndex((l) => (n += l.ks.length) > wi);
+  if (rows === null && adt.k !== "Array" && sc.seg.native && !sc.seg.lane
+    && sc.seg.kept === undefined && u.rs[0] === null && wi >= 0
+    && fun_of(d).lays[pi] === BOX && seg_pure(sc.seg)
+    && mat_ctrs(x, adt).some(([c]) => fact("ctr", c))
+    && term_any(fun_of(d).h!, (s, tail) => tail && term_spine(s).k === d)) {
+    const xs = sc.seg.params.flatMap((w, j) =>
+      arr_q(sc.seg.ks[j]) ? [w, arr_loc(sc, w)] : [w]);
+    block(sc, `if (term_shr(e, ${sw})) {`, () => file_push(sc,
+      `Term ok = ${emit_native(sc, d, undefined, fun_of(d).lays.map((_, i) =>
+        i === pi), true)}(${["e", "o", ...xs].join(", ")});`,
+      `term_sink(e, ${sw});`, "return ok;"));
+  }
   const tab = emit_tab(sc, cells, ret, sw);
   if (tab !== null) {
     return emit_put(sc, dst, val_new([tab], lay_of(ret)));
@@ -9319,6 +9372,10 @@ FAR void term_drop(Env e, Term t) {
     }
   }
 }
+
+// Whether others hold t too: all it reaches is shared then.
+#define term_shr(e, t) (!term_triv(t) && term_rfc(t) \
+  && (a32_load(a32_at((e).mem, term_loc(t))) & RFC_CNT) > 1)
 
 // The host frees a constructor node at once: its spine field loops and the
 // others recurse, to a depth; the rest is term_drop's walk.
