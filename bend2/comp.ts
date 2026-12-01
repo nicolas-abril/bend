@@ -2772,8 +2772,9 @@ function seg_base(s: Seg): string[] | null {
       }
       const pre = out.length;
       let n = 0;
-      let ok = out.every((x) =>
-        /^ *\w+ \w+ = ((?!\w\()[^;]|\b(term_loc|term_aux|term_peek|U32_BIN)\()*;$/.test(x));
+      const pure = new RegExp(String.raw`^ *\w+ \w+ = ((?!\w\()[^;]|\b(`
+        + String.raw`term_loc|term_aux|term_peek|U32_BIN)\()*;$`);
+      let ok = out.every((x) => pure.test(x));
       do {
         ok &&= !bad(ls[i]);
         out.push(ls[i++]);
@@ -2821,17 +2822,19 @@ function segs_base(segs: Seg[], dev: Set<string>): void {
         ? ls.lastIndexOf(`${m[1]}  WL_ROOM(${n + 1});`, i) : -1;
       const k = r > 0 ? segs.find((s) => s.fid === m![3]) : undefined;
       if (k && !k.spin && k.frame?.pop === n && k.lines.length <= 48
-        && !k.lines.some((x) => /WL_AGAIN|WL_PUSHN|spin_|term_sink|\b(goto|break|continue)\b/.test(x))) {
+        && !k.lines.some((x) => /WL_AGAIN|WL_PUSHN|spin_|term_sink/.test(x)
+          || /\b(goto|break|continue)\b/.test(x))) {
         // only the push moves: the task path stays, as the call's own task
         // path below it reads the WL_CONT it sets
         const e = ls.indexOf(m![1] + "} else {", r);
-        const ws = ls.slice(r, e).map((x) => x.match(/^ *STK\((\d+)\) = (.+);$/))
+        const ws = ls.slice(r, e)
+          .map((x) => x.match(/^ *STK\((\d+)\) = (.+);$/))
           .filter((x) => x && +x[1] < n).map((x) => x![2]);
         const at = k.frame!.at;
         // the answer goes to wb_ words: written to the r words, it would
         // be a select on the path where no arm answers, which jumps with them
         const rs = k.params.slice(at.length).map((_, j) => `wb_r${j}`);
-        ls.splice(i, 1, ...seg_text([`if (!DEVICE && ${m[5]}) {`,
+        ls.splice(i, 1, ...seg_text([`if (!DEVICE && ${m![5]}) {`,
           "  u32 wb_hit = 0;", ...rs.map((w) => `  Term ${w} = 0;`), "  do {",
           ...b!.map((x) => "    " + x.replace(/^( *)r(\d+) = /, "$1wb_r$2 = ")
             .replace(/WL_RETN\(\d+\);/, "wb_hit = 1; break;")),
@@ -2840,8 +2843,8 @@ function segs_base(segs: Seg[], dev: Set<string>): void {
               : rs[j - at.length]};`), "    WL_OPEN",
           ...k.lines.map((x) => "    " + x.replace(/^ *\/\/tail \S+$/,
             "$& inl")),
-          "  }}", "}"], m[1].length / 2),
-          ...gpu ? ["#if !DEVICE"] : [], ...ls.slice(r - 1, e), m[1] + "}",
+          "  }}", "}"], m![1].length / 2),
+          ...gpu ? ["#if !DEVICE"] : [], ...ls.slice(r - 1, e), m![1] + "}",
           ...gpu ? ["#endif"] : []);
         if (gpu) {
           ls.splice(e, 0, "#endif");
@@ -2865,8 +2868,8 @@ function segs_base(segs: Seg[], dev: Set<string>): void {
         let at = i;
         while (ls[--at].trim() !== `STK(${m![4]}) = ${m![3]};`);
         const host = ls[at + 1].replace(/\d+/, m![4]);
-        ls.splice(at, 2, ...gpu
-          ? ["#if DEVICE", ls[at], ls[at + 1], "#else", host, "#endif"] : [host]);
+        ls.splice(at, 2, ...gpu ? ["#if DEVICE", ls[at], ls[at + 1], "#else",
+          host, "#endif"] : [host]);
       }
     }
   }
