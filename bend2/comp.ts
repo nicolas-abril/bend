@@ -1179,6 +1179,7 @@ function file_new(book: Bend.Book, js: boolean) {
     fids: new Set<Name>(),
     effs: new Map<string, [string, string]>(),
     hold: new Map<string, boolean>(),
+    dst: false,
   };
 }
 
@@ -1423,8 +1424,8 @@ function seg_open(sc: Scope, name: string, ret: Lay, frame: Seg["frame"],
 function node_fill(sc: Scope, k: string, alloc: string,
   exprs: string[], seal = false): string {
   const nd = name_local(sc, k);
-  file_push(sc, `u64 ${nd} = ${alloc};`, ...exprs.map((w, j) =>
-    `e.mem[${nd} + ${j}] = ${seal ? `rfc_seal(e, ${w})` : w};`));
+  file_push(sc, `u64 ${nd} = ${alloc};`, ...exprs.flatMap((w, j) => w
+    ? [`e.mem[${nd} + ${j}] = ${seal ? `rfc_seal(e, ${w})` : w};`] : []));
   return nd;
 }
 
@@ -2458,8 +2459,12 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
     let_open(o.ps.slice(i + 1), x.v.slice(i + 1), o.b));
   const pos = new Map<Of<"Var">, number>();
   let depth = 0;
+  const hole = fork ? null : ctr_hole(sc, calls[0], o.b, o.ps[0]);
+  // the dest takes the spare its node fits; the call's arguments the rest
+  const fit = hole ? sc.spares.findIndex((s) => s.cls === hole.cls) : -1;
+  const spares = fit < 0 ? [] : sc.spares.splice(fit, 1);
   calls.forEach((c, i) => {
-    const cargs = emit_args({ ...sc, rest: [chain[i]] }, c)
+    const cargs = emit_args({ ...sc, rest: [chain[i]] }, c, !!hole)
       .flatMap((v) => v.ws);
     const kn = seg_name("k");
     spare_flush(sc);
@@ -2468,12 +2473,16 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
         b.val.ws));
     const kf = seg_fid(kn);
     emit_chain(sc, [["seq", () => {
+      if (hole) {
+        return emit_dest({ ...sc, uses: new Map(sc.uses),
+          spares: spares.slice() }, x, hole.at);
+      }
       const fr = [...ws, seg_ref(sc, kf)];
       file_push(sc, `WL_ROOM(${fr.length});`,
         ...fr.map((w, j) => `STK(${j}) = ${w};`), `WL_PUSHN(${fr.length});`);
-    }], ...fork ? [] : [["", () => file_push(sc, `WL_CONT = term_tsk(${kf}, ${
-      emit_task(sc, kf, 1, ws)});`,
-      `WL_IDX = ${ws.length};`)] as [string, () => void]]]);
+    }], ...fork ? [] : [["", () => (spare_flush({ ...sc, spares }),
+      file_push(sc, `WL_CONT = term_tsk(${kf}, ${emit_task(sc, kf, 1, ws)});`,
+        `WL_IDX = ${ws.length};`))] as [string, () => void]]]);
     emit_jump(sc, cargs, c.k!, !fork && c.b);
     const top = i < calls.length - 1 ? depth : 0;
     const held = [...sc.uses].filter(([p]) => pos.has(p));
@@ -2494,6 +2503,47 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
       [o.b]);
   }
   emit_body(sc, o.b, null, [], null);
+}
+
+// A constructor tail that boxes a call's result once is built before the
+// call, which fills that field (tail recursion modulo cons): the node goes
+// to the hole a Dst~put frame on top holds, else under a new one, and the
+// hole moves to its field. ctr_hole gives the field's slot and whether the
+// constructor is shared (its stores seal), and the node's size class. The
+// other fields run first, so none shares an owned value with the call; the
+// call leaves no frame, so it is not taken where it would be lent a value.
+function ctr_hole(sc: Scope, c: Spine, b: HTerm, p: Of<"Var">):
+  { at: string; cls: number } | null {
+  const x = term_strip(b);
+  if (FL.js || x.$ !== "Ctr" || c.b || Object.hasOwn(OPTIMIZED.Array, x.k)
+    || rest_use([b], p) !== 1 || sc.seg.ret !== BOX
+    || fun_of(c.k!).ret !== BOX) {
+    return null;
+  }
+  const brw = brw_of(c.k!);
+  const own = (q: Of<"Var">, d: Bind) => val_owned(d.val).length > 0
+    && rest_use(c.xs, q) > 0 && (rest_use([b], q) > 0 || c.xs.some((a, i) =>
+      brw[i] && term_strip(a).$ === "Var" && probe_of(term_strip(a)) === q));
+  const ls = lay_node(x.k).arms![x.k];
+  const j = ctr_flds(x).findIndex((f) => term_strip(f).$ === "Var"
+    && probe_of(term_strip(f)) === p);
+  if (j < 0 || ls[j] !== BOX || [...sc.uses].some(([q, d]) => own(q, d))) {
+    return null;
+  }
+  const w = ls.slice(0, j).flatMap((l) => l.ks).length;
+  return { at: `${w}, ${Number(fact("ctr", x.k))}`,
+    cls: cls_fit(ls.flatMap((l) => l.ks).length) };
+}
+
+function emit_dest(sc: Scope, x: Of<"Let">, at: string): void {
+  const { ps, b } = term_open(x);
+  ps.forEach((p, i) => bind_uses(sc, p, val_new([""], BOX), [b],
+    ty_ann(x.v[i])!));
+  const r = emit_alias(sc, val_own(emit_expr(sc, b, null, BOX))[0], "r");
+  bind_dead(sc, []);
+  spare_flush(sc);
+  FL.dst = true;
+  file_push(sc, `WL_DEST(${r}, ${at});`);
 }
 
 function emit_row(sc: Scope, t: HTerm, ty: HTerm): number | null {
@@ -2730,7 +2780,8 @@ function c_units(): Unit[] {
 function c_header(segs: Seg[], clos: string[]): string {
   const arg = val_new([""], W64);
   const entries = [...segs, seg_new("IO~emit", BOX, [arg]),
-    seg_new(CLO_APPLY, BOX, [arg, arg])];
+    seg_new(CLO_APPLY, BOX, [arg, arg]),
+    ...FL.dst ? [seg_new("Dst~put", BOX, [arg])] : []];
   const cids = new Map<Name, number[]>();
   const cid = (k: Name, n: number, d = 0) =>
     cids.set(k, [n > WIDE ? 240 + Math.log2(n) : n, d]);
@@ -3294,6 +3345,24 @@ using namespace metal;
     err_post(e.mem, ERR_DEEP); \
     return 0; \
   }
+// A hole is a field's word, bit 63 set if its node is shared (a store seals).
+// WL_DEST(R, J, S) puts node R in the hole of the Dst~put frame on top (or
+// pushes one [R, hole, FID]) and makes R's field J the hole.
+#define DST_PUT(H, X) do { \
+  u64 dh = (H); \
+  e.mem[dh & ~(1ull << 63)] = dh >> 63 ? rfc_seal(e, (X)) : (X); \
+} while (0)
+#define WL_DEST(R, J, S) do { \
+  if ((u32)STK(-1) == FID_Dst_put) { \
+    DST_PUT(STK(-2), R); \
+  } else { \
+    WL_ROOM(3) \
+    STK(0) = (R); \
+    STK(2) = FID_Dst_put; \
+    WL_PUSHN(3); \
+  } \
+  STK(-2) = (term_loc(R) + (J)) | ((u64)(S) << 63); \
+} while (0)
 
 // Types
 // =====
@@ -4382,6 +4451,16 @@ ${segs}
     r0 = term_ctr(CID(Emit), l);
     WL_RETN(1);
   }}
+
+#ifdef FID_Dst_put
+  WL_CASE(FID_Dst_put)
+    WL_POPN(2);
+    DST_PUT(STK(1), r0);
+    WL_OPEN
+    r0 = STK(0);
+    WL_RETN(1);
+  }}
+#endif
 
   WL_CASE(FID(Clo~apply))
     Term fun = r0;
