@@ -682,13 +682,21 @@ function ty_value(K: HTerm | null): boolean {
     : !ty_holds(k, { tags: "ADT Qnt Eql", not: true });
 }
 
-function ty_srcs(T: HTerm): void {
+function ty_srcs(T: HTerm, add = src_add): void {
   const t = ty_wnf(T);
   if (t?.$ === "ADT" && !WORDS[t.k] && t.k !== "Array") {
-    src_add(t.k);
+    add(t.k);
   }
   (t?.$ === "All" ? [t.A, t.B(DUMMY)] : t?.$ === "Lam" ? [t.f(DUMMY)]
-    : t?.$ === "ADT" ? t.x : []).forEach(ty_srcs);
+    : t?.$ === "ADT" ? t.x : []).forEach((x) => ty_srcs(x, add));
+}
+
+// Foreign C lays out the types it names or takes, and what they hold.
+function ty_fix(k: Name): void {
+  const tld = tld_of(k);
+  if (!FL.fixed.has(k) && FL.fixed.add(k) && tld?.$ === "ADT") {
+    tld.c.forEach((c) => ctr_doms(c).forEach((F) => ty_srcs(F, ty_fix)));
+  }
 }
 
 // Lay
@@ -744,6 +752,54 @@ function lay_node(k: Name): Lay {
       lay.ks.push("w32");
     }
     return lay;
+  });
+}
+
+// A word's bits: a tag's, 32 for a w32, else 64.
+function lay_bits(lay: Lay): number[] {
+  const arms = Object.values(lay.arms ?? {}), t = +(arms.length > 1);
+  const bs = lay.arms ? t ? [32 - Math.clz32(arms.length - 1)] : []
+    : [lay.ks[0] === "w32" ? 32 : 64];
+  arms.forEach((ls) => ls.flatMap(lay_bits).forEach((b, i) =>
+    bs[t + i] = Math.max(bs[t + i] ?? 0, b)));
+  return bs;
+}
+
+// A node's w32 and tag words share words when that drops its size class:
+// at[j] is word j's [slot, shift, bits]. Words under 2^56 are trivial to the
+// runtime; a word over 56 bits (two w32) is raw, and the runtime walks a
+// node's words but its last raw ones (CID_T's raw): the shared words first,
+// then the 64-bit fields, the raw words last. Raw words only where they drop
+// the class further. Not for a type the runtime or foreign C lays out.
+function node_pack(k: Name) {
+  return memo(FL.packs, k, () => {
+    const c = FL.book.ctrs[k];
+    const bs = c ? ctr_doms(c).map(lay_of).flatMap(lay_bits) : [];
+    const fit = (cap: number) => {
+      const used: number[] = [];
+      let w = 0;
+      const at = bs.map((b) => b > 32 ? [w++, 0, b] : []);
+      bs.map((b, j) => [b, j]).sort((x, y) => y[0] - x[0]).forEach(([b, j]) => {
+        if (b <= 32) {
+          let i = used.findIndex((u) => u + b <= cap);
+          i = i < 0 ? used.push(0) - 1 : i;
+          at[j] = [i, used[i], b];
+          used[i] += b;
+        }
+      });
+      // trivial words keep their order before the raw ones
+      const ord = used.map((u, i) => [u > 56 ? 1 : 0, i]).sort((x, y) =>
+        x[0] - y[0] || x[1] - y[1]).map(([, i]) => i);
+      const raw = used.filter((u) => u > 56).length, low = used.length - raw;
+      at.forEach((a) => a[0] = a[2] > 32 ? a[0] + low
+        : ord.indexOf(a[0]) < low ? ord.indexOf(a[0])
+        : ord.indexOf(a[0]) + w);
+      return { n: w + used.length, at, raw };
+    };
+    const [p, q] = [fit(56), fit(64)];
+    const pk = cls_fit(q.n) < cls_fit(p.n) ? q : p;
+    return OWNED.includes(c?.f) || FL.fixed.has(c?.f) || bs.length > WIDE
+      || cls_fit(pk.n) >= cls_fit(bs.length) ? null : pk;
   });
 }
 
@@ -829,6 +885,10 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
   if (lay_node(k).ks.join() === "w32" || exprs.length === 0) {
     return `term_pak(${cid}, ${exprs[0] ?? 0})`;
   }
+  const pk = node_pack(k);
+  exprs = !pk ? exprs : [...Array(pk.n).keys()].map((q) => pk.at.flatMap(
+    ([p, s, b], j) => p !== q ? [] : b > 32 ? [exprs[j]] : [`(u64)((u32)(${
+      exprs[j]})${b < 32 ? ` & ${2 ** b - 1}u` : ""}) << ${s}`]).join(" | "));
   if (stat) {
     fact_add("stat", k);
     const at = memo(FL.lits, exprs.join(", "), () =>
@@ -841,7 +901,8 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
   const [s] = at < 0 ? [] : sc.spares.splice(at, 1);
   const got = s?.taken ? `${s.name} >= HEAP_OFF ? ${s.name} : ${alloc}`
     : s?.name ?? alloc;
-  return `term_ctr(${cid}, ${node_fill(sc, "nd", got, exprs, fact("ctr", k))})`;
+  return `term_ctr(${cid}, ${node_fill(sc, "nd", got, exprs, fact("ctr", k),
+    pk?.raw)})`;
 }
 
 function ctr_packed(t: HTerm): boolean {
@@ -1150,6 +1211,8 @@ function file_new(book: Bend.Book, js: boolean) {
     flats: new Map<Name, boolean>(),
     funs: new Map<Name, Fun>(),
     nodes: new Map<Name, Lay>(),
+    packs: new Map<Name, { n: number; at: number[][]; raw: number } | null>(),
+    fixed: new Set<Name>(),
     lays: new Map<string, Lay>(),
     teles: new Map<HTerm, { doms: Dom[]; ret: HTerm }>(),
     keys: new WeakMap<HTerm, string>(),
@@ -1421,17 +1484,19 @@ function seg_open(sc: Scope, name: string, ret: Lay, frame: Seg["frame"],
 // ====
 
 function node_fill(sc: Scope, k: string, alloc: string,
-  exprs: string[], seal = false): string {
+  exprs: string[], seal = false, raw = 0): string {
   const nd = name_local(sc, k);
   file_push(sc, `u64 ${nd} = ${alloc};`, ...exprs.map((w, j) =>
-    `e.mem[${nd} + ${j}] = ${seal ? `rfc_seal(e, ${w})` : w};`));
+    `e.mem[${nd} + ${j}] = ${seal && j < exprs.length - raw
+      ? `rfc_seal(e, ${w})` : w};`));
   return nd;
 }
 
 function node_fields(sc: Scope, t: string, r: string | null, k: Name,
   tail = false): Val[] {
   const node = lay_node(k);
-  const n = node.ks.length;
+  const pk = node_pack(k);
+  const n = pk?.n ?? node.ks.length;
   if (lay_packed(node)) {
     return val_arm(val_new(node.ks.map(() => `term_loc(${t})`), node));
   }
@@ -1441,10 +1506,15 @@ function node_fields(sc: Scope, t: string, r: string | null, k: Name,
   if (taken) {
     file_push(sc, `Term ${fb}[${n}];`);
   }
-  file_push(sc, `u64 ${sp} = ${taken ? `ctr_take(e, ${t}, ${n}, ${fb})`
+  file_push(sc, `u64 ${sp} = ${taken ? pk?.raw ? `ctr_take_r(e, ${t}, ${n}, ${
+    n - pk.raw}, ${fb})` : `ctr_take(e, ${t}, ${n}, ${fb})`
     : r === null ? `term_loc(${t})` : `term_peek(e.mem, ${t})`};`);
-  const ws = emit_hold(sc, node.ks.map((_, j) =>
-    taken ? `${fb}[${j}]` : `e.mem[${sp} + ${j}]`), "f", node.ks);
+  const ws = emit_hold(sc, node.ks.map((_, j) => {
+    const [q, s, b] = pk?.at[j] ?? [j, 0, 64];
+    const w = taken ? `${fb}[${q}]` : `e.mem[${sp} + ${q}]`;
+    return b > 32 ? w
+      : `(u32)(${w} >> ${s})${b < 32 ? ` & ${2 ** b - 1}u` : ""}`;
+  }), "f", node.ks);
   const spare = { cls: cls_fit(n), name: sp, taken };
   if (r === null && tail) {
     sc.spares.push(spare);
@@ -2674,6 +2744,7 @@ function effect_src(k: Name, tld: Bend.Def & { i: string[] }): void {
     x.endsWith(FL.js ? ".js" : ".c")) ?? die(miss + Bend.name_key(k)));
   const m = tld.m ?? "";
   const seen = FL.effs.get(path);
+  ty_srcs(tld.T, ty_fix);
   if (seen && seen[0] !== m) {
     die(`${path} is imported from two namespaces, '${seen[0]}' and '${m}'`);
   }
@@ -2682,7 +2753,10 @@ function effect_src(k: Name, tld: Bend.Def & { i: string[] }): void {
     const src = FL.js ? raw : raw.replace(/\\[ \t]*(\r\n?|\n)/g, "");
     FL.effs.set(path, [m, src]);
     if (!FL.js) c_ids(src, m, (p, q) => {
-      if (p === "CID" && q in FL.book.ctrs) src_add(FL.book.ctrs[q].f);
+      if (p === "CID" && q in FL.book.ctrs) {
+        src_add(FL.book.ctrs[q].f);
+        ty_fix(FL.book.ctrs[q].f);
+      }
       if (p === "FID" && fun_runs(tld_of(q))) {
         src_add(q);
         FL.fids.add(q);
@@ -2732,13 +2806,15 @@ function c_header(segs: Seg[], clos: string[]): string {
   const entries = [...segs, seg_new("IO~emit", BOX, [arg]),
     seg_new(CLO_APPLY, BOX, [arg, arg])];
   const cids = new Map<Name, number[]>();
-  const cid = (k: Name, n: number, d = 0) =>
-    cids.set(k, [n > WIDE ? 240 + Math.log2(n) : n, d]);
+  const cid = (k: Name, n: number, d = 0, raw = 0) =>
+    cids.set(k, [n > WIDE ? 240 + Math.log2(n) : n, d, raw]);
   for (const k of FL.srcs.keys()) {
     for (const c of (tld_of(k) as Bend.ADT).c ?? []) {
-      const lay = lay_node(c.k), n = lay.ks.length;
+      const lay = lay_node(c.k), pk = node_pack(c.k);
+      const n = pk?.n ?? lay.ks.length;
       const at = lay_holds(tele_unbind(c.T).ret, lay, k).ks.lastIndexOf("box");
-      cid(c.k, n, at < 0 ? 0 : n - 1 - at);
+      const raw = pk?.raw ?? 0;
+      cid(c.k, n, at < 0 ? 0 : n - raw - 1 - (pk?.at[at][0] ?? at), raw);
     }
   }
   done_defs(def_foreign).forEach(([k]) => cid(k, fun_of(k).lays.length));
@@ -2768,6 +2844,11 @@ function c_header(segs: Seg[], clos: string[]): string {
     .join(", ")} };`,
   `CONSTV Cid CID_T[] = { ${[...cids].map(([k, [n, d]]) => `{ ${[n,
     fact("ctr", k), d].map(Number).join(", ")} }`).join(", ")} };`,
+  // the words a walk reads: a node's last raw words are no terms
+  ...[...cids.values()].some(([, , r]) => r) ? ["#define BEND_RAW 1",
+    `CONSTV u8 CID_RAW[] = { ${[...cids.values()].map(([, , r]) => r ?? 0)
+      .join(", ")} };`, "#define cid_terms(x) (CID_T[x].ar - CID_RAW[x])"]
+    : ["#define BEND_RAW 0"],
   `#define STAT_LEN ${FL.img.length}`, `#define WL_RESW ${resw}`,
   `#define BANGS ${FL.bangs.size}`, `#define WL_BANK Term ${ws.join(", ")};`,
   "#define WL_LOAD(A, N) do { "
@@ -3949,8 +4030,11 @@ FAR void term_drop(Env e, Term t) {
           : cls_fit(tag == TAG_TSK ? n + 2 : n),
           w = cls < 64 ? n : 1u << (cls & 63),
           d = tag == TAG_CTR ? CID_T[aux].spine : 0, m = w;
+#if BEND_RAW
+        m = tag == TAG_CTR && cls < 64 ? cid_terms(aux) : w;
+#endif
         if (d) {
-          u64 end = loc + w - 1;
+          u64 end = loc + m - 1;
           Term f = H[end - d];
           H[end - d] = H[end];
           H[end] = f;
@@ -4036,6 +4120,13 @@ INLINE u64 ctr_take(Env e, Term t, u32 n, THR Term* out) {
   u64 src = term_peek(e.mem, t);
   COPY(out, e.mem + src, n);
   return term_rfc(t) ? span_fade(e, t, src, n) : src;
+}
+
+// A node whose last n - m words are raw: they are copied, not counted.
+INLINE u64 ctr_take_r(Env e, Term t, u32 n, u32 m, THR Term* out) {
+  u64 src = term_peek(e.mem, t);
+  COPY(out, e.mem + src, n);
+  return term_rfc(t) ? span_fade(e, t, src, m) : src;
 }
 
 INLINE Term term_word(Env e, Term w) {
