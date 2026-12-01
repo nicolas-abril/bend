@@ -2297,8 +2297,8 @@ function far_call(t: HTerm): boolean {
 // settle (c_units), so it is not tried again in every round.
 function emit_deep(sc: Scope, x: HTerm): HTerm | null {
   const k = term_spine(x).k;
-  if (!FL.deep || !far_call(x) || FL.spent.has(k!) || !term_spine(x).args.some((a) =>
-    term_const(emit_fold(sc, a) ?? a))) {
+  if (!FL.deep || !far_call(x) || FL.spent.has(k!)
+    || !term_spine(x).args.some((a) => term_const(emit_fold(sc, a) ?? a))) {
     return null;
   }
   const n = sc.fuel.n;
