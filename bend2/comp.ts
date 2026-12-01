@@ -480,8 +480,13 @@ function term_open(t: Of<"Lam"> | Of<"Let">): Open {
 
 function let_open(ps: Of<"Var">[], vs: HTerm[], b: HTerm,
   q?: Bend.Quant[]): Of<"Let"> {
+  // its body is b with the probes ps put back (a pass that lowers it)
   const l = Bend.Let(ps.map((p) => p.k), ps.map(() => 0), vs,
-    () => die("a pre-opened let"), undefined, q) as Of<"Let">;
+    (ys: HTerm[]) => term_map(b, (s) => {
+      const p = s.$ === "Var" ? PROBES[s.i] : undefined;
+      const j = p?.k === (s as Of<"Var">).k ? ps.indexOf(p!) : -1;
+      return j >= 0 ? ys[j] : null;
+    }), undefined, q) as Of<"Let">;
   FL.opens.set(l, { ps, b });
   return l;
 }
