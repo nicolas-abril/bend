@@ -1183,7 +1183,8 @@ function share_arm(t: HTerm): HTerm {
   const keep = groups.filter((g) => g.length > 1
     && ![...share_frees(g[0].t)].some((p) => bound.has(p))
     && (cs.some((c) => SHARE_CHK.has(c.k) && c.at >= g[0].at && c.to <= g[0].to)
-      || g.some((c, j) => j > 0 && chk.some((i) => i > g[j - 1].to && i <= c.at))))
+      || g.some((c, j) => j > 0
+        && chk.some((i) => i > g[j - 1].to && i <= c.at))))
     .filter((g, _, all) => !all.some((o) => o !== g && g.every((c) =>
       o.some((d) => d.at <= c.at && c.to <= d.to))));
   return keep.reduceRight((b: HTerm, g) => Bend.Let(["x"], [0],
