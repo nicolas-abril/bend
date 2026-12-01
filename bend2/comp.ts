@@ -3891,6 +3891,7 @@ function file_new(book: Bend.Book, js: boolean) {
     // kept over rounds, not facts, so they add no round
     pts: new Map<string, number>(),
     ptd: new Set<string>(),
+    npts: new Set<string>(),
     alcs: new Set<string>(),
     sps: new Map<string, number>(),
     unit: null as Unit | null,
@@ -5220,7 +5221,7 @@ function emit_spin(sc: Scope, ck: Spine): Val {
     ret.ks.forEach((kd, j) => {
       const key = name + " " + j, i = FL.pts.get(key) ?? -1;
       if (!FL.js && kd !== "box" && i >= 0 && ks[i] === kd
-        && FL.ptd.has(name) && !fact("npt", key) && FL.locals.has(ws[i])) {
+        && FL.ptd.has(name) && !FL.npts.has(key) && FL.locals.has(ws[i])) {
         out.ws[j] = ws[i];
       }
     });
@@ -5583,16 +5584,20 @@ function emit_native(sc: Scope, k: Name, to?: Name,
         die("a spare passed to a native that loops: " + k);
       }
       // result word j is parameter word i on every return (pts); a pass that
-      // finds otherwise, or another i, rules j out for good (npt)
+      // finds otherwise, or another i, rules j out for good (npts), and is a
+      // fact (another round) if a caller may have read it
       FL.ptd.add(name);
       seg.ret.ks.forEach((_, j) => {
-        const w = seg.puts.get(j);
+        const w = seg.puts.get(j), key = name + " " + j;
         const i = w && !seg.reas?.has(w) ? pw.indexOf(w) : -1;
-        const at = FL.pts.get(name + " " + j);
+        const at = FL.pts.get(key);
         if (seg.spin || to || i < 0 || (at !== undefined && at !== i)) {
-          fact_add("npt", name + " " + j);
-        } else {
-          FL.pts.set(name + " " + j, i);
+          if (at !== undefined && !FL.npts.has(key)) {
+            fact_add("npt", key);
+          }
+          FL.npts.add(key);
+        } else if (!FL.npts.has(key)) {
+          FL.pts.set(key, i);
         }
       });
       return seg;
