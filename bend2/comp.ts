@@ -2866,11 +2866,12 @@ function leaf_defer(segs: Seg[], spins: Seg[], dev: Set<string>): void {
   // the spins a segment's lines call, from its first line or its second
   // on: each name a call's name ends in, as a test of "f(" in a line reads
   const named = new Map<Seg, Set<string>[]>();
+  const tails = (w: string) =>
+    [...w.matchAll(/spin_|lane_/g)].map((m) => w.slice(m.index));
   const called = (s: Seg, from: number): Set<string> => memo(named, s, () =>
     [0, 1].map((j) => new Set(s.lines.slice(j).flatMap((l) =>
       !/spin_|lane_/.test(l) ? []
-        : [...l.matchAll(/(\w+)\(/g)].flatMap(([, w]) =>
-          [...w.matchAll(/spin_|lane_/g)].map((m) => w.slice(m.index)))))))[from];
+        : [...l.matchAll(/(\w+)\(/g)].flatMap(([, w]) => tails(w))))))[from];
   const calls = (ss: Seg[], f: string) => ss.some((s) => s.fid !== f
     && called(s, 0).has(f));
   const loops = (s: Seg) => s.lines.some((l) => /\bWL_SPIN\b/.test(l));
@@ -2888,8 +2889,9 @@ function leaf_defer(segs: Seg[], spins: Seg[], dev: Set<string>): void {
     return !!s && calls(segs, f) && !calls(spins, f) && loops(s)
       && inner(s).some(runs);
   });
-  const pure = (l: string) => /^(\} else )?if \(.*\) \{$|^\}( else \{)?$|^(Term|u32|u64) _\w+ = [^;]*;$/
-    .test(l.trim()) && [...l.matchAll(/\b(\w+)\(/g)].every(([, f]) =>
+  const pure = (l: string) => [/^(\} else )?if \(.*\) \{$|^\}( else \{)?$/,
+    /^(Term|u32|u64) _\w+ = [^;]*;$/].some((r) => r.test(l.trim()))
+    && [...l.matchAll(/\b(\w+)\(/g)].every(([, f]) =>
     /^(U32_BIN|if|nat_\w+|u64|u32)$/.test(f));
   const OUT = /^\s*Term (_o_\d+)\[\d+\];$/;
   const CALL = /^\s*(?:HOT )?if \(spin_\w+\(e, (_o_\d+),.*\) == 0\) \{$/;
