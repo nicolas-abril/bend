@@ -3763,7 +3763,8 @@ OUTLINE u64 heap_alloc_miss(Env e, u32 cls) {
   if (!got) {
     u32 pages = (n << cls) >> PAGE_BITS;
     u64 m = !DEVICE && cls >= NCLS ? (1ull << cls) - 1 : 0;
-    u32 p = m ? a32_load(a32_at(H, H_BUMP)) : a32_add(a32_at(H, H_BUMP), pages), q;
+    u32 p = m ? a32_load(a32_at(H, H_BUMP))
+      : a32_add(a32_at(H, H_BUMP), pages), q;
     do {
       got = (HEAP_OFF + ((u64)p << PAGE_BITS) + m) & ~m;
       q   = (u32)((got - HEAP_OFF) >> PAGE_BITS);
@@ -3948,7 +3949,8 @@ INLINE void view_drop(Env e, u32 s, u32 r, u64 loc) {
   }
   heap_free(e, r, loc);
 }
-#define view_free(e, t) view_drop(e, blk_span(t), (term_aux(t) >> 6) & 31, term_loc(t))
+#define view_free(e, t) \
+  view_drop(e, blk_span(t), (term_aux(t) >> 6) & 31, term_loc(t))
 
 // a view of terms moves its cells to a block of its own and gives the view
 // back, so a drop only walks whole blocks
@@ -4158,7 +4160,8 @@ INLINE void blk_fill(Env e, u64 dst, u64 src, u64 n, bool keep) {
 }
 
 INLINE void blk_free(Env e, Term t) {
-  blk_shr(t) ? term_drop(e, t) : blk_view(t) ? view_free(e, t) : heap_free(e, blk_span(t), term_loc(t));
+  blk_shr(t) ? term_drop(e, t) : blk_view(t) ? view_free(e, t)
+    : heap_free(e, blk_span(t), term_loc(t));
 }
 
 OUTLINE Term blk_copy(Env e, Term a) {
@@ -4184,7 +4187,8 @@ INLINE Term blk_node(Env e, Term l, Term r) {
   u64 at = term_loc(l);
   if (blk_view(l) && blk_view(r) && !blk_shr(l) && !blk_shr(r)
     && !(at & ((2ull << s) - 1)) && term_loc(r) == at + (1ull << s)) {
-    return term_make(term_tag(l), s + 1 < rt ? (c + 1) | 32 | (rt << 6) : c + 1, at);
+    return term_make(term_tag(l), s + 1 < rt ? (c + 1) | 32 | (rt << 6)
+      : c + 1, at);
   }
 #endif
   u64 pl = blk_loc(H, l);
@@ -4232,7 +4236,8 @@ __attribute__((always_inline)) INLINE Term blk_half(Env e, Term a, u32 hi) {
     u32  r = v ? (term_aux(a) >> 6) & 31 : blk_span(a);
     if (!blk_shr(a) && (r - cw <= 4 || cw < 3)
       && (v || !(term_loc(a) & ((1ull << r) - 1)))) {
-      return term_make(arr ? TAG_ARR : TAG_BUF, c | 32 | (r << 6), term_loc(a) + ((u64)hi << cw));
+      return term_make(arr ? TAG_ARR : TAG_BUF, c | 32 | (r << 6),
+        term_loc(a) + ((u64)hi << cw));
     }
 #endif
     return blk_part(e, a, hi, c, cw);
@@ -5336,7 +5341,8 @@ static void* corpus_map(u64 size) {
 
 static void corpus_lay(u64* H, u64 size) {
   u64 span = size / 8;
-  u64 cap  = span > HEAP_OFF ? (span - HEAP_OFF) / (PAGE_LEN + (io_gpu ? 12 : 10)) : 0;
+  u64 cap  = span > HEAP_OFF
+    ? (span - HEAP_OFF) / (PAGE_LEN + (io_gpu ? 12 : 10)) : 0;
   if (cap <= CUBE) {
     err_fail("the GPU span is under the rings, stacks and a page per lane");
   }
