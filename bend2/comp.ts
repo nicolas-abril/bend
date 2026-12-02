@@ -1114,7 +1114,8 @@ function flat_of(k: Name): boolean {
 // walk inlines non-recursive helpers and resolves matches on known
 // constructors; a self-call is taken to answer its arguments, which is
 // induction on Bend's structural recursion. In the core, a self-call that
-// the rest only rebuilds is the tail call.
+// the rest only rebuilds is the tail call. A shape the walk does not take
+// bails, and the def compiles as without the pass.
 
 type SvCx = Map<HTerm, [Name, HTerm[]]>;
 type SvK = (v: HTerm, cx: SvCx) => HTerm;
@@ -1238,7 +1239,7 @@ function sv_ev(t: HTerm, xs: HTerm[], T: HTerm | null, cx: SvCx, k: SvK,
   const s = term_force(t);
   const fn = s.$ === "Lam" || s.$ === "Mat";
   if (--st.fuel < 0 || fn && !T
-    || fn !== xs.length > 0 && !"Ann Ref App Let".includes(s.$)) {
+    || fn !== xs.length > 0 && !"Ann Ref App".includes(s.$)) {
     throw SV_BAIL;
   }
   switch (s.$) {
@@ -1250,24 +1251,16 @@ function sv_ev(t: HTerm, xs: HTerm[], T: HTerm | null, cx: SvCx, k: SvK,
       const all = ty_all(T);
       const x = xs[0];
       const o = term_open(s);
-      if (all.q.$ === "None" || sv_var(x).$ === "Var" || term_const(x)
-        || sv_uses(o.b, o.ps[0]) <= 1) {
-        return sv_ev(s.f(x), xs.slice(1), all.B(x), cx, k, st);
+      if (all.q.$ !== "None" && sv_var(x).$ !== "Var" && !term_const(x)
+        && sv_uses(o.b, o.ps[0]) > 1) {
+        throw SV_BAIL;
       }
-      const p = probe(s.k);
-      return sv_ev(x, [], all.A, cx, (v, c) => let_open([p], [sv_ann(v, all.A)],
-        sv_ev(s.f(p), xs.slice(1), all.B(p), c, k, st)), st);
+      return sv_ev(s.f(x), xs.slice(1), all.B(x), cx, k, st);
     }
     case "Mat": {
       const all = ty_all(T);
       return sv_ev(xs[0], [], all.A, cx, (v, c) =>
         sv_mat(s, all, v, xs.slice(1), c, k, st), st);
-    }
-    case "Let": {
-      const o = term_open(s);
-      return sv_seq(s.v, cx, st, (vs, c) => let_open(o.ps,
-        vs.map((v, j) => sv_ann(v, ty_ann(s.v[j]))),
-        sv_ev(o.b, xs, T, c, k, st), s.q));
     }
     case "Ctr": {
       return sv_seq(s.x, cx, st, (vs, c) =>
@@ -1289,9 +1282,8 @@ function sv_ev(t: HTerm, xs: HTerm[], T: HTerm | null, cx: SvCx, k: SvK,
           return sv_ev(sv_raw(g.k), all, tld.T, cx, k, st);
         }
       }
-      return mat_head(g) || g.$ === "Lam" ? sv_ev(h, all, ty_ann(h), cx, k, st)
-        : sv_seq(all, cx, st, (vs, c) =>
-          k(vs.reduce((f, v) => Bend.App(f, v), h), c));
+      return sv_seq(all, cx, st, (vs, c) =>
+        k(vs.reduce((f, v) => Bend.App(f, v), h), c));
     }
     default: {
       return k(s, cx);
@@ -1306,12 +1298,13 @@ function sv_mat(M: Of<"Mat">, all: Of<"All">, v: HTerm, rest: HTerm[],
   const { arms, end } = mat_arms(M);
   const sc = sv_var(v);
   const adt = ty_adt(all.A);
-  if (sc.$ === "Ctr") {
-    const arm = arms.find(([c]) => c === sc.k);
-    return sv_ev(arm?.[1] ?? end, arm ? [...ctr_flds(sc), ...rest]
-      : [v, ...rest], null, cx, k, st);
+  const arm = sc.$ === "Ctr" && arms.find(([c]) => c === sc.k);
+  if (arm) {
+    return sv_ev(arm[1], [...ctr_flds(sc as Of<"Ctr">), ...rest], null, cx,
+      k, st);
   }
-  if (!adt || term_strip(end).$ !== "Efq" || arms.some(([c]) => c === "WCon")) {
+  if (sc.$ === "Ctr" || !adt || term_strip(end).$ !== "Efq"
+    || arms.some(([c]) => c === "WCon")) {
     throw SV_BAIL;
   }
   const on = (s: HTerm): HTerm => {
@@ -1352,33 +1345,20 @@ function sv_fields(c: Name, xs: HTerm[], st: SvSt,
 // the tail call
 function sv_call(g: Name, sm: Same, args: HTerm[], cx: SvCx, k: SvK,
   st: SvSt): HTerm {
-  const doms = tele_unbind(tld_of(g).T).doms;
   const ls = sv_leaves(sm);
-  const ans = ls.filter((l) => l.j === null);
-  if (ans.length !== 1) {
+  if (ls.some((l) => l.j !== null && sv_var(args[l.j]).$ !== "Var")) {
     throw SV_BAIL;
   }
-  const bind = (as: HTerm[], c0: SvCx): HTerm => {
-    const i = as.length;
-    const p = probe("a");
-    if (i === args.length) {
-      const core = tld_of(g + "~core");
-      const call = Bend.Ann(as.reduce((f: HTerm, a) => Bend.App(f, a),
-        Bend.Ref(g + "~core")),
-        core ? tele_fill(core.T, as) : ans[0].T);
-      const c = probe("c");
-      const build = (t: Same): HTerm => Bend.Ann(t.kids ? Bend.Ctr("Tuple",
-        t.kids.map(build)) : t.j === null ? c : as[t.j], t.T);
-      const body = k(build(sm), c0);
-      return st.core && g === st.def && sv_var(body) === c ? call
-        : let_open([c], [call], body);
-    }
-    return !ls.some((l) => l.j === i) || sv_var(args[i]).$ === "Var"
-      ? bind([...as, args[i]], c0) : sv_ev(args[i], [], doms[i][2], c0,
-        (v, c) => let_open([p], [sv_ann(v, doms[i][2])],
-          bind([...as, p], c)), st);
-  };
-  return bind([], cx);
+  const core = tld_of(g + "~core");
+  const call = Bend.Ann(args.reduce((f: HTerm, a) => Bend.App(f, a),
+    Bend.Ref(g + "~core")), core ? tele_fill(core.T, args)
+    : ls.find((l) => l.j === null)!.T);
+  const c = probe("c");
+  const build = (t: Same): HTerm => Bend.Ann(t.kids ? Bend.Ctr("Tuple",
+    t.kids.map(build)) : t.j === null ? c : args[t.j], t.T);
+  const body = k(build(sm), cx);
+  return st.core && g === st.def && sv_var(body) === c ? call
+    : let_open([c], [call], body);
 }
 
 // the leaves of k's result that answer a parameter unchanged, if a core
@@ -1427,10 +1407,11 @@ function sv_same(k: Name): Same | null {
   if (same) {
     FL.book.tlds[k + "~core"] = { ...tld, T: ty(tld.T, doms.length) };
     FL.sames.set(k, S);
-  }
-  if (same && !sv_try(() => sv_uses(sv_core(k), DUMMY) >= 0, false)) {
-    delete FL.book.tlds[k + "~core"];
-    FL.sames.set(k, null);
+    // the core is built in full once, or the def keeps none
+    if (!sv_try(() => sv_uses(sv_core(k), DUMMY) >= 0, false)) {
+      delete FL.book.tlds[k + "~core"];
+      FL.sames.set(k, null);
+    }
   }
   return FL.sames.get(k)!;
 }
@@ -1460,26 +1441,23 @@ function sv_body(k: Name, h: HTerm): HTerm {
   if (FL.js || ![...sv_refs(k)].some((g) => sv_same(g))) {
     return h;
   }
-  const st = { def: "", S: null, core: false, fuel: Infinity, R: DUMMY };
+  const st = { def: "", S: null, core: false, fuel: 0, R: DUMMY };
   const map = (t: HTerm): HTerm => {
     const s = Bend.term_force(t);
     if (s.$ === "App" || s.$ === "Ref") {
       const [g, as] = sv_unapply(s);
       const ys = as.map(map);
       const r = term_strip(g);
-      const sm = r.$ === "Ref" ? sv_same(r.k) : null;
-      const doms = sm ? tele_unbind(tld_of((r as Of<"Ref">).k).T).doms : [];
-      if (!sm || ys.length !== doms.length) {
-        return ys.reduce((f, y) => Bend.App(f, y), g);
-      }
-      // an argument the result hands back is let-bound, not walked: the
-      // caller's own code is never inlined into
-      const ps = ys.map((y) => sv_var(y).$ === "Var" ? null : probe("a"));
-      const call = sv_try(() => sv_call((r as Of<"Ref">).k, sm,
-        ys.map((y, i) => ps[i] ?? y), new Map(), (v) => v, st), null);
+      const f = r.$ === "Ref" ? r.k : "";
+      const sm = f ? sv_same(f) : null;
+      const doms = sm ? tele_unbind(tld_of(f).T).doms : [];
+      // its arguments are variables, so the caller is never walked
+      const ps = ys.map((y) => sv_var(y).$ === "Var" ? y : probe("a"));
+      const call = sm && ys.length === doms.length
+        && sv_try(() => sv_call(f, sm, ps, new Map(), (v) => v, st), null);
       return !call ? ys.reduce((f, y) => Bend.App(f, y), g)
-        : ys.reduceRight((b, y, i) => ps[i] ? let_open([ps[i]!],
-          [sv_ann(y, doms[i][2])], b) : b, call);
+        : ys.reduceRight((b, y, i) => ps[i] === y ? b
+          : let_open([ps[i]], [sv_ann(y, doms[i][2])], b), call);
     }
     return s.$ === "Ann" ? Bend.Ann(map(s.x), s.T, s.s)
       : s.$ === "Lam" ? Bend.Lam(s.k, s.i, (y: HTerm) => map(s.f(y)), s.s, s.q)
