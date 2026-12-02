@@ -1123,6 +1123,9 @@ type SvSt = { def: Name; S: Same | null; core: boolean; fuel: number;
   R: HTerm };
 
 const SV_BAIL = {};
+// the matches the walk builds applied to a value, which the emitter takes
+// in place (a source match applied in place compiles as before)
+const SV_CASES = new WeakSet<HTerm>();
 
 function sv_try<T>(f: () => T, or: T): T {
   try {
@@ -1174,7 +1177,8 @@ function sv_eqv(t: HTerm, u: HTerm, cx: SvCx): boolean {
   const d: [Name, HTerm[]] | undefined = s.$ === "Var" ? cx.get(s)
     : s.$ === "Ctr" ? [s.k, s.x] : undefined;
   return s === sv_var(u) || !!c && !!d && c[0] === d[0]
-    && c[1].length === d[1].length && d[1].every((y, i) => sv_eqv(y, c[1][i], cx));
+    && c[1].length === d[1].length
+    && d[1].every((y, i) => sv_eqv(y, c[1][i], cx));
 }
 
 function sv_unapply(t: HTerm): [HTerm, HTerm[]] {
@@ -1286,7 +1290,8 @@ function sv_ev(t: HTerm, xs: HTerm[], T: HTerm | null, cx: SvCx, k: SvK,
         }
       }
       return mat_head(g) || g.$ === "Lam" ? sv_ev(h, all, ty_ann(h), cx, k, st)
-        : sv_seq(all, cx, st, (vs, c) => k(vs.reduce((f, v) => Bend.App(f, v), h), c));
+        : sv_seq(all, cx, st, (vs, c) =>
+          k(vs.reduce((f, v) => Bend.App(f, v), h), c));
     }
     default: {
       return k(s, cx);
@@ -1309,10 +1314,14 @@ function sv_mat(M: Of<"Mat">, all: Of<"All">, v: HTerm, rest: HTerm[],
   if (!adt || term_strip(end).$ !== "Efq" || arms.some(([c]) => c === "WCon")) {
     throw SV_BAIL;
   }
-  const on = (s: HTerm): HTerm => Bend.App(Bend.Ann(arms.reduceRight<HTerm>(
-    (m, [c, h]) => Bend.Mat(c, sv_fields(c, adt.x, st, (ys) =>
-      sv_ev(h, [...ys, ...rest], null, new Map(cx).set(s, [c, ys]), k, st)),
-    m), Bend.Efq()), Bend.All(all.q, "s", 0, all.A, (_: HTerm) => st.R)), s);
+  const on = (s: HTerm): HTerm => {
+    const m = arms.reduceRight<HTerm>((m, [c, h]) => Bend.Mat(c,
+      sv_fields(c, adt.x, st, (ys) => sv_ev(h, [...ys, ...rest], null,
+        new Map(cx).set(s, [c, ys]), k, st)), m), Bend.Efq());
+    SV_CASES.add(m);
+    return Bend.App(Bend.Ann(m, Bend.All(all.q, "s", 0, all.A,
+      (_: HTerm) => st.R)), s);
+  };
   const p = probe("s");
   return sc.$ === "Var" ? on(sc) : let_open([p], [sv_ann(v, all.A)], on(p));
 }
@@ -1354,7 +1363,8 @@ function sv_call(g: Name, sm: Same, args: HTerm[], cx: SvCx, k: SvK,
     const p = probe("a");
     if (i === args.length) {
       const core = tld_of(g + "~core");
-      const call = Bend.Ann(as.reduce((f: HTerm, a) => Bend.App(f, a), Bend.Ref(g + "~core")),
+      const call = Bend.Ann(as.reduce((f: HTerm, a) => Bend.App(f, a),
+        Bend.Ref(g + "~core")),
         core ? tele_fill(core.T, as) : ans[0].T);
       const c = probe("c");
       const build = (t: Same): HTerm => Bend.Ann(t.kids ? Bend.Ctr("Tuple",
@@ -1365,7 +1375,8 @@ function sv_call(g: Name, sm: Same, args: HTerm[], cx: SvCx, k: SvK,
     }
     return !ls.some((l) => l.j === i) || sv_var(args[i]).$ === "Var"
       ? bind([...as, args[i]], c0) : sv_ev(args[i], [], doms[i][2], c0,
-        (v, c) => let_open([p], [sv_ann(v, doms[i][2])], bind([...as, p], c)), st);
+        (v, c) => let_open([p], [sv_ann(v, doms[i][2])],
+          bind([...as, p], c)), st);
   };
   return bind([], cx);
 }
@@ -2778,7 +2789,7 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
     }
     default: {
       const [hd, as] = sv_unapply(x);
-      if (as.length > 0 && mat_head(term_strip(hd))) {
+      if (as.length > 0 && SV_CASES.has(term_strip(hd))) {
         return emit_body(sc, hd, null, [...emit_each(sc, as), ...args], dst);
       }
       if (args.length > 0) {
