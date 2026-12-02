@@ -3059,6 +3059,11 @@ function clo_book(roots: Name[]): void {
       continue;
     }
     seen.add(k);
+    // a def with no source body (a core of the hand-back pass) is built as
+    // it is emitted, with lets that are never lowered
+    if (!tld.e) {
+      continue;
+    }
     const f = fun_of(k);
     // a body with no lambda nor constant in a call is not walked
     const strip = (t: any): any => t.$ === "Ann" ? strip(t.x) : t;
