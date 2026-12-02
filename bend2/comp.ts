@@ -1384,8 +1384,13 @@ function sv_same(k: Name): Same | null {
   const ls = sv_leaves(S);
   const box = (T: HTerm) => lay_of(T).ks.includes("box");
   const key = (T: HTerm) => ty_key(ty_wnf(T)!);
+  // a hole is a parameter passed as one boxed word, so the core spares a
+  // rebuild: a flattened record is handed back in registers for free, and
+  // an array is never borrowed
+  const held = (T: HTerm) => lay_of(T).ks.join() === "box"
+    && ty_adt(T)?.k !== "Array";
   ls.forEach((l) => {
-    const j = box(l.T) ? doms.findIndex(([, , A], i) => key(A) === key(l.T)
+    const j = held(l.T) ? doms.findIndex(([, , A], i) => key(A) === key(l.T)
       && !ls.some((m) => m.j === i)) : -1;
     l.j = j < 0 ? null : j;
   });
@@ -1452,9 +1457,18 @@ function sv_body(k: Name, h: HTerm): HTerm {
       const ys = as.map(map);
       const r = term_strip(g);
       const sm = r.$ === "Ref" ? sv_same(r.k) : null;
-      return sm && ys.length === tele_unbind(tld_of((r as Of<"Ref">).k).T)
-        .doms.length && sv_try(() => sv_call((r as Of<"Ref">).k, sm, ys,
-        new Map(), (v) => v, st), null) || ys.reduce((f, y) => Bend.App(f, y), g);
+      const doms = sm ? tele_unbind(tld_of((r as Of<"Ref">).k).T).doms : [];
+      if (!sm || ys.length !== doms.length) {
+        return ys.reduce((f, y) => Bend.App(f, y), g);
+      }
+      // an argument the result hands back is let-bound, not walked: the
+      // caller's own code is never inlined into
+      const ps = ys.map((y) => sv_var(y).$ === "Var" ? null : probe("a"));
+      const call = sv_try(() => sv_call((r as Of<"Ref">).k, sm,
+        ys.map((y, i) => ps[i] ?? y), new Map(), (v) => v, st), null);
+      return !call ? ys.reduce((f, y) => Bend.App(f, y), g)
+        : ys.reduceRight((b, y, i) => ps[i] ? let_open([ps[i]!],
+          [sv_ann(y, doms[i][2])], b) : b, call);
     }
     return s.$ === "Ann" ? Bend.Ann(map(s.x), s.T, s.s)
       : s.$ === "Lam" ? Bend.Lam(s.k, s.i, (y: HTerm) => map(s.f(y)), s.s, s.q)
