@@ -1457,7 +1457,7 @@ function sv_body(k: Name, h: HTerm): HTerm {
         && sv_try(() => sv_call(f, sm, ps, new Map(), (v) => v, st), null);
       return !call ? ys.reduce((f, y) => Bend.App(f, y), g)
         : ys.reduceRight((b, y, i) => ps[i] === y ? b
-          : let_open([ps[i]], [sv_ann(y, doms[i][2])], b), call);
+          : let_open([ps[i] as Of<"Var">], [sv_ann(y, doms[i][2])], b), call);
     }
     return s.$ === "Ann" ? Bend.Ann(map(s.x), s.T, s.s)
       : s.$ === "Lam" ? Bend.Lam(s.k, s.i, (y: HTerm) => map(s.f(y)), s.s, s.q)
