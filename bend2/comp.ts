@@ -1413,7 +1413,10 @@ function sv_same(k: Name): Same | null {
       : Bend.All(a.q, a.k, 0, a.A, (y: HTerm) => ty(a.B(y), n - 1));
   };
   if (same) {
-    FL.book.tlds[k + "~core"] = { ...tld, T: ty(tld.T, doms.length) };
+    // no source body: sv_core builds it, so passes that rewrite source
+    // bodies (and would lower the walk's lets) leave the core alone
+    FL.book.tlds[k + "~core"] = { ...tld, T: ty(tld.T, doms.length),
+      e: undefined };
     FL.sames.set(k, S);
     // the core is built in full once, or the def keeps none
     if (!sv_try(() => sv_uses(sv_core(k), DUMMY) >= 0, false)) {
