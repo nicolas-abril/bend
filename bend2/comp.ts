@@ -2204,16 +2204,24 @@ function sv_call(g: Name, sm: Same, args: HTerm[], cx: SvCx, k: SvK,
   if (ls.some((l) => l.j !== null && sv_var(args[l.j]).$ !== "Var")) {
     throw SV_BAIL;
   }
-  const core = tld_of(g + "~core");
-  const call = Bend.Ann(args.reduce((f: HTerm, a) => Bend.App(f, a),
-    Bend.Ref(g + "~core")), core ? tele_fill(core.T, args)
-    : ls.find((l) => l.j === null)!.T);
+  const call = sv_core_call(g, sm, args);
   const c = probe("c");
-  const build = (t: Same): HTerm => Bend.Ann(t.kids ? Bend.Ctr("Tuple",
-    t.kids.map(build)) : t.j === null ? c : args[t.j], t.T);
-  const body = k(build(sm), cx);
+  const body = k(sv_build(sm, args, c), cx);
   return st.core && g === st.def && sv_var(body) === c ? call
     : let_open([c], [call], body);
+}
+
+function sv_core_call(g: Name, sm: Same, args: HTerm[]): HTerm {
+  const core = tld_of(g + "~core");
+  return Bend.Ann(args.reduce((f: HTerm, a) => Bend.App(f, a),
+    Bend.Ref(g + "~core")), core ? tele_fill(core.T, args)
+    : sv_leaves(sm).find((l) => l.j === null)!.T);
+}
+
+// the result: the core's answer c, the arguments at the holes
+function sv_build(t: Same, args: HTerm[], c: HTerm): HTerm {
+  return Bend.Ann(t.kids ? Bend.Ctr("Tuple", t.kids.map((u) =>
+    sv_build(u, args, c))) : t.j === null ? c : args[t.j], t.T);
 }
 
 // the leaves of k's result that answer a parameter unchanged, if a core
@@ -2296,7 +2304,6 @@ function sv_body(k: Name, h: HTerm): HTerm {
   if (FL.js || ![...sv_refs(k)].some((g) => sv_same(g))) {
     return h;
   }
-  const st = { def: "", S: null, core: false, fuel: 0, R: DUMMY };
   const map = (t: HTerm): HTerm => {
     const s = Bend.term_force(t);
     if (s.$ === "App" || s.$ === "Ref") {
@@ -2306,13 +2313,18 @@ function sv_body(k: Name, h: HTerm): HTerm {
       const f = r.$ === "Ref" ? r.k : "";
       const sm = f ? sv_same(f) : null;
       const doms = sm ? tele_unbind(tld_of(f).T).doms : [];
-      // its arguments are variables, so the caller is never walked
-      const ps = ys.map((y) => sv_var(y).$ === "Var" ? y : probe("a"));
-      const call = sm && ys.length === doms.length
-        && sv_try(() => sv_call(f, sm, ps, new Map(), (v) => v, st), null);
-      return !call ? ys.reduce((f, y) => Bend.App(f, y), g)
-        : ys.reduceRight((b, y, i) => ps[i] === y ? b
-          : let_open([ps[i] as Of<"Var">], [sv_ann(y, doms[i][2])], b), call);
+      if (!sm || ys.length !== doms.length) {
+        return ys.reduce((f, y) => Bend.App(f, y), g);
+      }
+      // each argument is a variable, so the caller is never walked, and the
+      // lets are plain ones, which later passes may lower
+      const go = (as: HTerm[]): HTerm => as.length === ys.length
+        ? Bend.Let(["c"], [0], [sv_core_call(f, sm, as)],
+          (cs: HTerm[]) => sv_build(sm, as, cs[0]))
+        : sv_var(ys[as.length]).$ === "Var" ? go([...as, ys[as.length]])
+        : Bend.Let(["a"], [0], [sv_ann(ys[as.length], doms[as.length][2])],
+          (zs: HTerm[]) => go([...as, zs[0]]));
+      return go([]);
     }
     return s.$ === "Ann" ? Bend.Ann(map(s.x), s.T, s.s)
       : s.$ === "Lam" ? Bend.Lam(s.k, s.i, (y: HTerm) => map(s.f(y)), s.s, s.q)
