@@ -315,7 +315,7 @@ export type Env = List<HTerm | ((s?: Span) => HTerm)>;
 export type Ctr  = { k: Name; n: number; T: HTerm; f: Name }
 export type Ctrs = Array<Ctr>;
 export type ADT  = { $: "ADT"; n: number; g: number; T: HTerm; c: Ctrs; b?: Bool; };
-export type Def  = { $: "Def"; n: number; x: number; T: HTerm; v: HTerm | null; e?: LTerm; b?: Bool; u?: Bool; i?: string[]; m?: string; l?: Bool; };
+export type Def  = { $: "Def"; n: number; x: number; T: HTerm; v: HTerm | null; e?: LTerm; b?: Bool; u?: Bool; i?: string[]; m?: string; l?: Bool; w?: LTerm; };
 export type TLD  = ADT | Def;
 export type Book = { tlds: Record<Name, TLD>; ctrs: Record<Name, Ctr>; order: Name[]; hols: number; tmps: Record<Name, Map<string, Name>>; };
 
@@ -2585,7 +2585,8 @@ export function parse_def(p: Parse, u: Bool): void {
     }
   } else {
     const vars = tele.map((cell): PVar => ({ $: "PVar", k: cell[1], i: cell[2], q: Lone(), s: cell[4] }));
-    def.v = term_higher(term_lower(term_higher(body_flatten(parse_body(p), vars, () => p.frs++))));
+    def.w = term_lower(term_higher(body_flatten(parse_body(p), vars, () => p.frs++)));
+    def.v = term_higher(def.w);
   }
   book.order.push(k);
 }
@@ -3168,7 +3169,94 @@ const RIGID: Book = book_nil();
 // two copies of one term are equal: a conversion first compares both
 // sides with every def rigid (the empty book unfolds none), then as usual
 export function term_compare(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: number = 0): boolean {
-  return compare_go(mode, RIGID, lhs, rhs, dep) || compare_go(mode, book, lhs, rhs, dep);
+  if (compare_go(mode, RIGID, lhs, rhs, dep)) {
+    return true;
+  }
+  const was = TRIED;
+  TRIED = new Map();
+  try {
+    return compare_go(mode, book, lhs, rhs, dep);
+  } finally {
+    TRIED = was;
+  }
+}
+
+// Lazy delta: before whnf evaluates both sides to the end, a conversion
+// tries one-step unfolds: calls of one def compare argument-wise, else the
+// higher def (by height) unfolds once. It never whnfs, a budget bounds it,
+// TRIED skips pairs one compare already tried, and on failure the whnf
+// compare runs as before, so it only finds conversions sooner.
+let TRIED = new Map<HTerm, Set<HTerm>>();
+const HGT = new Map<Name, number>();
+
+function def_hgt(book: Book, k: Name): number {
+  let h = HGT.get(k);
+  if (h === undefined) {
+    HGT.set(k, h = 0);
+    const st: unknown[] = [(book.tlds[k] as Def | undefined)?.w];
+    const seen = new Set<unknown>();
+    while (st.length > 0) {
+      const o = st.pop();
+      if (o !== null && typeof o === "object" && !seen.has(o)) {
+        seen.add(o);
+        const r = o as { $?: string; k?: Name };
+        if (r.$ === "Ref" && r.k !== k) {
+          h = Math.max(h, def_hgt(book, r.k as Name));
+        }
+        for (const [f, v] of Object.entries(o)) {
+          if (f !== "s") {
+            st.push(v);
+          }
+        }
+      }
+    }
+    HGT.set(k, ++h);
+  }
+  return h;
+}
+
+// a saturated call of a def with a body: its name and arguments
+function lazy_call(book: Book, t: HTerm): [Name, HTerm[]] | null {
+  const xs: HTerm[] = [];
+  while (t.$ === "Ann" || t.$ === "App" || (t.$ === "Var" && t.v !== undefined)) {
+    if (t.$ === "App") {
+      xs.unshift(t.x);
+    }
+    t = t.$ === "Ann" ? t.x : t.$ === "App" ? t.f : t.v as HTerm;
+  }
+  const d = t.$ === "Ref" ? book.tlds[t.k] : undefined;
+  return t.$ === "Ref" && d?.$ === "Def" && d.v !== null && xs.length >= d.n ? [t.k, xs] : null;
+}
+
+function lazy_eq(book: Book, a: HTerm, b: HTerm, dep: number, bud: { n: number }): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (--bud.n < 0) {
+    return false;
+  }
+  const ca = lazy_call(book, a);
+  const cb = lazy_call(book, b);
+  if (ca === null || cb === null || ca[0] !== cb[0] || ca[1].length !== cb[1].length
+      || !ca[1].every((x, j) => lazy_eq(book, x, cb[1][j], dep, bud))) {
+    const l = ca !== null && (cb === null || def_hgt(book, ca[0]) >= def_hgt(book, cb[0]));
+    const c = l ? ca : cb;
+    if (c === null) {
+      return compare_go("EQ", RIGID, a, b, dep);
+    }
+    // a case tree, let or lambda stays behind its ref: a stuck call is
+    // canonical, so only an abbreviation unfolds here
+    const t = c[1].reduce((f, x) => term_apply(f, x), (book.tlds[c[0]] as Def).v as HTerm);
+    let h = t;
+    while (h.$ === "Ann" || h.$ === "App" || (h.$ === "Var" && h.v !== undefined)) {
+      h = h.$ === "Ann" ? h.x : h.$ === "App" ? h.f : h.v as HTerm;
+    }
+    if (h.$ === "Mat" || h.$ === "Let" || h.$ === "Lam") {
+      return false;
+    }
+    return l ? lazy_eq(book, t, b, dep, bud) : lazy_eq(book, a, t, dep, bud);
+  }
+  return true;
 }
 
 // the class of a share cell: the cell its c links end at
@@ -3187,6 +3275,14 @@ function compare_go(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: 
   // two cells of one class were found EQ, and EQ implies LE
   if (lhs.$ === "Var" && rhs.$ === "Var" && cell_class(lhs) === cell_class(rhs)) {
     return true;
+  }
+  if (book !== RIGID) {
+    const row = TRIED.get(lhs) ?? new Set<HTerm>();
+    TRIED.set(lhs, row);
+    if (!row.has(rhs) && row.add(rhs) && (lazy_call(book, lhs) !== null || lazy_call(book, rhs) !== null)
+        && lazy_eq(book, lhs, rhs, dep, { n: 4096 })) {
+      return true;
+    }
   }
   let a = term_wnf(book, lhs);
   let b = term_wnf(book, rhs);
