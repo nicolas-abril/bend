@@ -4424,10 +4424,19 @@ FAR u64 pk_take_slow(Env e, Term t, THR Term* out, u32 W, u32 TI, u32 NIL,
 // clang's estimate of its size is too large to inline it on its own
 __attribute__((always_inline)) INLINE u64 pk_take(Env e, Term t,
   THR Term* out, u32 W, u32 TI, u32 NIL, u32 L) {
-  if (!pk_tag(t)) {
+  if (!pk_tag(t) && W != 1) {
     return ctr_take(e, t, W + 1, out);
   }
   DEV u64* H = e.mem;
+  if (!pk_tag(t)) {
+    // two scalar copies: as a loop, clang may make the copy one 16-byte move,
+    // which the caller's 8-byte reads of out then wait on (lexer: +47%)
+    u64 src = term_peek(H, t);
+    Term a = H[src], c = H[src + 1];
+    out[0] = a;
+    out[1] = c;
+    return term_rfc(t) ? span_fade(e, t, src, 2) : src;
+  }
   if (term_tag(t) == TAG_PKO) {
     u64 b = term_loc(t), cur = H[b];
     if (L == PK_UTF8) {
