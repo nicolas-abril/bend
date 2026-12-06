@@ -829,8 +829,13 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
   if (lay_node(k).ks.join() === "w32" || exprs.length === 0) {
     return `term_pak(${cid}, ${exprs[0] ?? 0})`;
   }
-  const pk = stat ? null : pk_of(k);
-  if (pk) {
+  const pk = pk_of(k);
+  const lit = stat && pk?.l ? pk_lit(k, pk.nil, exprs) : null;
+  if (lit) {
+    fact_add("stat", k);
+    return lit;
+  }
+  if (pk && !stat) {
     const shape = `${pk.w}, ${pk.ti}, ${cid_mac(pk.nil)}, ${pk.l}`;
     const ws = exprs.join(", ");
     return pk.w === 1
@@ -850,6 +855,65 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
   const got = s?.taken ? `${s.name} >= HEAP_OFF ? ${s.name} : ${alloc}`
     : s?.name ?? alloc;
   return `term_ctr(${cid}, ${node_fill(sc, "nd", got, exprs, fact("ctr", k))})`;
+}
+
+// A String literal: a token for its chars, laid out by pk_lits as UTF-8 after
+// the static image and read through a view (which, as a literal, holds
+// nothing)
+function pk_lit(k: Name, nil: Name, exprs: string[]): string | null {
+  const c = /^(\d+)ull$/.exec(exprs[0]);
+  const tl = exprs[1] === `term_pak(${cid_mac(nil)}, 0)` ? []
+    : FL.pkcs.get(exprs[1])?.cs;
+  if (!c || !tl) {
+    return null;
+  }
+  const cs = [Number(c[1]), ...tl];
+  return memo(FL.pkls, cs.join(), () => {
+    const id = `PKL_${FL.pkcs.size}`;
+    FL.pkcs.set(id, { k, cs });
+    return id;
+  });
+}
+
+// as the runtime's utf8_enc: past U+10FFFF, F8 and 4 bytes
+function utf8_of(cs: number[]): number[] {
+  return cs.flatMap((c) => {
+    const n = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : c < 0x110000
+      ? 4 : 5;
+    return n === 1 ? [c] : n === 5 ? [0xF8, ...[24, 16, 8, 0].map((k) =>
+      c >>> k & 255)] : [(0xF00 >> n | c >>> 6 * (n - 1)) & 255,
+      ...[...Array(n - 1).keys()].map((i) => 0x80 | c >>> 6 * (n - 2 - i)
+        & 0x3F)];
+  });
+}
+
+// The literals code reads, after the static image: longest first, one that
+// ends another read inside it
+function pk_lits(code: string): string {
+  const ids = [...new Set(code.match(/\bPKL_\d+\b/g))]
+    .map((id) => ({ id, ...FL.pkcs.get(id)! }))
+    .sort((a, b) => b.cs.length - a.cs.length);
+  const at = FL.img.length, bs: number[] = [], laid: [number[], number][] = [];
+  const defs = ids.map(({ id, k, cs }) => {
+    const p = laid.find(([qs]) => qs.length >= cs.length
+      && cs.every((c, i) => c === qs[qs.length - cs.length + i]));
+    const off = p ? p[1] + utf8_of(p[0].slice(0, p[0].length - cs.length))
+      .length : bs.length;
+    if (!p) {
+      laid.push([cs, off]);
+      bs.push(...utf8_of(cs), 0xFF);
+    }
+    return `#define ${id} term_make(TAG_PKV, ${cid_mac(k)}, ${off})`;
+  });
+  if (bs.length) {
+    defs.push(`#define PK_LIT ((STAT_OFF + ${at}) * 8)`,
+      `#define PK_LIT_LEN ${bs.length}`);
+  }
+  for (let i = 0; i < bs.length; i += 8) {
+    const w = bs.slice(i, i + 8).reduceRight((a, b) => a << 8n | BigInt(b), 0n);
+    FL.img.push(`0x${w.toString(16)}ull`);
+  }
+  return defs.join("\n");
 }
 
 // A constructor's shape, computed once for every pass that asks how its
@@ -1228,6 +1292,8 @@ function file_new(book: Bend.Book, js: boolean) {
     unit: null as Unit | null,
     tabs: new Map<string, number>(),
     lits: new Map<string, number>(),
+    pkls: new Map<string, string>(),
+    pkcs: new Map<string, { k: Name; cs: number[] }>(),
     consts: new Map<Lay, Map<HTerm, Val>>(),
     img: [] as string[],
     tails: new Map<Name, Set<Name>>(),
@@ -2868,7 +2934,9 @@ export function compile_book(book: Bend.Book): string {
   const dev = reach([...[...FL.bangs].map(seg_fid), ...wide ? clos : []]);
   const segs = all.filter((s) => !s.native && live.has(s.fid));
   const spins = all.filter((s) => s.native && live.has(s.fid));
-  const tabs = c_header(segs, clos);
+  const lits = pk_lits([...all.flatMap((s) => s.lines), ...FL.img,
+    ...FL.tabs.keys()].join("\n"));
+  const tabs = [lits, c_header(segs, clos)].join("\n");
   // a spin may call one defined after it
   const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
     spins.map((s) => s.head + ";").join("\n"),
@@ -3918,6 +3986,10 @@ INLINE bool term_triv(Term t) {
 OUTLINE Term pk_slice(Env e, Term t);
 
 OUTLINE Term rfc_wrap(Env e, Term t, u32 cnt) {
+  // a String literal's view is static: shared as it is
+  if (term_tag(t) == TAG_PKV && term_loc(t) < HEAP_OFF) {
+    return t;
+  }
   if (term_tag(t) == TAG_PKO || term_tag(t) == TAG_PKV) {
     t = pk_slice(e, t);
   }
@@ -4095,11 +4167,26 @@ INLINE void pk_unref(Env e, u64 b) {
   }
 }
 
+#ifndef PK_LIT
+#define PK_LIT 0
+#define PK_LIT_LEN 0
+#endif
+
+_Static_assert(PK_LIT_LEN < HEAP_OFF, "String literals past HEAP_OFF bytes");
+
+// a view's address: a String literal's view holds its offset into the
+// literals (PK_LIT), below HEAP_OFF, so it is a static term as a static node
+// is; any other view, an address past the heap's start
+INLINE u64 pk_va(Term t) {
+  u64 a = term_loc(t);
+  return a < HEAP_OFF ? a + PK_LIT : a;
+}
+
 // the address of a packed term's next cell
 INLINE u64 pk_at(DEV u64* H, Term t, u32 L) {
   u64 g = term_tag(t);
   if (g == TAG_PKV) {
-    return term_loc(t);
+    return pk_va(t);
   }
   if (g == TAG_PKO) {
     return pk_base(term_loc(t), L) + H[term_loc(t)];
@@ -4129,8 +4216,8 @@ INLINE bool pk_more(DEV u64* H, u64 a, u32 L) {
 }
 
 // a borrowed read of a list node: a packed one's tail is a view
-INLINE void pk_view(Env e, Term t, THR Term* out, u32 W, u32 TI, u32 NIL,
-  u32 L) {
+OUTLINE void pk_view_slow(Env e, Term t, THR Term* out, u32 W, u32 TI,
+  u32 NIL, u32 L) {
   DEV u64* H = e.mem;
   if (!pk_tag(t)) {
     u64 at = term_peek(H, t);
@@ -4139,10 +4226,33 @@ INLINE void pk_view(Env e, Term t, THR Term* out, u32 W, u32 TI, u32 NIL,
     }
     return;
   }
-  u64 a = pk_at(H, t, L);
-  a += pk_cell(H, a, out, W, TI, L);
-  out[TI] = pk_more(H, a, L) ? term_make(TAG_PKV, term_aux(t), a)
-    : term_pak(NIL, 0);
+  u64 a = pk_at(H, t, L), n = pk_cell(H, a, out, W, TI, L);
+  out[TI] = !pk_more(H, a + n, L) ? term_pak(NIL, 0)
+    : term_tag(t) == TAG_PKV ? t + n : term_make(TAG_PKV, term_aux(t), a + n);
+}
+
+// a borrowed read: a node's words (as two scalar copies when one-word cells,
+// see pk_take) or a view's next ASCII byte, inline; else the general case
+__attribute__((always_inline)) INLINE void pk_view(Env e, Term t,
+  THR Term* out, u32 W, u32 TI, u32 NIL, u32 L) {
+  DEV u64* H = e.mem;
+  if (!pk_tag(t) && W == 1) {
+    u64 at = term_peek(H, t);
+    Term a = H[at], c = H[at + 1];
+    out[0] = a;
+    out[1] = c;
+    return;
+  }
+  if (L == PK_UTF8 && term_tag(t) == TAG_PKV) {
+    u64 a = pk_va(t);
+    u8 x = pk_bytes(H)[a];
+    if (x < 0x80) {
+      out[0] = x;
+      out[1] = pk_bytes(H)[a + 1] != 0xFF ? t + 1 : term_pak(NIL, 0);
+      return;
+    }
+  }
+  pk_view_slow(e, t, out, W, TI, NIL, L);
 }
 
 // the same, its shape from the constructor's table entry
@@ -4158,37 +4268,39 @@ INLINE void pk_view_any(Env e, Term t, THR Term* out) {
   }
 }
 
+// a view's cells (a borrowed tail, a literal) copied to a block of their
+// own, with room for r units in front of them
+OUTLINE u64 pk_copy(Env e, Term t, u64 r) {
+  DEV u64* H = e.mem;
+  Cid c = CID_T[term_aux(t)];
+  u32 L = c.pkl;
+  u64 a = pk_va(t), n = 0;
+  Term fb[8];
+  while (pk_more(H, a + n, L)) {
+    n += pk_cell(H, a + n, fb, c.pkw, c.pkti, L);
+  }
+  u32 cls = 2;
+  while (pk_cap(cls, L) < n + r) {
+    cls += 1;
+  }
+  u64 b = heap_alloc(e, cls), cur = pk_cap(cls, L) - n;
+  if (L == PK_UTF8) {
+    __builtin_memcpy(pk_bytes(H) + pk_base(b, L) + cur, pk_bytes(H) + a, n);
+  } else {
+    for (u64 i = 0; i < n; i += 1) {
+      H[pk_base(b, L) + cur + i] = H[a + i];
+    }
+  }
+  pk_init(H, b, cls, cur, cur + n, L);
+  return b;
+}
+
 // a shared list: an owner's block goes to a slice, which holds its
 // reference; a view's cells are copied to a block of their own
 OUTLINE Term pk_slice(Env e, Term t) {
   DEV u64* H = e.mem;
-  Cid c = CID_T[term_aux(t)];
-  u32 L = c.pkl;
-  u64 b, cur;
-  if (term_tag(t) == TAG_PKV) {
-    u64 a = term_loc(t), n = 0;
-    Term fb[8];
-    while (pk_more(H, a + n, L)) {
-      n += pk_cell(H, a + n, fb, c.pkw, c.pkti, L);
-    }
-    u32 cls = 2;
-    while (pk_cap(cls, L) < n) {
-      cls += 1;
-    }
-    b = heap_alloc(e, cls);
-    if (L == PK_UTF8) {
-      __builtin_memcpy(pk_bytes(H) + pk_base(b, L), pk_bytes(H) + a, n);
-    } else {
-      for (u64 i = 0; i < n; i += 1) {
-        H[pk_base(b, L) + i] = H[a + i];
-      }
-    }
-    pk_init(H, b, cls, 0, n, L);
-    cur = 0;
-  } else {
-    b = term_loc(t);
-    cur = H[b];
-  }
+  u64 b = term_tag(t) == TAG_PKV ? pk_copy(e, t, 0) : term_loc(t);
+  u64 cur = H[b];
   u64 s = heap_alloc(e, 1);
   H[s] = cur;
   H[s + 1] = b;
@@ -4453,6 +4565,15 @@ __attribute__((always_inline)) INLINE u64 pk_take(Env e, Term t,
       H[b] = cur + W;
       return 0;
     }
+  } else if (L == PK_UTF8 && term_tag(t) == TAG_PKV) {
+    // a view (a literal, read as owned): its next byte, in place
+    u64 a = pk_va(t);
+    u8 x = pk_bytes(H)[a];
+    if (x < 0x80) {
+      out[0] = x;
+      out[1] = pk_bytes(H)[a + 1] != 0xFF ? t + 1 : term_pak(NIL, 0);
+      return 0;
+    }
   }
   return pk_take_slow(e, t, out, W, TI, NIL, L);
 }
@@ -4516,6 +4637,9 @@ FAR Term pk_cons_slow(Env e, u32 CONS, u32 W, u32 TI, u32 NIL, u32 L,
     triv = triv && (j == TI || term_triv(ws[j]));
   }
   u64 n = pk_size(ws, W, L);
+  if (triv && term_tag(t) == TAG_PKV) {
+    t = term_make(TAG_PKO, CONS, pk_copy(e, t, 4 * n));
+  }
   if (triv && term_tag(t) == TAG_PKO && pk_refs(H, term_loc(t)) == 1) {
     if (H[term_loc(t)] < n) {
       t = pk_grow(e, t, n, L);
