@@ -769,10 +769,9 @@ function lay_node(k: Name): Lay {
 
 // A shared type's node seals its box fields (a count cell each), so that a
 // shared read can take them. A frozen constructor's never are: no match
-// takes its node ("thaw" otherwise: an owned match, or a borrowed read in a
-// unit that answers a borrowed part), so every read peeks it and its fields
-// stay its own; its root alone is counted. Not for a type the runtime or
-// foreign C reads (a node of words alone seals nothing).
+// takes its node ("thaw" otherwise: an owned match), so every read peeks
+// it and its fields stay its own; its root alone is counted. Not for a type
+// the runtime or foreign C reads (a node of words alone seals nothing).
 function node_seal(k: Name): boolean {
   const f = FL.book.ctrs[k]?.f;
   return fact("ctr", k) && (fact("thaw", k) || !f || OWNED.includes(f)
@@ -1558,7 +1557,7 @@ function node_fields(sc: Scope, t: string, r: string | null, k: Name,
   if (lay_packed(node)) {
     return val_arm(val_new(node.ks.map(() => `term_loc(${t})`), node));
   }
-  if (r === null || FL.unit && FL.rets.has(unit_def())) {
+  if (r === null) {
     node_thaw(k);
   }
   const taken = r === null && (fact("ctr", k) || fact("stat", k));
