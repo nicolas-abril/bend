@@ -8489,8 +8489,10 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
 // call leaves no frame, so it is not taken where it would be lent a value.
 function ctr_hole(sc: Scope, c: Spine, b: HTerm, p: Of<"Var">):
   { at: string; cls: number } | null {
+  // a packed list is built by prepending into its block: a hole would make
+  // its nodes (lexer 1.59x, kostya/json 1.22x and 3x the memory)
   const x = term_strip(b);
-  if (FL.js || x.$ !== "Ctr" || c.b || grp_fresh(sc, c)
+  if (FL.js || x.$ !== "Ctr" || pk_of(x.k) || c.b || grp_fresh(sc, c)
     || Object.hasOwn(OPTIMIZED.Array, x.k)
     || ret_at(c.k!) >= 0 || rest_use([b], p) !== 1 || sc.seg.ret !== BOX
     || fun_of(c.k!).ret !== BOX || sc.seg.lane) {
@@ -8600,7 +8602,9 @@ function dst_ok(k: Name): boolean {
   return memo(FL.dsts, k, () => {
     FL.dsts.set(k, false);
     const pa = pass_of(k), { n, h } = fun_of(k);
-    if (pa === null || ret_at(k) >= 0 || FL.grps.has(k)
+    // a twin fills holes too: a packed list's (ctr_hole) is not one
+    if (pa === null || pk_of(pa.key.split(",")[0]) || ret_at(k) >= 0
+      || FL.grps.has(k)
       || brw_of(k).some((b, i) => b && i !== live_at(k, pa.i))) {
       return false;
     }
@@ -11153,7 +11157,8 @@ INLINE Term term_keep(Env e, Term t, u32 k) {
   if (term_triv(t)) {
     return t;
   }
-  return rfc_wrap(e, t, 1 + k);
+  // a borrowed view holds nothing: its copy is held k times, not 1 + k
+  return rfc_wrap(e, t, (term_tag(t) != TAG_PKV) + k);
 }
 
 // A redirect cell holds its target's loc over a 24-bit count, which only
