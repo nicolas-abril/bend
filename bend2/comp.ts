@@ -2232,6 +2232,141 @@ function emit_open(k: Name): [Scope, Val[]] {
   return [{ ...sc, seg: seg_new(k, ret, vals), def: k }, vals];
 }
 
+// A spin walking Strings by cursor. A String parameter qualifies when the
+// loop matches it and takes (owned) or views (borrowed) its head, and the
+// cons arm uses the parameter no more. While each one's next char is ASCII
+// and not its last, the arm runs with the char read in place, the parameter
+// standing for its tail: an owner's cursor stored, a view moved on. The loop
+// then goes on as before.
+function pk_loop(seg: Seg): string[] {
+  const ls = seg.lines, sp = (l: string) => l.length - l.trimStart().length;
+  // the line closing the block line i opens; the line after its statement
+  const shut = (b: string[], i: number) => {
+    let j = i + 1;
+    while (sp(b[j]) !== sp(b[i]) || !b[j].trim().startsWith("}")) {
+      j++;
+    }
+    return j;
+  };
+  const next = (b: string[], i: number): number => !b[i].endsWith("{")
+    ? i + 1 : b[shut(b, i)].endsWith("{") ? next(b, shut(b, i))
+    : shut(b, i) + 1;
+  const ps: { p: string; f: string; t: string; own: boolean; sp: string }[] =
+    [];
+  const pre: string[][] = [];
+  let lo = 0, hi = ls.length;
+  // a take of p at line a: [spare, own, char, tail], its nil
+  const take = (a: number, p: string) => {
+    const tk = ls.slice(a, a + 4).map((l) => l.trim());
+    const fb = tk[0]?.match(/^Term (\w+)\[2\];$/)?.[1];
+    const sh = `${p}, ${fb}, 1, 1, (CID_\\w+), 1\\)`;
+    const tm = tk[1]?.match(new RegExp(`^u64 (\\w+) = (?:(pk_take)\\(e, ${sh
+      }|\\(pk_view\\(e, ${sh}, 0\\));$`));
+    const f = tk[2]?.match(new RegExp(`^u32 (\\w+) = ${fb}\\[0\\];$`));
+    const t = tk[3]?.match(new RegExp(`^Term (\\w+) = ${fb}\\[1\\];$`));
+    return fb && tm && f && t ? { p, f: f[1], t: t[1], own: !!tm[2],
+      sp: tm[1], nil: tm[3] ?? tm[4] } : null;
+  };
+  for (;;) {
+    let i = lo;
+    while (i < hi && !/^if \(term_aux\(\w+\) == CID_\w+\) \{$/
+      .test(ls[i].trim())) {
+      i = next(ls, i);
+    }
+    const m = ls[i]?.trim().match(/^if \(term_aux\((\w+)\) == (CID_\w+)\)/);
+    if (i >= hi || !m || next(ls, i) !== hi || !seg.params.includes(m[1])
+      || ps.some((q) => q.p === m[1]) || i > lo && ps.length === 0) {
+      break;
+    }
+    // the cons arm: the then arm, or the else arm when the test is for nil
+    const j = shut(ls, i);
+    const a = take(i + 1, m[1]);
+    const b = ls[j].trim() === "} else {" ? take(j + 1, m[1]) : null;
+    const k = a && a.nil !== m[2] ? a : b && b.nil === m[2] ? b : null;
+    if (!k) {
+      break;
+    }
+    pre.push(ls.slice(lo, i));
+    ps.push(k);
+    [lo, hi] = k === a ? [i + 5, j] : [j + 5, shut(ls, j)];
+  }
+  if (ps.length === 0) {
+    return [];
+  }
+  // the arm: each chunk at its own depth, moved to the loop's; a packed
+  // take spares no node; the tail is the parameter
+  const base = sp(ls[0]);
+  const word = (w: string) => new RegExp(`\\b${w}\\b`, "g");
+  const arm = [...pre.slice(1), ls.slice(lo, hi)].flatMap((c) => c.map((l) =>
+    " ".repeat(base + 4) + l.slice(c.length ? sp(c[0]) : 0)));
+  // the tail is the parameter only while nothing replaces it (a keep shares
+  // it: an owner becomes a slice, whose cursor is its own)
+  if (arm.some((l) => ps.some((x) => word(x.p).test(l)
+    && !new RegExp(`^${x.p} = r\\d+;$`).test(l.trim())
+    || l.trim().startsWith(`${x.t} = `)))) {
+    return [];
+  }
+  const body = arm.filter((l) => !ps.some((x) =>
+    l.trim() === `spare_free(e, 1, ${x.sp});`))
+    .map((l) => ps.reduce((l, x) => l.replace(word(x.t), x.p), l)
+      .replace(/WL_AGAIN\(\w+\);/, "continue;"));
+  // a path off the arm's end ends the loop: only a native spin's may (its
+  // flag breaks the spin), else none may
+  const ends = (b: string[]): boolean => {
+    let k = -1;
+    for (let i = 0; i < b.length; i = next(b, i)) {
+      k = i;
+    }
+    if (k < 0 || !b[k].endsWith("{")) {
+      return k >= 0 && /^(continue|WL_RETN\(.*\)|return .*|WL_JMP\(.*\));$/
+        .test(b[k].trim());
+    }
+    const arms: string[][] = [];
+    for (let i = k; b[i].trim().startsWith(i === k ? "if (" : "} else");) {
+      arms.push(b.slice(i + 1, shut(b, i)));
+      i = shut(b, i);
+      if (b[i].trim() === "} else {") {
+        arms.push(b.slice(i + 1, shut(b, i)));
+        return arms.every(ends);
+      }
+    }
+    return false;
+  };
+  const fall = !ends(body);
+  if (body.some((l) => ps.some((x) => word(x.sp).test(l)))
+    || fall && !seg.native) {
+    return [];
+  }
+  // each parameter's cursor q; an owner's block b (0 for a view) and the
+  // address its cursor counts from
+  const at = (x: { p: string; own: boolean }, i: number) => [
+    `u8* _pk_q${i} = 0;`, `u64 _pk_b${i} = 0, _pk_z${i} = 0;`, ...x.own
+    ? [`if (term_tag(${x.p}) == TAG_PKO) {`, `  _pk_b${i} = term_loc(${x.p});`,
+      `  _pk_z${i} = pk_base(_pk_b${i}, PK_UTF8);`,
+      `  _pk_q${i} = _pk_m + _pk_z${i} + e.mem[_pk_b${i}];`,
+      `} else if (term_tag(${x.p}) == TAG_PKV) {`,
+      `  _pk_q${i} = _pk_m + pk_va(${x.p});`, "}"]
+    : [`if (pk_tag(${x.p})) {`, `  _pk_q${i} = _pk_m + pk_at(e.mem, ${x.p}, `
+      + "PK_UTF8);",
+      `  ${x.p} = term_tag(${x.p}) == TAG_PKV ? ${x.p}`,
+      `    : term_make(TAG_PKV, term_aux(${x.p}), _pk_q${i} - _pk_m);`, "}"]];
+  const step = (x: { p: string; own: boolean }, i: number) => x.own
+    ? [`if (_pk_b${i} != 0) {`,
+      `  e.mem[_pk_b${i}] = _pk_q${i} - _pk_m - _pk_z${i};`, "} else {",
+      `  ${x.p} += 1;`, "}"] : [`${x.p} += 1;`];
+  const ix = ps.map((_, i) => i);
+  const pad = (n: number) => (l: string) => " ".repeat(n) + l;
+  return [...[`u8* _pk_m = pk_bytes(e.mem);`, ...fall ? ["bool _pk_e = 0;"]
+    : [], ...ps.flatMap(at),
+    `if (${ix.map((i) => `_pk_q${i} != 0`).join(" && ")}) {`,
+    `  while (${ix.map((i) => `_pk_q${i}[0] < 0x80 && _pk_q${i}[1] != 0xFF`)
+      .join(" && ")}) {`].map(pad(base)), ...ps.flatMap((x, i) =>
+    [`u32 ${x.f} = *_pk_q${i}++;`, ...step(x, i)]).map(pad(base + 4)),
+  ...body, ...fall ? ["_pk_e = 1;", "break;"].map(pad(base + 4)) : [],
+  ...["  }", ...fall ? ["  if (_pk_e) {", "    break;", "  }"] : [], "}"]
+    .map(pad(base))];
+}
+
 function emit_native(sc: Scope, k: Name): string {
   const name = name_id("spin_", k);
   memo(FL.units, "spin " + k, (n) => unit_new(n, () => {
@@ -2242,7 +2377,8 @@ function emit_native(sc: Scope, k: Name): string {
     const body = [...seg_text([...seg.ks.flatMap((kd, i) =>
       arr_q(kd) ? [`Term h${i} = r${i};`] : []), ...seg_take(seg),
       seg.spin ? "WL_SPIN" : "for (;;) {"],
-      1), ...seg_text(seg.lines, 2), "  break;", "  }", "  return 1;", "}"];
+      1), ...seg_text(seg.spin ? [...pk_loop(seg), ...seg.lines] : seg.lines,
+      2), "  break;", "  }", "  return 1;", "}"];
     const text = body.join("\n");
     const q = text.length + 1 < SPIN_FAR ? "INLINE"
       : seg.spin && /\bf32_(?:unbox|rewrap)\(/.test(text) ? "FAR" : "DFAR";
@@ -2943,7 +3079,8 @@ export function compile_book(book: Bend.Book): string {
     ...spins.map((s) => s.lines.join("\n"))].join("\n\n");
   const text = segs.map((seg) => {
     const out = [`  WL_CASE(${seg.fid})`, ...seg_text([...seg_take(seg),
-      "WL_OPEN", ...seg.spin ? ["WL_SPIN", ...seg.lines, "WL_SPUN"]
+      "WL_OPEN", ...seg.spin ? ["WL_SPIN", ...pk_loop(seg), ...seg.lines,
+        "WL_SPUN"]
         : seg.lines], 2), "  }}"];
     return (dev.has(seg.fid) ? out : ["#if !DEVICE", ...out, "#endif"])
       .join("\n");
