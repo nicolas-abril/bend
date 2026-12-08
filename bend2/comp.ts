@@ -8811,6 +8811,8 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
     && sc.seg.kept === undefined && u.rs[0] === null && wi >= 0
     && fun_of(d).lays[pi] === BOX && seg_pure(sc.seg)
     && mat_ctrs(x, adt).some(([c]) => fact("ctr", c))
+    // a packed list's shared take already reads in place, a slice on
+    && !mat_ctrs(x, adt).some(([c]) => pk_of(c))
     && term_any(fun_of(d).h!, (s, tail) => tail && term_spine(s).k === d)) {
     const xs = sc.seg.params.flatMap((w, j) =>
       arr_q(sc.seg.ks[j]) ? [w, arr_loc(sc, w)] : [w]);
