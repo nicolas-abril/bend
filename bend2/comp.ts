@@ -4686,20 +4686,43 @@ __attribute__((always_inline)) INLINE u64 pk_take(Env e, Term t,
     out[1] = c;
     return term_rfc(t) ? span_fade(e, t, src, 2) : src;
   }
-  if (term_tag(t) == TAG_PKO) {
-    u64 b = term_loc(t), cur = H[b];
+  // An owner or a slice whose next cell is not its last (in UTF-8, one
+  // byte): read in place, inline. Held alone, its cursor (the block's word
+  // 0, or the slice's) moves on; a counted slice still shared gives a new
+  // one, a cell on.
+  if (term_tag(t) == TAG_PKO || term_tag(t) == TAG_PKS) {
+    bool own = term_tag(t) == TAG_PKO;
+    u64 cw = own ? term_loc(t) : term_peek(H, t), b = own ? cw : H[cw + 1];
+    u64 cur = H[cw], nx = cur + W;
     if (L == PK_UTF8) {
       u8 x = pk_bytes(H)[pk_base(b, L) + cur];
-      if (x < 0x80 && cur + 1 < pk_end(H, b)) {
-        out[0] = x;
-        out[1] = t;
-        H[b] = cur + 1;
+      out[0] = x;
+      nx = x < 0x80 ? cur + 1 : pk_end(H, b);
+    } else if (nx < pk_end(H, b)) {
+      pk_cell(H, pk_base(b, L) + cur, out, W, TI, L);
+    }
+    if (nx < pk_end(H, b)) {
+      DEV u32* p = a32_at(H, term_loc(t));
+      if (own || !term_rfc(t)) {
+        out[TI] = t;
+      } else if ((a32_load(p) & RFC_CNT) == 1) {
+        a32_acq(p);
+        heap_free(e, 0, term_loc(t));
+        out[TI] = term_make(TAG_PKS, term_aux(t), cw);
+      } else {
+        u64 ns = heap_alloc(e, 1);
+        H[ns] = nx;
+        H[ns + 1] = b;
+        a32_add(pk_hi(H, b), 1);
+        out[TI] = term_make(TAG_PKS, term_aux(t), ns);
+        // our hold goes; were it the last since (others dropped), the drop
+        if ((a32_sub_rel(p, 1) & RFC_CNT) == 1) {
+          a32_add(p, 1);
+          term_drop(e, t);
+        }
         return 0;
       }
-    } else if (cur + W < pk_end(H, b)) {
-      pk_cell(H, pk_base(b, L) + cur, out, W, TI, L);
-      out[TI] = t;
-      H[b] = cur + W;
+      H[cw] = nx;
       return 0;
     }
   } else if (L == PK_UTF8 && term_tag(t) == TAG_PKV) {
