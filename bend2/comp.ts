@@ -1020,8 +1020,7 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
   if (lay_node(k).ks.join() === "w32" || exprs.length === 0) {
     return `term_pak(${cid}, ${exprs[0] ?? 0})`;
   }
-  // a node whose tail is a hole (filled later) stays a node
-  const lp = exprs.some((x) => x === "" || x === "TERM_HOLE") ? null : pk_of(k);
+  const lp = pk_of(k);
   const lit = stat && lp?.l ? pk_lit(k, lp.nil, exprs) : null;
   if (lit) {
     fact_add("stat", k);
@@ -8489,12 +8488,9 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
 // call leaves no frame, so it is not taken where it would be lent a value.
 function ctr_hole(sc: Scope, c: Spine, b: HTerm, p: Of<"Var">):
   { at: string; cls: number } | null {
-  // a packed list is built by prepending into its block: a hole would make
-  // its nodes (lexer 1.59x, kostya/json 1.22x and 3x the memory)
   const x = term_strip(b);
-  if (FL.js || x.$ !== "Ctr" || pk_of(x.k) || c.b || grp_fresh(sc, c)
-    || Object.hasOwn(OPTIMIZED.Array, x.k)
-    || ret_at(c.k!) >= 0 || rest_use([b], p) !== 1 || sc.seg.ret !== BOX
+  if (FL.js || x.$ !== "Ctr" || c.b || grp_fresh(sc, c) || ret_at(c.k!) >= 0
+    || rest_use([b], p) !== 1 || sc.seg.ret !== BOX
     || fun_of(c.k!).ret !== BOX || sc.seg.lane) {
     return null;
   }
@@ -8502,16 +8498,28 @@ function ctr_hole(sc: Scope, c: Spine, b: HTerm, p: Of<"Var">):
   const own = (q: Of<"Var">, d: Bind) => val_owned(d.val).length > 0
     && rest_use(c.xs, q) > 0 && (rest_use([b], q) > 0 || c.xs.some((a, i) =>
       brw[i] && term_strip(a).$ === "Var" && probe_of(term_strip(a)) === q));
-  const ls = lay_node(x.k).arms![x.k];
   const j = ctr_flds(x).findIndex((f) => term_strip(f).$ === "Var"
     && probe_of(term_strip(f)) === p);
-  if (j < 0 || ls[j] !== BOX || [...sc.uses].some(([q, d]) => own(q, d))) {
+  const at = hole_at(x.k, j);
+  if (at === null || [...sc.uses].some(([q, d]) => own(q, d))) {
+    return null;
+  }
+  return { at: `${at}, ${Number(node_seal(x.k))}`,
+    cls: cls_fit(node_pack(x.k)?.n ?? lay_node(x.k).ks.length) };
+}
+
+// The word of a node of k whose field j can be a hole, filled later: a
+// boxed field of a plain node. An Array's is no node; a packed list's
+// nodes go into its block, which a hole would leave unpacked (lexer 1.59x,
+// kostya/json 1.22x and 3x the memory).
+function hole_at(k: Name, j: number): number | null {
+  const ls = lay_node(k).arms?.[k];
+  if (j < 0 || ls?.[j] !== BOX || Object.hasOwn(OPTIMIZED.Array, k)
+    || pk_of(k)) {
     return null;
   }
   const w = ls.slice(0, j).flatMap((l) => l.ks).length;
-  const pk = node_pack(x.k);
-  return { at: `${pk ? pk.at[w][0] : w}, ${Number(node_seal(x.k))}`,
-    cls: cls_fit(pk?.n ?? ls.flatMap((l) => l.ks).length) };
+  return node_pack(k)?.at[w][0] ?? w;
 }
 
 // A def passes a parameter through when every path returns it, a node with
@@ -8568,15 +8576,9 @@ function pass_go(t: HTerm, as: HTerm[], p: Of<"Var">, self: [Name, number],
     return probe_of(x) === p ? new Set() : null;
   }
   if (x.$ === "Ctr") {
-    const fs = ctr_flds(x), j = one(fs);
-    const ls = lay_node(x.k).arms?.[x.k];
-    if (j < 0 || ls?.[j] !== BOX || Object.hasOwn(OPTIMIZED.Array, x.k)) {
-      return null;
-    }
-    const w = ls.slice(0, j).flatMap((l) => l.ks).length;
-    const pk = node_pack(x.k);
-    return all([pass_go(fs[j], [], p, self, st, last),
-      new Set([`${x.k}, ${pk ? pk.at[w][0] : w}`])]);
+    const fs = ctr_flds(x), j = one(fs), at = hole_at(x.k, j);
+    return at === null ? null : all([pass_go(fs[j], [], p, self, st, last),
+      new Set([`${x.k}, ${at}`])]);
   }
   if (x.$ === "Let") {
     const o = term_open(x), j = one(x.v);
@@ -8602,9 +8604,7 @@ function dst_ok(k: Name): boolean {
   return memo(FL.dsts, k, () => {
     FL.dsts.set(k, false);
     const pa = pass_of(k), { n, h } = fun_of(k);
-    // a twin fills holes too: a packed list's (ctr_hole) is not one
-    if (pa === null || pk_of(pa.key.split(",")[0]) || ret_at(k) >= 0
-      || FL.grps.has(k)
+    if (pa === null || ret_at(k) >= 0 || FL.grps.has(k)
       || brw_of(k).some((b, i) => b && i !== live_at(k, pa.i))) {
       return false;
     }
