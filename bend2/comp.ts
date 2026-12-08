@@ -11572,10 +11572,6 @@ FAR void term_drop(Env e, Term t) {
         heap_free(e, 0, r);
       }
     }
-    if (!term_triv(t) && pk_tag(t)) {
-      pk_drop(e, t);
-      t = 0;
-    }
     if (!term_triv(t) && term_tag(t) == TAG_CTR) {
       u64 loc = term_loc(t);
       u32 n = cid_arity(term_aux(t)), i = 1;
@@ -11591,7 +11587,9 @@ FAR void term_drop(Env e, Term t) {
         continue;
       }
     }
-    if (!term_triv(t)) {
+    if (!term_triv(t) && pk_tag(t)) {
+      pk_drop(e, t);
+    } else if (!term_triv(t)) {
       u64 tag = term_tag(t);
       if (tag == TAG_ARR && blk_view(t)) {
         t = view_own(e, t);
