@@ -1129,14 +1129,15 @@ function pk_lits(code: string): string {
   return defs.join("\n");
 }
 
-// A constructor's shape, computed once for every pass that asks how its
-// datatype nests: its node's words, the words that hold its own family
-// (lay_holds, as term_drop's spine reads them), that spine, and, when the
-// datatype is list-shaped, how the runtime may pack it. List-shaped: two
-// constructors, one with no fields, the other with exactly one field of the
-// type itself (its tail, the only word holding the family) and every field
-// one word. Not for a type the runtime or foreign C reads in place.
-type Shape = { words: number; rec: number[]; spine: number;
+// A constructor's node as the runtime sees it, computed once: its words
+// (node_pack's, if it shares them), its last raw ones, term_drop's spine
+// (the last word that holds its own family, lay_holds, counted from the
+// end of its terms) and, when the datatype is list-shaped and its words are
+// its fields, how the runtime may pack it. List-shaped: two constructors, one
+// with no fields, the other with exactly one field of the type itself (its
+// tail, the only word holding the family) and every field one word. Not for
+// a type the runtime or foreign C reads in place.
+type Shape = { words: number; raw: number; spine: number;
   list: { w: number; ti: number; nil: Name } | null };
 
 const PK_NOT = ["Word.Con"];
@@ -1145,9 +1146,10 @@ function ctr_shape(k: Name): Shape {
   return memo(FL.shapes, k, () => {
     const ctr = FL.book.ctrs[k];
     const tld = ctr && tld_of(ctr.f);
-    const lay = lay_node(k), n = lay.ks.length;
+    const lay = lay_node(k), n = lay.ks.length, pk = node_pack(k);
+    const words = pk?.n ?? n, raw = pk?.raw ?? 0;
     if (!ctr || tld?.$ !== "ADT") {
-      return { words: n, rec: [], spine: 0, list: null };
+      return { words, raw, spine: 0, list: null };
     }
     const rec = lay_holds(tele_unbind(ctr.T).ret, lay, ctr.f).ks
       .flatMap((x, i) => x === "box" ? [i] : []);
@@ -1156,10 +1158,11 @@ function ctr_shape(k: Name): Shape {
     const nil = tld.c.length === 2 ? tld.c.find((c) => c.k !== k) : undefined;
     const list = !FL.js && nil && ctr_doms(nil).length === 0
       && rec.length === 1 && self.length === 1 && rec[0] === self[0]
-      && n === doms.length && n >= 2 && !lay_packed(lay)
+      && n === doms.length && n >= 2 && !lay_packed(lay) && !pk
       && !PK_NOT.includes(ctr.f) ? { w: n - 1, ti: self[0], nil: nil.k } : null;
-    return { words: n, rec, spine: rec.length ? n - 1 - rec[rec.length - 1] : 0,
-      list };
+    const at = rec.at(-1);
+    return { words, raw, list,
+      spine: at === undefined ? 0 : words - raw - 1 - (pk?.at[at][0] ?? at) };
   });
 }
 
@@ -1172,8 +1175,7 @@ const PK_ALL = (globalThis as any).process?.env?.BEND_PACK === "all";
 function pk_of(k: Name): (NonNullable<Shape["list"]> & { l: number }) | null {
   const sh = ctr_shape(k).list;
   const f = FL.book.ctrs[k]?.f;
-  // a node whose words share a slot (node_pack) is not laid out in cells
-  if (!sh || f !== "String" && !PK_ALL || node_pack(k)) {
+  if (!sh || f !== "String" && !PK_ALL) {
     return null;
   }
   return { ...sh, l: f === "String" && sh.w === 1 && sh.ti === 1 ? 1 : 0 };
@@ -9322,10 +9324,8 @@ function c_header(segs: Seg[], clos: string[]): string {
     cids.set(k, [n > WIDE ? 240 + Math.log2(n) : n, d, raw]);
   for (const k of FL.srcs.keys()) {
     for (const c of (tld_of(k) as Bend.ADT).c ?? []) {
-      const lay = lay_node(c.k), pk = node_pack(c.k), n = pk?.n ?? lay.ks.length;
-      const at = lay_holds(tele_unbind(c.T).ret, lay, k).ks.lastIndexOf("box");
-      const raw = pk?.raw ?? 0;
-      cid(c.k, n, at < 0 ? 0 : n - raw - 1 - (pk?.at[at][0] ?? at), raw);
+      const sh = ctr_shape(c.k);
+      cid(c.k, sh.words, sh.spine, sh.raw);
     }
   }
   done_defs(def_foreign).forEach(([k]) => cid(k, fun_of(k).lays.length));
