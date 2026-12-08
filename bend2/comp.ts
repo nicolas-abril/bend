@@ -2856,7 +2856,6 @@ function set_run(sc: Scope, m: Spine): Val | null {
   const a = emit_alias(sc, vs[0], "a");
   const [l, b] = emit_hold(sc, [arr_loc(sc, a), `(u32)${vs[1 + 2 * at
     .findIndex((o) => o![1] === lo)]} & (u32)(blk_size(${a}) - 1)`], "b");
-  arr_event(sc, [a]);
   file_push(sc, `if (${b} + 31 < blk_size(${a})) {`, ...at.map((o, j) =>
     `  blk_ptr(e.mem, ${l}, ${b})[${o![1] - lo}] = (u32)${vs[2 + 2 * j]};`),
   "} else {", ...at.map((_, j) => `  blk_write(e.mem, 0, ${l}, blk_at(${a}, ${
