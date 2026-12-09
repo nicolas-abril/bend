@@ -2249,12 +2249,13 @@ function emit_lanes(sc: Scope, k: Name, ws: string[], ls: string[],
     ...k === b ? q((j) => `${to(j).slice(1)} = ${ws[j]};`)
       : [`${emit_native(sc, k, b)}(${["e", u + "d", ...ws, ...q(to)]
         .join(", ")});`]];
-  // over arrays, the lane step is b's mask-free copy, and a lane runs it
-  // once lanein_ finds each of its turns in its arrays: clang reads the
-  // lanes' cells side by side then (doitgen 0.33x the cycles); masked, one
-  // by one (2.2x). b's spin first: the step reads its forms.
+  // over arrays, the rounds step b's mask-free copy (lanex_) once lanein_
+  // finds each lane's turns in its arrays: clang reads the lanes' cells side
+  // by side then (doitgen 0.33x the cycles). b's spin first: the lane
+  // variants read its forms.
   const end = emit_native(sc, b), step = emit_native(sc, b, b);
-  const inb = arrs.length > 0 ? seg_ref(sc, name_id("lanein_", b)) : "";
+  const [sx, inb] = arrs.length > 0 ? ["lanex_", "lanein_"].map((x) =>
+    seg_ref(sc, name_id(x, b))) : [];
   const rn = fk.ret.ks.length;
   // an array's lanes run once the loop's copy (lane_arrs) and b (lane_check)
   // pass their checks: until then the gate reads 0
@@ -2284,16 +2285,28 @@ function emit_lanes(sc: Scope, k: Name, ws: string[], ls: string[],
       ...used.map((q) => `u32 ${u}k_${q} = ${q};`),
       ...arrs.map((j) => `${u}a${j} = ${ws[j]};`));
     each(...enter("l", (j) => `&${u}q${j}[l]`),
-      `${u}e &= ${u}q${c}[l] == ${u}q${c}[0];`, ...inb ? [`${u}e &= ${inb}(${[
-        "e", ...q((j) => arrs.includes(j) ? `${u}a${j}` : `${u}q${j}[l]`)]
-        .join(", ")});`] : []);
+      `${u}e &= ${u}q${c}[l] == ${u}q${c}[0];`);
     file_push(sc, ...uni.map((j) =>
       `${lay_c(kb[j])} ${u}u${j} = ${u}q${j}[0];`));
-    block(sc, `for (Term n = ${u}e ? ${u}q${c}[0] : 0; n != 0; n--) {`, () =>
-      each(`${step}(${["e", u + "d", ...q((j) => j === c ? "n"
+    const round = (f: string) => block(sc,
+      `for (Term n = ${u}e ? ${u}q${c}[0] : 0; n != 0; n--) {`, () =>
+      each(`${f}(${["e", u + "d", ...q((j) => j === c ? "n"
         : arrs.includes(j) ? `${u}a${j}` : uni.includes(j)
           ? `/*uni ${u} ${j}*/${u}q${j}[l]` : `${u}q${j}[l]`),
       ...q((j) => `&${u}q${j}[l]`)].join(", ")});`));
+    if (!inb) {
+      round(step);
+    } else {
+      // A lane that would leave its arrays: over one, the rounds step
+      // masked; over more, clang reads masked lanes one by one (doitgen
+      // 2.2x), and each lane runs alone below. Without the masked rounds,
+      // cholesky ran 1.05x the cycles of with, which never ran.
+      file_push(sc, `u32 ${u}x = 1;`);
+      each(`${u}x &= ${inb}(${["e", ...q((j) => arrs.includes(j)
+        ? `${u}a${j}` : `${u}q${j}[l]`)].join(", ")});`);
+      block(sc, `if (${u}x) {`, () => round(sx!));
+      arrs.length === 1 && block(sc, `if (!${u}x) {`, () => round(step));
+    }
     each(`if (${end}(${["e", u + "o[l]", ...q((j) => `${u}q${j}[l]`)]
       .join(", ")}) == 0) {`, "  return 0;", "}");
     file_push(sc, `${u}b = ${p} - 1;`, `${u}n = 1;`);
@@ -2484,17 +2497,17 @@ function emit_native(sc: Scope, k: Name, to?: Name): string {
       .map(([t, ex]) => `u64 ${t} = ${ex};`);
     const all = [...new Set(ix.conds)].map((c) => `(${c})`);
     if (to) {
-      // the lane step runs mask-free once lanein_ holds: every bound of
-      // every turn from these words under its array's size; with no bound,
-      // it never holds
+      // the lane step mask-free (lanex_), and lanein_: every bound of every
+      // turn from these words under its array's size; with no bound, it
+      // never holds
       const ok = all.length > 0 && bare !== seg;
-      const c = name_id("lanein_", k);
+      const [x, c] = [name_id("lanex_", k), name_id("lanein_", k)];
       const hc = `INLINE u32 ${c}(Env e${seg.ks.map((kd, i) =>
         `, ${lay_c(kd)} r${i}`).join("")})`;
-      ok && text.splice(0, text.length, ...top, ...loop(bare, 1),
-        "  return 1;", "}");
-      FL.unit!.segs.push({ ...seg, fid: c, head: hc, ix: 0, lines: [hc + " {",
-        ...seg_text(ok ? tmps : [], 1),
+      FL.unit!.segs.push({ ...seg, fid: x, head: sig("INLINE", x), ix: 0,
+        lines: [sig("INLINE", x) + " {", ...top, ...loop(ok ? bare : seg, 1),
+          "  return 1;", "}"] }, { ...seg, fid: c, head: hc, ix: 0, lines: [
+        hc + " {", ...seg_text(ok ? tmps : [], 1),
         `  return ${ok ? all.join("\n    & ") : 0};`, "}"] });
     } else if (all.length > 0) {
       // The mask-free copy runs when the countdown allows IX_RUN steps and
@@ -2509,7 +2522,7 @@ function emit_native(sc: Scope, k: Name, to?: Name): string {
       ...top, ...loop(seg, 1), "  return 1;", "}");
     }
     FL.unit!.segs.push({ ...seg, head, lines: [head + " {", ...text],
-      ix: to ? 0 : text.length - top.length - loop(seg, 1).length - 2 });
+      ix: text.length - top.length - loop(seg, 1).length - 2 });
     const st = [...seg.st].map((x) => x ?? 0);
     if (to) {
       far && fact_add("lane", k);
