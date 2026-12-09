@@ -108,9 +108,9 @@ type Of<K> = Extract<HTerm, { $: K }>;
 // arguments; p and add say it is parameter word p's current value plus add.
 // p and add: parameter word p plus add; sp and st: parameter word sp
 // stepped by st, a self call's form ("@k" plus word k, "~c" minus c, "~@k"
-// minus word k)
+// minus word k); sw: it steps by a counter times a word
 type Iv = { lo: string; hi: string; p?: number; add?: number; sp?: number;
-  st?: string };
+  st?: string; sw?: boolean };
 
 // A spin's index analysis: what each self call passes for each parameter
 // word (forms), the roles read off them, each variable's bounds, and the
@@ -6973,7 +6973,7 @@ function iv(sc: Scope, tm: HTerm): Iv {
         && b.p !== undefined && b.add === 0 ? { sp: a.p, st: "@" + b.p } : {};
       return { ...sum(a, b, "+"), ...a.p !== undefined && c
         && b.lo === b.hi && a.add! >= 0
-        ? { p: a.p, add: a.add! + Number(c[1]) } : by };
+        ? { p: a.p, add: a.add! + Number(c[1]) } : by, sw: a.sw || b.sw };
     }
     case "U32.inc": {
       return { ...sum(a, one, "+"), ...a.p !== undefined && a.add! >= 0
@@ -6981,7 +6981,9 @@ function iv(sc: Scope, tm: HTerm): Iv {
     }
     case "U32.mul":
     case "Nat.mul": {
-      return sum(a, b, "*");
+      const sw = (x: Iv, y: Iv) => x.p !== undefined
+        && FL.ix!.roles?.[x.p] !== "same" && !/^\d+ull$/.test(y.hi);
+      return { ...sum(a, b, "*"), sw: sw(a, b) || sw(b, a) };
     }
     case "U32.shl":
     case "Nat.double": {
@@ -7107,9 +7109,11 @@ function ix_site(sc: Scope, k: Name, m: Spine): boolean {
   // bare, syrk's column read beside its row update ran 1.2x the cycles (an
   // extra op on the address gives the masked speed back) and deriche's
   // filters 1.1x the instructions (clang keeps their F32 coefficients in
-  // integer registers once the loop has two copies)
-  const stride = FL.ix.wr && at.p !== undefined
-    && /@/.test(FL.ix.roles[at.p]);
+  // integer registers once the loop has two copies); and along a counter
+  // times a word: clang runs only a stride of 1 unrolled (primes-blocked
+  // 1.10x the cycles)
+  const stride = FL.ix.wr && (at.sw || at.p !== undefined
+    && /@/.test(FL.ix.roles[at.p]));
   FL.ix.stride ||= stride;
   if (arr.p === undefined || FL.ix.roles[arr.p] !== "same"
     || at.hi === IX_MAX || stride) {
