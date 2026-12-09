@@ -83,11 +83,10 @@ type Native = Record<Name, { intr: string; elim?: string[]; cond?: string }>;
 type Of<K> = Extract<HTerm, { $: K }>;
 
 // A value's bounds over a spin's whole run, as C over the spin's entry
-// arguments; p and add say it is parameter word p's current value plus add.
-// p and add: parameter word p plus add; sp and st: parameter word sp
-// stepped by st, a self call's form ("@k" plus word k, "~c" minus c, "~@k"
-// minus word k); ds: its step a turn ("0" none, "c" a constant, "w" a word
-// fixed for the loop; none: not along a line)
+// arguments. p and add: it is parameter word p's current value plus add. sp
+// and st: parameter word sp stepped by st, a self call's form ("@k" plus
+// word k, "~c" minus c, "~@k" minus word k). ds: its step a turn ("0" none,
+// "c" a constant, "w" a word fixed for the loop; none: not along a line).
 type Iv = { lo: string; hi: string; p?: number; add?: number; sp?: number;
   st?: string; ds?: string };
 
@@ -1222,6 +1221,8 @@ function file_new(book: Bend.Book, js: boolean) {
     hold: new Map<string, boolean>(),
     cnts: new Map<Name, number[]>(),
     forms: new Map<Name, Ix["forms"]>(),
+    // every spin's lanes, for lane_check once all are emitted
+    lanes: [] as Lane[],
   };
 }
 
@@ -2334,9 +2335,9 @@ function lane_arrs(seg: Seg, l: Lane): boolean {
     .exec(x)?.[1] ?? ""));
 }
 
-function lane_gate(lines: string[], u: string, ok: boolean): void {
-  const g = `/*lanes ${u}*/1`;
-  lines.forEach((x, i) => lines[i] = ok ? x : x.replace(g, `/*lanes ${u}*/0`));
+function lane_shut(lines: string[], u: string): void {
+  lines.forEach((x, i) => lines[i] = x.replace(`/*lanes ${u}*/1`,
+    `/*lanes ${u}*/0`));
 }
 
 // b's side, once every spin is emitted: its spin and lane variant (and the
@@ -2368,11 +2369,11 @@ function lane_check(spins: Seg[]): void {
         from(y, n - 1));
     return from(`*lq${j}`, 16);
   };
-  for (const l of LANE_SITES) {
+  for (const l of FL.lanes) {
     const s = by.get(l.fid!);
     if (s && l.ok && (fact("type", "Array") || !pure(l.end, new Set())
       || !pure(l.step, new Set()) || !l.aj.every((j) => same(l.step, j)))) {
-      lane_gate(s.lines, l.u, false);
+      lane_shut(s.lines, l.u);
     }
     for (const j of s && l.ok ? l.uni.filter((j) => same(l.step, j)) : []) {
       const w = `/*uni ${l.u} ${j}*/${l.u}q${j}[l]`;
@@ -2444,8 +2445,8 @@ function emit_native(sc: Scope, k: Name, to?: Name): string {
     for (const l of bare === seg ? [] : ix.lanes) {
       l.fid = name;
       l.ok = ix.conds.length > 0 && lane_arrs(bare, l);
-      LANE_SITES.push(l);
-      lane_gate(bare.pre, l.u, l.ok);
+      FL.lanes.push(l);
+      l.ok || lane_shut(bare.pre, l.u);
     }
     bare.refs.forEach((r) => seg.refs.add(r));
     // each copy opens with its own lanes (pre)
@@ -2533,8 +2534,6 @@ const IX_MAX = "0xFFFFFFFFull";
 
 const IX_RUN = 16;
 
-let LANE_SITES: Lane[] = [];
-
 const IX_ANY: Iv = { lo: "0ull", hi: IX_MAX };
 
 const IX_INL = 32;
@@ -2618,10 +2617,10 @@ function ix_word(sc: Scope, w: string, sub = 0): Iv {
 
 function ix_bind(sc: Scope, p: Of<"Var">, v: Val, from: Val): void {
   const ix = FL.ix;
-  const pred = /^\((\w+) - (\d+)\)$/.exec(from.ws[0] ?? "");
   if (!ix || v.ws.length !== 1) {
     return;
   }
+  const pred = /^\((\w+) - (\d+)\)$/.exec(from.ws[0] ?? "");
   const lent = from.ws.length === 1 ? from.iv : undefined;
   const got = lent ?? (pred ? ix_word(sc, pred[1], Number(pred[2]))
     : ix_word(sc, v.ws[0]));
@@ -2651,7 +2650,7 @@ function ix_out(sc: Scope, to: string, w: string): void {
   // a word plus a constant: a counter a helper steps
   const m = /^U32_BIN\((\w+), \+, (\d+)ull\)$/.exec(w);
   const a = ix_word(sc, m?.[1] ?? w);
-  const got = !m || a.p === undefined || a.add! < 0 ? m ? IX_ANY : a : {
+  const got = !m ? a : a.p === undefined || a.add! < 0 ? IX_ANY : {
     ...a.hi === IX_MAX ? IX_ANY : { lo: ix_sat(`${a.lo} + ${m[2]}`),
       hi: ix_sat(`${a.hi} + ${m[2]}`) }, p: a.p, add: a.add! + Number(m[2]) };
   const old = outs.get(to) ?? got;
@@ -2805,17 +2804,15 @@ function ix_forms(sc: Scope, ck: Spine, vals: Val[]): void {
 }
 
 function ix_roles(ix: Ix, seg: Seg): boolean {
+  // fixed ("same"), a countdown ("down"), or one step besides itself: up by
+  // c ("c") or by word k ("@k"), down by c ("~c") or by word k ("~@k")
   ix.roles = seg.params.map((_, p) => {
     const fs = [...ix.forms.get(p) ?? ["?"]];
-    const up = fs.filter((f) => f[0] === "+");
-    return fs.every((f) => f === "0") ? "same"
-      : fs.every((f) => f[0] === "-" && f !== "-0") && seg.ks[p] === "w64"
-      ? "down"
-      : up.length > 0 && new Set(up).size === 1 && seg.ks[p] === "w32"
-        && fs.every((f) => f === "0" || f[0] === "+") ? up[0].slice(1)
-      : new Set(fs.filter((f) => f !== "0")).size === 1 && seg.ks[p] === "w32"
-        && /^~?@\d+$|^~\d+$/.test(fs.find((f) => f !== "0")!)
-        ? fs.find((f) => f !== "0")! : "";
+    const st = [...new Set(fs.filter((f) => f !== "0"))];
+    return st.length === 0 ? "same"
+      : fs.every((f) => f[0] === "-") && seg.ks[p] === "w64" ? "down"
+      : st.length === 1 && seg.ks[p] === "w32"
+        && /^(?:\+|~|~?@)\d+$/.test(st[0]) ? st[0].replace(/^\+/, "") : "";
   });
   // a counter stepped by another word needs that word fixed for the loop
   ix.roles = ix.roles.map((r) => /@/.test(r)
@@ -2825,21 +2822,23 @@ function ix_roles(ix: Ix, seg: Seg): boolean {
 }
 
 // The index of an access to a fixed array has a bound: the mask-free copy
-// needs it under the array's size, and reads the index as it is.
-function ix_site(sc: Scope, k: Name, m: Spine): boolean {
-  if (FL.ix && sc.seg.native && /^Array\.(set|swap)$/.test(k)) {
-    FL.ix.wr = true;
-  }
-  const a = FL.ix?.roles && sc.seg.native && /^Array\.(get|set|swap)/.test(k)
-    ? iv(sc, m.args[0]).p : undefined;
-  if (a !== undefined && FL.ix!.roles![a] === "same") {
-    (FL.ix!.arrs ??= new Set()).add(a);
-  }
-  if (!FL.ix?.roles || !sc.seg.native
-    || !/^Array\.(get|set|swap)$/.test(k)) {
-    return false;
+// needs it under the array's size, and reads the index as it is (bare). The
+// routed copy reads a fixed array of words through its own base (via).
+function ix_site(sc: Scope, k: Name, m: Spine): { bare: boolean;
+  via?: number } {
+  const ix = sc.seg.native ? FL.ix : null;
+  ix && /^Array\.(set|swap)$/.test(k) && (ix.wr = true);
+  if (!ix?.roles || !/^Array\.(get|set|swap)/.test(k)) {
+    return { bare: false };
   }
   const arr = iv(sc, m.args[0]);
+  const fixed = arr.p !== undefined && ix.roles[arr.p] === "same";
+  fixed && (ix.arrs ??= new Set()).add(arr.p!);
+  const el = lay_el(m.all[0]);
+  const via = ix.rt && fixed && !el.ks.includes("box") ? arr.p : undefined;
+  if (!/^Array\.(get|set|swap)$/.test(k)) {
+    return { bare: false, via };
+  }
   const at = iv(sc, m.args[1]);
   // in a loop that writes, an access along a word's stride stays masked:
   // bare, syrk's column read beside its row update ran 1.2x the cycles (an
@@ -2848,15 +2847,14 @@ function ix_site(sc: Scope, k: Name, m: Spine): boolean {
   // integer registers once the loop has two copies); and clang versions a
   // loop on such a stride being 1, the others run one access a turn, not
   // unrolled (primes-blocked's sieve, a[m * p], 1.10x the cycles)
-  const stride = FL.ix.wr && at.ds === "w";
-  FL.ix.stride ||= stride;
-  if (arr.p === undefined || FL.ix.roles[arr.p] !== "same"
-    || at.hi === IX_MAX || stride) {
-    return false;
+  const stride = ix.wr && at.ds === "w";
+  ix.stride ||= stride;
+  if (!fixed || at.hi === IX_MAX || stride) {
+    return { bare: false, via };
   }
-  FL.ix.conds.push(`${at.hi} < (1ull << (blk_cls(r${arr.p}) - ${
-    lay_arr(lay_el(m.all[0])).lgs}))`);
-  return true;
+  ix.conds.push(`${at.hi} < (1ull << (blk_cls(r${arr.p}) - ${
+    lay_arr(el).lgs}))`);
+  return { bare: true, via };
 }
 
 // Array.sets nested on an array of one-word cells, of variables or
@@ -2901,7 +2899,7 @@ function emit_intr(sc: Scope, k: Name, m: Spine, ty: HTerm | null): Val {
   if (run) {
     return run;
   }
-  const bare = ix_site(sc, k, m);
+  const { bare, via } = ix_site(sc, k, m);
   const args = emit_each(sc, m.args);
   const C = intr_of(k)!.C!;
   if (/^Array\.(get|get_unchecked|new|clone)$/.test(k)
@@ -2910,11 +2908,7 @@ function emit_intr(sc: Scope, k: Name, m: Spine, ty: HTerm | null): Val {
     facts_hot(sc.def, m.all[0], true);
   }
   if (C === null) {
-    const el = lay_el(m.all[0]);
-    const p = FL.ix?.rt && sc.seg.native && !el.ks.includes("box")
-      && /^Array\.(get|set|swap)/.test(k) ? iv(sc, m.args[0]).p : undefined;
-    return arr_op(sc, k, el, args, bare,
-      p !== undefined && FL.ix!.arrs!.has(p) ? p : undefined);
+    return arr_op(sc, k, lay_el(m.all[0]), args, bare, via);
   }
   const lays = fun_of(k).lays;
   const as = args.map((v, i) => val_own(val_to(sc, v, lays[i]))[0])
@@ -3594,7 +3588,6 @@ function c_header(segs: Seg[], clos: string[]): string {
 }
 
 export function compile_book(book: Bend.Book): string {
-  LANE_SITES = [];
   FL = file_new(main_pure(book), false);
   file_book(["main", ...RUNTIME_ADTS]);
   const us = c_units();
