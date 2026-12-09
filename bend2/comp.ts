@@ -108,9 +108,10 @@ type Of<K> = Extract<HTerm, { $: K }>;
 // arguments; p and add say it is parameter word p's current value plus add.
 // p and add: parameter word p plus add; sp and st: parameter word sp
 // stepped by st, a self call's form ("@k" plus word k, "~c" minus c, "~@k"
-// minus word k); sw: it steps by a counter times a word
+// minus word k); ds: its step a turn ("0" none, "c" a constant, "w" a word
+// fixed for the loop; none: not along a line)
 type Iv = { lo: string; hi: string; p?: number; add?: number; sp?: number;
-  st?: string; sw?: boolean };
+  st?: string; ds?: string };
 
 // A spin's index analysis: what each self call passes for each parameter
 // word (forms), the roles read off them, each variable's bounds, and the
@@ -6883,7 +6884,8 @@ function ix_word(sc: Scope, w: string, sub = 0): Iv {
     }
   }
   return { lo: sub === 0 ? lo : ix_tmp(`(${lo} > ${sub} ? ${lo} - ${sub} : 0)`),
-    hi: less(hi, sub), p, add: -sub };
+    hi: less(hi, sub), p, add: -sub,
+    ds: role === "same" ? "0" : /@/.test(role) ? "w" : "c" };
 }
 
 function ix_bind(sc: Scope, p: Of<"Var">, v: Val, from: Val): void {
@@ -6940,7 +6942,7 @@ function iv(sc: Scope, tm: HTerm): Iv {
   if (term_const(s)) {
     const n = Bend.u32_from_term(s) ?? nat_peel(s)[1];
     const c = Math.min(n, 0xFFFFFFFF) + "ull";
-    return { lo: c, hi: c };
+    return { lo: c, hi: c, ds: "0" };
   }
   const m = term_spine(s);
   // an operator is Base's def of that name, not a file's own
@@ -6956,6 +6958,12 @@ function iv(sc: Scope, tm: HTerm): Iv {
     lo: ix_tmp(`(${a.lo} ${o} ${b.lo} ? ${a.lo} : ${b.lo})`),
     hi: ix_tmp(`(${a.hi} ${o} ${b.hi} ? ${a.hi} : ${b.hi})`) });
   const top = (hi: string): Iv => ({ lo: "0ull", hi: ix_tmp(hi) });
+  // the step of a sum, and of x times y fixed: a constant y scales x's, a
+  // word makes it a word's
+  const plus = a.ds && b.ds && (a.ds === "w" || b.ds === "w" ? "w"
+    : a.ds === "c" || b.ds === "c" ? "c" : "0");
+  const scale = (x: Iv, y: Iv) => y.ds !== "0" ? undefined
+    : /^\d+ull$/.test(y.hi) || x.ds === "0" ? x.ds : x.ds && "w";
   // a word down by a constant or by another word
   const c = /^(\d+)ull$/.exec(b.hi);
   const down = k !== "U32.sub" || a.p === undefined || a.add !== 0 ? {}
@@ -6973,31 +6981,30 @@ function iv(sc: Scope, tm: HTerm): Iv {
         && b.p !== undefined && b.add === 0 ? { sp: a.p, st: "@" + b.p } : {};
       return { ...sum(a, b, "+"), ...a.p !== undefined && c
         && b.lo === b.hi && a.add! >= 0
-        ? { p: a.p, add: a.add! + Number(c[1]) } : by, sw: a.sw || b.sw };
+        ? { p: a.p, add: a.add! + Number(c[1]) } : by, ds: plus };
     }
     case "U32.inc": {
       return { ...sum(a, one, "+"), ...a.p !== undefined && a.add! >= 0
-        ? { p: a.p, add: a.add! + 1 } : {} };
+        ? { p: a.p, add: a.add! + 1 } : {}, ds: a.ds };
     }
     case "U32.mul":
     case "Nat.mul": {
-      const sw = (x: Iv, y: Iv) => x.p !== undefined
-        && FL.ix!.roles?.[x.p] !== "same" && !/^\d+ull$/.test(y.hi);
-      return { ...sum(a, b, "*"), sw: sw(a, b) || sw(b, a) };
+      return { ...sum(a, b, "*"), ds: scale(a, b) ?? scale(b, a) };
     }
     case "U32.shl":
     case "Nat.double": {
-      return sum(a, { lo: "2ull", hi: "2ull" }, "*");
+      return { ...sum(a, { lo: "2ull", hi: "2ull" }, "*"), ds: a.ds };
     }
     case "U32.sub": {
       const ok = ix_tmp(`${a.lo} >= ${b.hi}`);
       return { lo: ix_tmp(`(${ok} ? ${a.lo} - ${b.hi} : 0)`),
-        hi: ix_tmp(`(${ok} ? ${a.hi} - ${b.lo} : ${IX_MAX})`), ...down };
+        hi: ix_tmp(`(${ok} ? ${a.hi} - ${b.lo} : ${IX_MAX})`), ...down,
+        ds: plus };
     }
     case "Nat.sub": {
       return { lo: ix_tmp(`(${a.lo} > ${b.hi} ? ${a.lo} - ${b.hi} : 0)`),
         hi: ix_tmp(`(${a.hi} == ${IX_MAX} ? ${IX_MAX}`
-          + ` : ${a.hi} > ${b.lo} ? ${a.hi} - ${b.lo} : 0)`) };
+          + ` : ${a.hi} > ${b.lo} ? ${a.hi} - ${b.lo} : 0)`), ds: plus };
     }
     case "U32.and": {
       return top(`(${a.hi} < ${b.hi} ? ${a.hi} : ${b.hi})`);
@@ -7012,7 +7019,7 @@ function iv(sc: Scope, tm: HTerm): Iv {
     }
     case "U32.shln": {
       const t = ix_tmp(`(${b.hi} >= 32 ? ${IX_MAX} : ${a.hi} << ${b.hi})`);
-      return { lo: "0ull", hi: ix_sat(t) };
+      return { lo: "0ull", hi: ix_sat(t), ds: scale(a, b) };
     }
     case "U32.shrn": {
       return top(`(${b.lo} >= 32 ? 0 : ${a.hi} >> ${b.lo})`);
@@ -7032,10 +7039,11 @@ function iv(sc: Scope, tm: HTerm): Iv {
       return pick(">");
     }
     case "U32.to_nat": {
-      return { lo: a.lo, hi: a.hi };
+      return { lo: a.lo, hi: a.hi, ds: a.ds };
     }
     case "U32.from_nat": {
-      return { lo: ix_tmp(`(${a.hi} == ${IX_MAX} ? 0 : ${a.lo})`), hi: a.hi };
+      return { lo: ix_tmp(`(${a.hi} == ${IX_MAX} ? 0 : ${a.lo})`), hi: a.hi,
+        ds: a.ds };
     }
     case "Array.get":
     case "Array.set":
@@ -7109,11 +7117,10 @@ function ix_site(sc: Scope, k: Name, m: Spine): boolean {
   // bare, syrk's column read beside its row update ran 1.2x the cycles (an
   // extra op on the address gives the masked speed back) and deriche's
   // filters 1.1x the instructions (clang keeps their F32 coefficients in
-  // integer registers once the loop has two copies); and along a counter
-  // times a word: clang runs only a stride of 1 unrolled (primes-blocked
-  // 1.10x the cycles)
-  const stride = FL.ix.wr && (at.sw || at.p !== undefined
-    && /@/.test(FL.ix.roles[at.p]));
+  // integer registers once the loop has two copies); and clang versions a
+  // loop on such a stride being 1, the others run one access a turn, not
+  // unrolled (primes-blocked's sieve, a[m * p], 1.10x the cycles)
+  const stride = FL.ix.wr && at.ds === "w";
   FL.ix.stride ||= stride;
   if (arr.p === undefined || FL.ix.roles[arr.p] !== "same"
     || at.hi === IX_MAX || stride) {
