@@ -1221,6 +1221,7 @@ function file_new(book: Bend.Book, js: boolean) {
     effs: new Map<string, [string, string]>(),
     hold: new Map<string, boolean>(),
     cnts: new Map<Name, number[]>(),
+    forms: new Map<Name, Ix["forms"]>(),
   };
 }
 
@@ -2216,10 +2217,7 @@ function emit_lanes(sc: Scope, k: Name, ws: string[], ls: string[],
         ? [[q, seg.params[Number(c[2])]] as [string, string]] : [];
   }) : []);
   const arrs = kb.flatMap((kd, j) => kd === "box" ? [j] : []);
-  // one array: with two, clang leaves the lane step scalar (doitgen: 2.2x
-  // the instructions, 1.9x the cycles of no lanes)
-  const arr_ok = arrs.length === 0 || ix !== null && arrs.length === 1
-    && arrs.every((j) =>
+  const arr_ok = arrs.length === 0 || ix !== null && arrs.every((j) =>
     seg.params.includes(ws[j]) && seg.ks[seg.params.indexOf(ws[j])] === "box");
   const ok = new Set([...names, ...preds, ...seg.params.filter((_, i) =>
     !(st[i] & 6) && seg.ks[i] !== "box"), ...ctrs.keys(),
@@ -2250,7 +2248,12 @@ function emit_lanes(sc: Scope, k: Name, ws: string[], ls: string[],
     ...k === b ? q((j) => `${to(j).slice(1)} = ${ws[j]};`)
       : [`${emit_native(sc, k, b)}(${["e", u + "d", ...ws, ...q(to)]
         .join(", ")});`]];
-  const step = emit_native(sc, b, b), end = emit_native(sc, b);
+  // over arrays, the lane step is b's mask-free copy, and a lane runs it
+  // once lanein_ finds each of its turns in its arrays: clang reads the
+  // lanes' cells side by side then (doitgen 0.33x the cycles); masked, one
+  // by one (2.2x). b's spin first: the step reads its forms.
+  const end = emit_native(sc, b), step = emit_native(sc, b, b);
+  const inb = arrs.length > 0 ? seg_ref(sc, name_id("lanein_", b)) : "";
   const rn = fk.ret.ks.length;
   // an array's lanes run once the loop's copy (lane_arrs) and b (lane_check)
   // pass their checks: until then the gate reads 0
@@ -2280,7 +2283,9 @@ function emit_lanes(sc: Scope, k: Name, ws: string[], ls: string[],
       ...used.map((q) => `u32 ${u}k_${q} = ${q};`),
       ...arrs.map((j) => `${u}a${j} = ${ws[j]};`));
     each(...enter("l", (j) => `&${u}q${j}[l]`),
-      `${u}e &= ${u}q${c}[l] == ${u}q${c}[0];`);
+      `${u}e &= ${u}q${c}[l] == ${u}q${c}[0];`, ...inb ? [`${u}e &= ${inb}(${[
+        "e", ...q((j) => arrs.includes(j) ? `${u}a${j}` : `${u}q${j}[l]`)]
+        .join(", ")});`] : []);
     file_push(sc, ...uni.map((j) =>
       `${lay_c(kb[j])} ${u}u${j} = ${u}q${j}[0];`));
     block(sc, `for (Term n = ${u}e ? ${u}q${c}[0] : 0; n != 0; n--) {`, () =>
@@ -2404,9 +2409,10 @@ function emit_native(sc: Scope, k: Name, to?: Name): string {
         val_new(seg.ret.ks.map((_, j) => `o[${j}]`), seg.ret));
       return seg;
     };
-    const ix: Ix = FL.ix = { forms: new Map(), roles: null, info: new Map(),
-      conds: [], tmps: new Map(), exs: new Map(), outs: new Map(), inl: 0,
-      seen: false, lanes: [] };
+    // a lane variant makes no self call: its forms are its spin's
+    const ix: Ix = FL.ix = { forms: new Map(to ? FL.forms.get(k) : []),
+      roles: null, info: new Map(), conds: [], tmps: new Map(),
+      exs: new Map(), outs: new Map(), inl: 0, seen: false, lanes: [] };
     const first = go();
     // with helpers, the forms are read again off a pass that opens them
     const pass = () => {
@@ -2422,13 +2428,15 @@ function emit_native(sc: Scope, k: Name, to?: Name): string {
       ix.forms.clear();
       pass();
     }
-    let bare = seg.spin && !FL.js && ix_roles(ix, seg) ? pass() : seg;
+    let bare = (seg.spin || to) && !FL.js && ix_roles(ix, seg) ? pass() : seg;
+    seg.spin && FL.forms.set(k, ix.forms);
     // a loop that writes and reads two arrays or more (a block never
     // moves, shared or not) emits its mask-free copy once more, each array
     // of words through its own base: clang tells one base's cells from
     // another's (and from the heap's) once told they are apart; not with a
     // read along a stride, which clang would gather (syrk 1.15x the cycles)
-    if (bare !== seg && ix.wr && (ix.arrs?.size ?? 0) > 1 && !ix.stride) {
+    if (bare !== seg && !to && ix.wr && (ix.arrs?.size ?? 0) > 1
+      && !ix.stride) {
       ix.rt = true;
       bare = pass();
     }
@@ -2471,22 +2479,36 @@ function emit_native(sc: Scope, k: Name, to?: Name): string {
       : seg.spin && /\bf32_(?:unbox|rewrap)\(/.test(text.join("\n")) ? "FAR"
       : "DFAR";
     const head = sig(q, name);
-    if (ix.conds.length > 0) {
+    const tmps = [...ix.tmps].filter(([t]) => need.has(t))
+      .map(([t, ex]) => `u64 ${t} = ${ex};`);
+    const all = [...new Set(ix.conds)].map((c) => `(${c})`);
+    if (to) {
+      // the lane step runs mask-free once lanein_ holds: every bound of
+      // every turn from these words under its array's size; with no bound,
+      // it never holds
+      const ok = all.length > 0 && bare !== seg;
+      const c = name_id("lanein_", k);
+      const hc = `INLINE u32 ${c}(Env e${seg.ks.map((kd, i) =>
+        `, ${lay_c(kd)} r${i}`).join("")})`;
+      ok && text.splice(0, text.length, ...top, ...loop(bare, 1),
+        "  return 1;", "}");
+      FL.unit!.segs.push({ ...seg, fid: c, head: hc, ix: 0, lines: [hc + " {",
+        ...seg_text(ok ? tmps : [], 1),
+        `  return ${ok ? all.join("\n    & ") : 0};`, "}"] });
+    } else if (all.length > 0) {
       // The mask-free copy runs when the countdown allows IX_RUN steps and
       // every check holds; its checks are computed there, so a short loop
       // pays one test. One test of all the checks: a chain of && reads to
       // clang as a copy that runs once in 2^n, too cold to inline into.
       text.splice(0, text.length, `  if (!DEVICE && r${ix.roles!.indexOf("down")
-        } >= ${IX_RUN}) {`, ...seg_text([...ix.tmps].filter(([t]) =>
-        need.has(t)).map(([t, ex]) => `u64 ${t} = ${ex};`), 2),
-      `    if (${[...new Set(ix.conds)].map((c) => `(${c})`)
-        .join("\n      & ")}) {`,
+        } >= ${IX_RUN}) {`, ...seg_text(tmps, 2),
+      `    if (${all.join("\n      & ")}) {`,
       ...seg_text(top, 2), ...seg_text(apart, 3), ...loop(bare, 3),
       "      return 1;", "    }", "  }",
       ...top, ...loop(seg, 1), "  return 1;", "}");
     }
     FL.unit!.segs.push({ ...seg, head, lines: [head + " {", ...text],
-      ix: text.length - top.length - loop(seg, 1).length - 2 });
+      ix: to ? 0 : text.length - top.length - loop(seg, 1).length - 2 });
     const st = [...seg.st].map((x) => x ?? 0);
     if (to) {
       far && fact_add("lane", k);
