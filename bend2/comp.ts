@@ -6338,7 +6338,7 @@ function pk_loop(seg: Seg): string[] {
   // each parameter's cursor q; an owner's block b (0 for a view) and the
   // address its cursor counts from
   const at = (x: { p: string; own: boolean }, i: number) => [
-    `u8* _pk_q${i} = 0;`, `u64 _pk_b${i} = 0, _pk_z${i} = 0;`, ...x.own
+    `DEV u8* _pk_q${i} = 0;`, `u64 _pk_b${i} = 0, _pk_z${i} = 0;`, ...x.own
     ? [`if (term_tag(${x.p}) == TAG_PKO) {`, `  _pk_b${i} = term_loc(${x.p});`,
       `  _pk_z${i} = pk_base(_pk_b${i}, PK_UTF8);`,
       `  _pk_q${i} = _pk_m + _pk_z${i} + e.mem[_pk_b${i}];`,
@@ -6354,7 +6354,7 @@ function pk_loop(seg: Seg): string[] {
       `  ${x.p} += 1;`, "}"] : [`${x.p} += 1;`];
   const ix = ps.map((_, i) => i);
   const pad = (n: number) => (l: string) => " ".repeat(n) + l;
-  return [...[`u8* _pk_m = pk_bytes(e.mem);`, ...fall ? ["bool _pk_e = 0;"]
+  return [...[`DEV u8* _pk_m = pk_bytes(e.mem);`, ...fall ? ["bool _pk_e = 0;"]
     : [], ...ps.flatMap(at),
     `if (${ix.map((i) => `_pk_q${i} != 0`).join(" && ")}) {`,
     `  while (${ix.map((i) => `_pk_q${i}[0] < 0x80 && _pk_q${i}[1] != 0xFF`)
@@ -11215,7 +11215,7 @@ INLINE u32 utf8_size(u32 c) {
   return c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : c < 0x110000 ? 4 : 5;
 }
 
-INLINE u32 utf8_dec(const u8* p, u32* n) {
+INLINE u32 utf8_dec(const DEV u8* p, THR u32* n) {
   u32 b = p[0];
   if (b < 0x80) {
     *n = 1;
@@ -11238,7 +11238,7 @@ INLINE u32 utf8_dec(const u8* p, u32* n) {
   return (u32)p[1] << 24 | (u32)p[2] << 16 | (u32)p[3] << 8 | p[4];
 }
 
-INLINE void utf8_enc(u8* p, u32 c, u32 n) {
+INLINE void utf8_enc(DEV u8* p, u32 c, u32 n) {
   if (n == 1) {
     p[0] = c;
   } else if (n == 5) {
@@ -11276,8 +11276,16 @@ INLINE u64 pk_base(u64 b, u32 L) {
   return L == PK_UTF8 ? (b + 2) * 8 : b + 2;
 }
 
-INLINE u8* pk_bytes(DEV u64* H) {
-  return (u8*)H;
+// Metal's memcpy takes no coherent pointer: the device copies byte by byte
+#if DEVICE
+#define PK_COPY(D, S, N) \
+  for (u64 i_ = 0, n_ = (N); i_ != n_; i_ += 1) (D)[i_] = (S)[i_]
+#else
+#define PK_COPY(D, S, N) __builtin_memcpy(D, S, N)
+#endif
+
+INLINE DEV u8* pk_bytes(DEV u64* H) {
+  return (DEV u8*)H;
 }
 
 // the units of cells a block of class cls holds (its end mark after them)
@@ -11422,7 +11430,7 @@ OUTLINE u64 pk_copy(Env e, Term t, u64 r) {
   }
   u64 b = heap_alloc(e, cls), cur = pk_cap(cls, L) - n;
   if (L == PK_UTF8) {
-    __builtin_memcpy(pk_bytes(H) + pk_base(b, L) + cur, pk_bytes(H) + a, n);
+    PK_COPY(pk_bytes(H) + pk_base(b, L) + cur, pk_bytes(H) + a, n);
   } else {
     for (u64 i = 0; i < n; i += 1) {
       H[pk_base(b, L) + cur + i] = H[a + i];
@@ -11911,7 +11919,7 @@ OUTLINE Term pk_grow(Env e, Term t, u64 n, u32 L) {
   } while (pk_cap(cls, L) < len + n);
   u64 nb = heap_alloc(e, cls), cap = pk_cap(cls, L);
   if (L == PK_UTF8) {
-    __builtin_memcpy(pk_bytes(H) + pk_base(nb, L) + cap - len,
+    PK_COPY(pk_bytes(H) + pk_base(nb, L) + cap - len,
       pk_bytes(H) + pk_base(b, L) + cur, len);
   } else {
     for (u64 i = 0; i < len; i += 1) {
