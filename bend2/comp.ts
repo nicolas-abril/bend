@@ -8324,11 +8324,11 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
           emit_dcall(al, c.k!, ws, then) }, o.b, null, [], null);
       }
       if (x.k.length >= 2 || (c.k !== null && !flat_call(x.v[0]))) {
-        return emit_fork(sc, x);
+        return emit_fork(sc, x, ty);
       }
       emit_let({ ...sc, rest: [o.b] }, x);
       bind_dead(sc, [o.b]);
-      return emit_body(sc, o.b, null, [], dst);
+      return emit_body(sc, o.b, ty, [], dst);
     }
     default: {
       const [hd, as] = sv_unapply(x);
@@ -8429,7 +8429,7 @@ function fork_lazy(k1: [Scope, Seg["frame"], [Of<"Var">, Bind][], Val, HTerm[]],
     "  WL_FKFREE(fk_v);", "}", `WL_JMP(${seg_ref(ws, k2)});`);
 }
 
-function emit_fork(sc: Scope, x: Of<"Let">): void {
+function emit_fork(sc: Scope, x: Of<"Let">, ty: HTerm | null): void {
   const o = term_open(x);
   const calls = x.v.map((v) => grp_route(sc, term_spine(v)));
   const fork = calls.length > 1;
@@ -8548,7 +8548,7 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
     sc = seg_open(sc, name, sc.seg.ret, null, live, val_new([], lay_pack([])),
       [o.b]);
   }
-  emit_body(sc, o.b, null, [], null);
+  emit_body(sc, o.b, ty, [], null);
 }
 
 // A constructor tail that boxes a call's result once is built before the
