@@ -9776,12 +9776,15 @@ function memo_book(book: Bend.Book): Bend.Book {
     return book;
   }
   FL = file_new(book, false);
-  // a cheap look first: a def that calls itself on words
+  // a cheap look first: a def that calls itself on words, none a U32 (a
+  // U32 has no domain, so its table has no size: a fork tree's
+  // batch(+d: Nat, +i: U32) cost every bench the probe's passes)
   const some = Object.keys(book.tlds).some((k) => {
     const tld = book.tlds[k];
     return tld.$ === "Def" && !tld.b && done_live(tld) && !def_foreign(tld)
       && tld.e && term_calls(fun_of(k).h!, k) >= 2
-      && memo_sig(k) !== null;
+      && memo_sig(k) !== null && !tele_unbind(tld.T).doms.some(([, , A]) =>
+        ty_adt(A)?.k === "U32");
   });
   if (!some) {
     return book;
