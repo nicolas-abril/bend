@@ -2306,10 +2306,37 @@ function pk_loop(seg: Seg): string[] {
     || l.trim().startsWith(`${x.t} = `)))) {
     return [];
   }
-  const body = arm.filter((l) => !ps.some((x) =>
-    l.trim() === `spare_free(e, 1, ${x.sp});`))
-    .map((l) => ps.reduce((l, x) => l.replace(word(x.t), x.p), l)
-      .replace(/WL_AGAIN\(\w+\);/, "continue;"));
+  // a turn goes on by cursor only where each parameter's register holds its
+  // tail, untaken, on the path to it; a path that sets another (a nested
+  // pattern's take, a rebuilt cons) leaves the loop for the match below,
+  // which reads the parameters afresh
+  const regs = ps.map((x) => ls.map((l) => l.trim().match(
+    new RegExp(`^(?:Term )?${x.p} = (r\\d+);$`))?.[1]).find(Boolean));
+  const kept = (j: number): boolean => {
+    const last = new Map<string, string>();
+    let lvl = sp(arm[j]), skip = false;
+    for (let k = j - 1; k >= 0; k--) {
+      const l = arm[k].trim(), s = sp(arm[k]);
+      const set = l.match(/^(r\d+) = (.+);$/);
+      if (s < lvl) {
+        [lvl, skip] = [s, l.startsWith("}")];
+      } else if (s === lvl && skip) {
+        skip = !l.startsWith("if (");
+      } else if (skip) {
+        continue;
+      } else if (set && regs.includes(set[1]) && !last.has(set[1])) {
+        last.set(set[1], s > lvl ? "" : set[2]);
+      }
+      if (!skip && ps.some((x) => l.includes(`(e, ${x.t}, `))) {
+        return false;
+      }
+    }
+    return ps.every((x, i) => last.get(regs[i] ?? "") === x.t);
+  };
+  const body = arm.flatMap((l, j) => ps.some((x) =>
+    l.trim() === `spare_free(e, 1, ${x.sp});`) ? []
+    : [ps.reduce((l, x) => l.replace(word(x.t), x.p), l)
+      .replace(/WL_AGAIN\(\w+\);/, kept(j) ? "continue;" : "break;")]);
   // a path off the arm's end ends the loop: only a native spin's may (its
   // flag breaks the spin), else none may
   const ends = (b: string[]): boolean => {
@@ -2318,7 +2345,7 @@ function pk_loop(seg: Seg): string[] {
       k = i;
     }
     if (k < 0 || !b[k].endsWith("{")) {
-      return k >= 0 && /^(continue|WL_RETN\(.*\)|return .*|WL_JMP\(.*\));$/
+      return k >= 0 && /^(continue|break|WL_RETN\(.*\)|return .*|WL_JMP\(.*\));$/
         .test(b[k].trim());
     }
     const arms: string[][] = [];
