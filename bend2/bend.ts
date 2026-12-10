@@ -3172,12 +3172,14 @@ export function term_compare(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTe
   if (compare_go(mode, RIGID, lhs, rhs, dep)) {
     return true;
   }
-  const was = TRIED;
+  const was = TRIED, miss = MISS;
   TRIED = new Map();
+  MISS = 0;
   try {
     return compare_go(mode, book, lhs, rhs, dep);
   } finally {
     TRIED = was;
+    MISS = miss;
   }
 }
 
@@ -3185,8 +3187,13 @@ export function term_compare(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTe
 // tries one-step unfolds: calls of one def compare argument-wise, else the
 // higher def (by height) unfolds once. It never whnfs, a budget bounds it,
 // TRIED skips pairs one compare already tried, and on failure the whnf
-// compare runs as before, so it only finds conversions sooner.
+// compare runs as before, so it only finds conversions sooner. A compare
+// stops trying after MISSES failures in a row: a computation fails once at
+// each level of its whnf (mul(n11, n29) == mul(n29, n11): 395 tries, none
+// found), while deflate's proof finds most within two.
 let TRIED = new Map<HTerm, Set<HTerm>>();
+let MISS = 0;
+const MISSES = 16;
 const HGT = new Map<Name, number>();
 
 function def_hgt(book: Book, k: Name): number {
@@ -3276,12 +3283,15 @@ function compare_go(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: 
   if (lhs.$ === "Var" && rhs.$ === "Var" && cell_class(lhs) === cell_class(rhs)) {
     return true;
   }
-  if (book !== RIGID) {
+  if (book !== RIGID && MISS < MISSES) {
     const row = TRIED.get(lhs) ?? new Set<HTerm>();
     TRIED.set(lhs, row);
-    if (!row.has(rhs) && row.add(rhs) && (lazy_call(book, lhs) !== null || lazy_call(book, rhs) !== null)
-        && lazy_eq(book, lhs, rhs, dep, { n: 4096 })) {
-      return true;
+    if (!row.has(rhs) && row.add(rhs) && (lazy_call(book, lhs) !== null || lazy_call(book, rhs) !== null)) {
+      if (lazy_eq(book, lhs, rhs, dep, { n: 4096 })) {
+        MISS = 0;
+        return true;
+      }
+      MISS++;
     }
   }
   let a = term_wnf(book, lhs);
