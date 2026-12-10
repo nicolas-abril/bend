@@ -2545,12 +2545,12 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
     case "Let": {
       if (x.k.length >= 2
         || (term_spine(x.v[0]).k !== null && !flat_call(x.v[0]))) {
-        return emit_fork(sc, x);
+        return emit_fork(sc, x, ty);
       }
       const o = term_open(x);
       emit_let({ ...sc, rest: [o.b] }, x);
       bind_dead(sc, [o.b]);
-      return emit_body(sc, o.b, null, [], dst);
+      return emit_body(sc, o.b, ty, [], dst);
     }
     default: {
       if (args.length > 0) {
@@ -2581,7 +2581,7 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
   }
 }
 
-function emit_fork(sc: Scope, x: Of<"Let">): void {
+function emit_fork(sc: Scope, x: Of<"Let">, ty: HTerm | null): void {
   const o = term_open(x);
   const calls = x.v.map(term_spine);
   const fork = calls.length > 1;
@@ -2649,7 +2649,7 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
     sc = seg_open(sc, name, sc.seg.ret, null, live, val_new([], lay_pack([])),
       [o.b]);
   }
-  emit_body(sc, o.b, null, [], null);
+  emit_body(sc, o.b, ty, [], null);
 }
 
 function emit_row(sc: Scope, t: HTerm, ty: HTerm): number | null {
