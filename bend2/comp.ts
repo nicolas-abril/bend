@@ -11253,6 +11253,33 @@ INLINE bool pk_tag(Term t) {
   return g >= TAG_PKO && g <= TAG_PKV;
 }
 
+INLINE DEV u8* pk_bytes(DEV u64* H) {
+  return (DEV u8*)H;
+}
+
+// the byte at a set to x: the device merges it into its word and stores the
+// word, since an Apple GPU keeps one of two byte stores close together into
+// one word (a new block lost its first char to its end mark, even across a
+// fence); a block's data words are its owner's alone
+INLINE void pk_put8(DEV u64* H, u64 a, u32 x) {
+#if DEVICE
+  DEV u64* w = H + (a >> 3);
+  u32 s = (u32)(a & 7) * 8;
+  *w = (*w & ~(0xFFull << s)) | (u64)(x & 0xFF) << s;
+#else
+  pk_bytes(H)[a] = (u8)x;
+#endif
+}
+
+// n bytes from byte address S to D (Metal's memcpy takes no coherent pointer)
+#if DEVICE
+#define PK_COPY(H, D, S, N) for (u64 i_ = 0, n_ = (N); i_ != n_; i_ += 1) \
+  pk_put8(H, (D) + i_, pk_bytes(H)[(S) + i_])
+#else
+#define PK_COPY(H, D, S, N) \
+  __builtin_memcpy(pk_bytes(H) + (D), pk_bytes(H) + (S), N)
+#endif
+
 INLINE u32 utf8_size(u32 c) {
   return c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : c < 0x110000 ? 4 : 5;
 }
@@ -11280,19 +11307,19 @@ INLINE u32 utf8_dec(const DEV u8* p, THR u32* n) {
   return (u32)p[1] << 24 | (u32)p[2] << 16 | (u32)p[3] << 8 | p[4];
 }
 
-INLINE void utf8_enc(DEV u8* p, u32 c, u32 n) {
+INLINE void utf8_enc(DEV u64* H, u64 a, u32 c, u32 n) {
   if (n == 1) {
-    p[0] = c;
+    pk_put8(H, a, c);
   } else if (n == 5) {
-    p[0] = 0xF8;
-    p[1] = c >> 24;
-    p[2] = c >> 16;
-    p[3] = c >> 8;
-    p[4] = c;
+    pk_put8(H, a, 0xF8);
+    pk_put8(H, a + 1, c >> 24);
+    pk_put8(H, a + 2, c >> 16);
+    pk_put8(H, a + 3, c >> 8);
+    pk_put8(H, a + 4, c);
   } else {
-    p[0] = (0xF00 >> n) | (c >> (6 * (n - 1)));
+    pk_put8(H, a, (0xF00 >> n) | (c >> (6 * (n - 1))));
     for (u32 i = 1; i < n; i += 1) {
-      p[i] = 0x80 | ((c >> (6 * (n - 1 - i))) & 0x3F);
+      pk_put8(H, a + i, 0x80 | ((c >> (6 * (n - 1 - i))) & 0x3F));
     }
   }
 }
@@ -11318,18 +11345,6 @@ INLINE u64 pk_base(u64 b, u32 L) {
   return L == PK_UTF8 ? (b + 2) * 8 : b + 2;
 }
 
-// Metal's memcpy takes no coherent pointer: the device copies byte by byte
-#if DEVICE
-#define PK_COPY(D, S, N) \
-  for (u64 i_ = 0, n_ = (N); i_ != n_; i_ += 1) (D)[i_] = (S)[i_]
-#else
-#define PK_COPY(D, S, N) __builtin_memcpy(D, S, N)
-#endif
-
-INLINE DEV u8* pk_bytes(DEV u64* H) {
-  return (DEV u8*)H;
-}
-
 // the units of cells a block of class cls holds (its end mark after them)
 INLINE u64 pk_cap(u32 cls, u32 L) {
   return L == PK_UTF8 ? ((1ull << cls) - 2) * 8 - 1 : (1ull << cls) - 3;
@@ -11340,7 +11355,7 @@ INLINE void pk_init(DEV u64* H, u64 b, u32 cls, u64 cur, u64 end, u32 L) {
   H[b] = cur;
   H[b + 1] = end | ((u64)(cls << 24 | 1) << 32);
   if (L == PK_UTF8) {
-    pk_bytes(H)[pk_base(b, L) + end] = 0xFF;
+    pk_put8(H, pk_base(b, L) + end, 0xFF);
   } else {
     H[pk_base(b, L) + end] = TERM_HOLE;
   }
@@ -11472,7 +11487,7 @@ OUTLINE u64 pk_copy(Env e, Term t, u64 r) {
   }
   u64 b = heap_alloc(e, cls), cur = pk_cap(cls, L) - n;
   if (L == PK_UTF8) {
-    PK_COPY(pk_bytes(H) + pk_base(b, L) + cur, pk_bytes(H) + a, n);
+    PK_COPY(H, pk_base(b, L) + cur, a, n);
   } else {
     for (u64 i = 0; i < n; i += 1) {
       H[pk_base(b, L) + cur + i] = H[a + i];
@@ -11961,8 +11976,7 @@ OUTLINE Term pk_grow(Env e, Term t, u64 n, u32 L) {
   } while (pk_cap(cls, L) < len + n);
   u64 nb = heap_alloc(e, cls), cap = pk_cap(cls, L);
   if (L == PK_UTF8) {
-    PK_COPY(pk_bytes(H) + pk_base(nb, L) + cap - len,
-      pk_bytes(H) + pk_base(b, L) + cur, len);
+    PK_COPY(H, pk_base(nb, L) + cap - len, pk_base(b, L) + cur, len);
   } else {
     for (u64 i = 0; i < len; i += 1) {
       H[pk_base(nb, L) + cap - len + i] = H[pk_base(b, L) + cur + i];
@@ -11980,7 +11994,7 @@ INLINE u32 pk_size(THR Term* ws, u32 W, u32 L) {
 
 INLINE void pk_put(DEV u64* H, u64 a, THR Term* ws, u32 W, u32 TI, u32 L) {
   if (L == PK_UTF8) {
-    utf8_enc(pk_bytes(H) + a, (u32)ws[0], utf8_size((u32)ws[0]));
+    utf8_enc(H, a, (u32)ws[0], utf8_size((u32)ws[0]));
     return;
   }
   for (u32 j = 0, i = 0; j <= W; j += 1) {
@@ -12044,7 +12058,7 @@ INLINE Term pk_cons(Env e, u32 CONS, u32 W, u32 TI, u32 NIL, u32 L,
     u64 b = term_loc(t), cur = H[b];
     if (L == PK_UTF8) {
       if (ws[0] < 0x80 && cur > 0) {
-        pk_bytes(H)[pk_base(b, L) + cur - 1] = (u8)ws[0];
+        pk_put8(H, pk_base(b, L) + cur - 1, (u32)ws[0]);
         H[b] = cur - 1;
         return t;
       }
@@ -12084,7 +12098,7 @@ __attribute__((always_inline)) INLINE Term pk_cons2(Env e, u32 CONS,
     u64 b = term_loc(t), cur = H[b];
     if (L == PK_UTF8 ? f < 0x80 && cur > 0 : cur > 0 && term_triv(f)) {
       if (L == PK_UTF8) {
-        pk_bytes(H)[pk_base(b, L) + cur - 1] = (u8)f;
+        pk_put8(H, pk_base(b, L) + cur - 1, (u32)f);
       } else {
         H[pk_base(b, L) + cur - 1] = f;
       }
