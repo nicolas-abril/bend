@@ -2,7 +2,8 @@
 # just read (bytes packed four a word, little-endian), from unaligned
 # starts, across word boundaries, to the array's end and onto delimiters in
 # a word's padding bytes; picks of boxed values (the arm not taken is
-# dropped), of one variable twice, and nested picks
+# dropped), of one variable twice, and nested picks; merges, whose picks
+# compare two loaded or loop-carried keys and stay selects
 import Base
 
 def wb_of(r: Array<U32> & U32, +sh: U32) -> Array<U32> & U32:
@@ -90,6 +91,53 @@ def field_at(+p: U32) -> String:
   a = text(bs())
   show(field(64n, True{}, p, 13, 0, byte_at(a, p)))
 
+# merges stay selects: the next index is picked on a compare of two loaded
+# bytes (mg), or of two keys carried in the loop (mk); h hashes the merge
+type KK is Type:
+  KK{a: Array<U32>, x: U32, y: U32}
+
+def kk.b(+x: U32, r: Array<U32> & U32) -> KK:
+  (a, +y) = r
+  KK{a, x, y}
+
+def kk.a(+j: U32, r: Array<U32> & U32) -> KK:
+  (a, +x) = r
+  kk.b(x, byte_at(a, j))
+
+def rd(a: Array<U32>, +i: U32, +j: U32) -> KK:
+  kk.a(j, byte_at(a, i))
+
+def mg(fl: Nat, +i: U32, +m: U32, +j: U32, +e: U32, +h: U32, r: KK) ->
+  Array<U32> & U32:
+  match fl:
+    case 0n:
+      KK{a, x, y} = r
+      (a, h)
+    case 1n+k:
+      KK{a, +x, +y} = r
+      +le = Bool.not((j < e : U32)) || ((i < m : U32) && (x <= y : U32))
+      +i2 = Bool.pick(U32, le, (i + 1 : U32), i)
+      +j2 = Bool.pick(U32, le, j, (j + 1 : U32))
+      mg(k, i2, m, j2, e, (h * 31 + Bool.pick(U32, le, x, y) : U32),
+        rd(a, i2, j2))
+
+def mk(fl: Nat, +x: U32, +y: U32, +i: U32, +j: U32, +h: U32) -> U32:
+  match fl:
+    case 0n:
+      h
+    case 1n+k:
+      +le = (x <= y : U32)
+      +i2 = Bool.pick(U32, le, (i + 1 : U32), i)
+      +j2 = Bool.pick(U32, le, j, (j + 1 : U32))
+      mk(k, Bool.pick(U32, le, (x * 7 % 23 : U32), x),
+        Bool.pick(U32, le, y, (y * 5 % 19 : U32)), i2, j2,
+        (h * 31 + i2 * 3 + j2 : U32))
+
+# "ab,cde" and "fgh" merged: [3, 6) and [10, 13) after "ab,"
+def merged() -> String:
+  a = text(bs())
+  show(mg(6n, 3, 6, 10, 13, 0, rd(a, 3, 10))) ++ " " ++ U32.show(mk(9n, 4, 6, 0, 0, 0))
+
 # boxed picks: the list not taken is dropped, the same list twice
 def two(+k: U32) -> List<&2, U32>:
   [k, (k + 1 : U32)]
@@ -121,11 +169,13 @@ def main() -> IO(Unit):
       ++ " " ++ span_at(12, 20, 0, 255))
     Unit <- IO.print(field_at(0) ++ " " ++ field_at(3) ++ " " ++ field_at(9)
       ++ " " ++ field_at(10))
+    Unit <- IO.print(merged())
     Unit <- IO.print(boxed(1) ++ ", " ++ boxed(4) ++ ", " ++ boxed(7))
     IO.print("ok")
 
 #|2 8 9 12 13 13
 #|2 8 13 13 32
 #|302 905 1000 1303
+#|2929750245 2896715723
 #|3 small, 9 big, 27 big
 #|ok
