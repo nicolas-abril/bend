@@ -1062,7 +1062,7 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
     s.cand.used = true;
   }
   if (!s && sc.seg.native) {
-    FL.alcs.add(sc.seg.fid + " " + cls);
+    alc_add(sc.seg.fid, cls);
   }
   const got = s?.taken ? `${s.name} >= HEAP_OFF ? ${s.name} : ${alloc}`
     : s?.name ?? alloc;
@@ -4807,12 +4807,16 @@ function file_new(book: Bend.Book, js: boolean) {
     deep: js,
     when: new Map<string, (() => void)[]>(),
     units: new Map<string, Unit>(),
-    // natives emitted once (ptd), what each allocates (alc: a heuristic):
-    // kept over rounds, not facts, so they add no round
+    // natives emitted once (ptd), what each allocates (alc: a heuristic,
+    // closed over the natives that call it, alcby): kept over rounds, not
+    // facts, so they add no round, unless a call was offered no spare of a
+    // class its callee was found to allocate later in the round (amiss)
     pts: new Map<string, number>(),
     ptd: new Set<string>(),
     npts: new Set<string>(),
     alcs: new Set<string>(),
+    alcby: new Map<string, Set<string>>(),
+    amiss: new Set<string>(),
     sps: new Map<string, number>(),
     unit: null as Unit | null,
     tabs: new Map<string, number>(),
@@ -5075,24 +5079,37 @@ function spare_free(sc: Scope, s: Spare): void {
 // (or a native it calls) allocates, if the callee does not loop: a call to a
 // copy of the callee that takes the spare's cell in place of one alloc, told
 // which of its parameter words the cell already holds (for ctr_build's
-// keep). Whether the call takes it is settled when the unit ends: only if
+// keep). A taken spare (a shared or static node's: a cell only when the
+// node was the heap's last reference) is passed as taken, the copy
+// allocating when it holds no cell. Whether the call takes it is settled when the unit ends: only if
 // every path after the call frees the spare unused (those frees go).
 function spare_cand(sc: Scope, k: Name, name: string, lend: boolean[],
   ws: string[]): Cand | null {
   const at = FL.js || loop_of(k).length > 0 ? -1 : sc.spares.findIndex((s) =>
-    !s.taken && !s.cand && FL.alcs.has(name + " " + s.cls));
+    !s.cand && FL.alcs.has(name + " " + s.cls));
   if (at < 0) {
+    FL.js || loop_of(k).length > 0 || sc.spares.forEach((s) =>
+      s.cand || FL.amiss.add(name + " " + s.cls));
     return null;
   }
   const s = sc.spares[at];
-  const map = s.ws!.map((w) => w === null || sc.seg.reas?.has(w) ? -1
+  const map = s.ws?.map((w) => w === null || sc.seg.reas?.has(w) ? -1
     : ws.indexOf(w));
   const cand: Cand = { tok: FL.unit!.cands.length, used: false, frees: 0,
     pass: () => [emit_native(sc, k, undefined, lend, false,
-      { cls: s.cls, k: s.k!, map }), s.name] };
+      { cls: s.cls, k: s.k, map }), s.name] };
   FL.unit!.cands.push(cand);
   sc.spares[at] = { ...s, cand };
   return cand;
+}
+
+// A native allocates what the natives it calls do, whichever is emitted
+// first.
+function alc_add(fid: string, c: number): void {
+  if (!FL.alcs.has(fid + " " + c)) {
+    FL.alcs.add(fid + " " + c);
+    FL.alcby.get(fid)?.forEach((f) => alc_add(f, c));
+  }
 }
 
 function spare_settle(u: Unit): void {
@@ -6222,9 +6239,12 @@ function emit_spin(sc: Scope, ck: Spine): Val {
     }
     emit_lanes(sc, k, ws, ls, o);
     const t = cand === null ? "" : String(cand.tok);
-    // a native allocates what its callees do
-    for (let c = 0; sc.seg.native && c < 16; c++) {
-      FL.alcs.has(name + " " + c) && FL.alcs.add(sc.seg.fid + " " + c);
+    const by = memo(FL.alcby, name, () => new Set<string>());
+    if (sc.seg.native && !by.has(sc.seg.fid)) {
+      by.add(sc.seg.fid);
+      for (let c = 0; c < 16; c++) {
+        FL.alcs.has(name + " " + c) && alc_add(sc.seg.fid, c);
+      }
     }
     block(sc, `${hot}if (${name}${t && `/*@sp${t}*/`}(${["e",
       o + (t && `/*@sa${t}*/`), ...xs].join(", ")}) == 0) {`, () =>
@@ -6756,10 +6776,10 @@ function def_vals(k: Name, ws: string[][], lend: boolean[] = []): Val[] {
 // (emit_match); its self jumps keep the parameter borrowed (emit_args)
 function emit_native(sc: Scope, k: Name, to?: Name,
   lend: boolean[] = [], kept = false,
-  sp?: { cls: number; k: Name; map: number[] }): string {
+  sp?: { cls: number; k?: Name; map?: number[] }): string {
   const base = k + lend.map((l, i) => l ? "~" + i : "").join("")
     + (kept ? "~kept" : "");
-  const at = sp ? `@${sp.cls}.${sp.k}.${sp.map.join(".")}` : "";
+  const at = sp ? `@${sp.cls}.${sp.k}.${sp.map?.join(".")}` : "";
   const key = base + at;
   const name = name_id(to ? "lane_" : "spin_", at ? base + "_s"
     + memo(FL.sps, key, () => FL.sps.size) : key);
@@ -6773,8 +6793,8 @@ function emit_native(sc: Scope, k: Name, to?: Name,
         kept: kept ? lend.indexOf(true) : undefined, puts: new Map() });
       const pw = vals.flatMap((v) => v.ws);
       if (sp) {
-        sl.spares.push({ cls: sp.cls, name: "r_sp", taken: false, k: sp.k,
-          ws: sp.map.map((i) => i < 0 ? null : pw[i]) });
+        sl.spares.push({ cls: sp.cls, name: "r_sp", taken: !sp.map, k: sp.k,
+          ws: sp.map?.map((i) => i < 0 ? null : pw[i]) });
       }
       emit_body(sl, fun_of(k).h!, tld_of(k).T, vals,
         val_new(seg.ret.ks.map((_, j) => `o[${j}]`), seg.ret));
@@ -9317,6 +9337,7 @@ function c_units(): Unit[] {
   let was;
   do {
     was = FL.facts.size;
+    FL.amiss.clear();
     FL.units.forEach(unit_emit);
     const us = [...FL.units.values()];
     // a def and its copy (grp_defs) share their body, so a parameter one
@@ -9333,6 +9354,10 @@ function c_units(): Unit[] {
     // found most facts (one more round with them reaches the fixed point)
     if (!FL.deep) {
       FL.deep = true;
+      was = -1;
+    }
+    // a call offered no spare of a class its callee allocates
+    if ([...FL.amiss].some((k) => FL.alcs.has(k))) {
       was = -1;
     }
   } while (was !== FL.facts.size);
