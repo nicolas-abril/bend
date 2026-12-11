@@ -10932,7 +10932,10 @@ static bool corpus_grow(u64* H, u64 need);
 // ======
 
 typedef struct { u8 ar, resw, bangs, nofk; } Fid;
-typedef struct { u8 ar, hot; u16 spine; u8 pkw, pkti; u16 pknil; u8 pkl; } Cid;
+// Metal reads a constant array of 10-byte structs at a wrong stride (CID_T[20]
+// read [18]'s arity, so a drop freed a 2-word node as 4 and looped): 12 bytes.
+typedef struct { u8 ar, hot; u16 spine; u8 pkw, pkti; u16 pknil; u8 pkl; }
+  __attribute__((aligned(4))) Cid;
 
 ${tabs}
 
