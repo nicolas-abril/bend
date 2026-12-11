@@ -4112,7 +4112,15 @@ OUTLINE Term blk_copy(Env e, Term a) {
   bool arr = term_tag(a) == TAG_ARR;
   u32 cls = blk_span(a);
   BLK_ALLOC(dst, cls)
-  blk_fill(e, dst, blk_loc(e.mem, a), 1ull << cls, arr);
+  u64 src = blk_loc(e.mem, a);
+#if !DEVICE
+  // cold code is built for size, where COPY moves one word a turn
+  if (!arr) {
+    memcpy(e.mem + dst, e.mem + src, 8ull << cls);
+    return term_blk(arr, blk_cls(a), dst);
+  }
+#endif
+  blk_fill(e, dst, src, 1ull << cls, arr);
   return term_blk(arr, blk_cls(a), dst);
 }
 
