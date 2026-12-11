@@ -2075,13 +2075,27 @@ function emit_spin(sc: Scope, ck: Spine): Val {
   out.ws.forEach((w) => FL.locals.set(w, "o"));
   file_push(sc, `Term ${o}[${out.ws.length}];`);
   const ks = lays.flatMap((l) => l.ks);
-  const xs = ws.flatMap((w, i) => !arr_q(ks[i]) ? [w]
-    : [w = emit_alias(sc, w, "a"), arr_loc(sc, w)]);
-  block(sc, `if (${name}(${["e", o, ...xs].join(", ")}) == 0) {`, () =>
-    file_push(sc, "return 0;"));
+  if (k === "Bool.pick" && !FL.js && pick_step(ws)) {
+    file_push(sc, `if (PICK(${ws[0]} == 0)) {`, `  ${o}[0] = ${ws[2]};`,
+      "} else {", `  ${o}[0] = ${ws[1]};`, "}");
+  } else {
+    const xs = ws.flatMap((w, i) => !arr_q(ks[i]) ? [w]
+      : [w = emit_alias(sc, w, "a"), arr_loc(sc, w)]);
+    block(sc, `if (${name}(${["e", o, ...xs].join(", ")}) == 0) {`, () =>
+      file_push(sc, "return 0;"));
+  }
   bind_dead(sc, sc.rest,
     ck.xs.map(term_strip).filter((x) => x.$ === "Var").map(probe_of));
   return out;
+}
+
+// Bool.pick between a U32 and that U32 moved by a constant (a scan's next
+// index) is a branch on the host: as a select, a scan that picks its next
+// index on the byte it just read waits on that read every step.
+function pick_step(ws: string[]): boolean {
+  const step = (x: string, y: string) =>
+    new RegExp(`^U32_BIN\\(${x.replace(/[^\w]/g, "\\$&")}, [+-], \\d+ull\\)$`).test(y);
+  return ws.length === 3 && (step(ws[1], ws[2]) || step(ws[2], ws[1]));
 }
 
 // A foreign def's last parameter, past its live ones, is its continuation k.
@@ -3245,6 +3259,11 @@ using namespace metal;
 #endif
 #endif
 #define FAR static __attribute__((noinline))
+#if DEVICE
+#define PICK(c) (c)
+#else
+#define PICK(c) __builtin_expect(!!(c), 0)
+#endif
 
 // The device inlines a spin once per caller, so a long one is a call there.
 // The host lets clang decide, but for a long F32 loop (emit_native).
