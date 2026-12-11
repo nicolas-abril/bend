@@ -829,6 +829,19 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
   if (lay_node(k).ks.join() === "w32" || exprs.length === 0) {
     return `term_pak(${cid}, ${exprs[0] ?? 0})`;
   }
+  const pk = pk_of(k);
+  const lit = stat && pk?.l ? pk_lit(k, pk.nil, exprs) : null;
+  if (lit) {
+    fact_add("stat", k);
+    return lit;
+  }
+  if (pk && !stat) {
+    const shape = `${pk.w}, ${pk.ti}, ${cid_mac(pk.nil)}, ${pk.l}`;
+    const ws = exprs.join(", ");
+    return pk.w === 1
+      ? `pk_cons2(e, ${cid}, ${pk.ti}, ${cid_mac(pk.nil)}, ${pk.l}, ${ws})`
+      : `pk_cons(e, ${cid}, ${shape}, (Term[]){${ws}})`;
+  }
   if (stat) {
     fact_add("stat", k);
     const at = memo(FL.lits, exprs.join(", "), () =>
@@ -842,6 +855,121 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
   const got = s?.taken ? `${s.name} >= HEAP_OFF ? ${s.name} : ${alloc}`
     : s?.name ?? alloc;
   return `term_ctr(${cid}, ${node_fill(sc, "nd", got, exprs, fact("ctr", k))})`;
+}
+
+// A String literal: a token for its chars, laid out by pk_lits as UTF-8 after
+// the static image and read through a view (which, as a literal, holds
+// nothing)
+function pk_lit(k: Name, nil: Name, exprs: string[]): string | null {
+  const c = /^(\d+)ull$/.exec(exprs[0]);
+  const tl = exprs[1] === `term_pak(${cid_mac(nil)}, 0)` ? []
+    : FL.pkcs.get(exprs[1])?.cs;
+  if (!c || !tl) {
+    return null;
+  }
+  const cs = [Number(c[1]), ...tl];
+  return memo(FL.pkls, cs.join(), () => {
+    const id = `PKL_${FL.pkcs.size}`;
+    FL.pkcs.set(id, { k, cs });
+    return id;
+  });
+}
+
+// as the runtime's utf8_enc: past U+10FFFF, F8 and 4 bytes
+function utf8_of(cs: number[]): number[] {
+  return cs.flatMap((c) => {
+    const n = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : c < 0x110000
+      ? 4 : 5;
+    return n === 1 ? [c] : n === 5 ? [0xF8, ...[24, 16, 8, 0].map((k) =>
+      c >>> k & 255)] : [(0xF00 >> n | c >>> 6 * (n - 1)) & 255,
+      ...[...Array(n - 1).keys()].map((i) => 0x80 | c >>> 6 * (n - 2 - i)
+        & 0x3F)];
+  });
+}
+
+// The literals code reads, after the static image: longest first, one that
+// ends another read inside it
+function pk_lits(code: string): string {
+  const ids = [...new Set(code.match(/\bPKL_\d+\b/g))]
+    .map((id) => ({ id, ...FL.pkcs.get(id)! }))
+    .sort((a, b) => b.cs.length - a.cs.length);
+  const at = FL.img.length, bs: number[] = [], laid: [number[], number][] = [];
+  const defs = ids.map(({ id, k, cs }) => {
+    const p = laid.find(([qs]) => qs.length >= cs.length
+      && cs.every((c, i) => c === qs[qs.length - cs.length + i]));
+    const off = p ? p[1] + utf8_of(p[0].slice(0, p[0].length - cs.length))
+      .length : bs.length;
+    if (!p) {
+      laid.push([cs, off]);
+      bs.push(...utf8_of(cs), 0xFF);
+    }
+    return `#define ${id} term_make(TAG_PKV, ${cid_mac(k)}, ${off})`;
+  });
+  if (bs.length) {
+    defs.push(`#define PK_LIT ((STAT_OFF + ${at}) * 8)`,
+      `#define PK_LIT_LEN ${bs.length}`);
+  }
+  for (let i = 0; i < bs.length; i += 8) {
+    const w = bs.slice(i, i + 8).reduceRight((a, b) => a << 8n | BigInt(b), 0n);
+    FL.img.push(`0x${w.toString(16)}ull`);
+  }
+  return defs.join("\n");
+}
+
+// A constructor's shape, computed once for every pass that asks how its
+// datatype nests: its node's words, the words that hold its own family
+// (lay_holds, as term_drop's spine reads them), that spine, and, when the
+// datatype is list-shaped, how the runtime may pack it. List-shaped: two
+// constructors, one with no fields, the other with exactly one field of the
+// type itself (its tail, the only word holding the family) and every field
+// one word. Not for a type the runtime or foreign C reads in place.
+type Shape = { words: number; rec: number[]; spine: number;
+  list: { w: number; ti: number; nil: Name } | null };
+
+const PK_NOT = ["Word.Con"];
+
+function ctr_shape(k: Name): Shape {
+  return memo(FL.shapes, k, () => {
+    const ctr = FL.book.ctrs[k];
+    const tld = ctr && tld_of(ctr.f);
+    const lay = lay_node(k), n = lay.ks.length;
+    if (!ctr || tld?.$ !== "ADT") {
+      return { words: n, rec: [], spine: 0, list: null };
+    }
+    const rec = lay_holds(tele_unbind(ctr.T).ret, lay, ctr.f).ks
+      .flatMap((x, i) => x === "box" ? [i] : []);
+    const doms = ctr_doms(ctr);
+    const self = doms.flatMap((A, i) => ty_adt(A)?.k === ctr.f ? [i] : []);
+    const nil = tld.c.length === 2 ? tld.c.find((c) => c.k !== k) : undefined;
+    const list = !FL.js && nil && ctr_doms(nil).length === 0
+      && rec.length === 1 && self.length === 1 && rec[0] === self[0]
+      && n === doms.length && n >= 2 && !lay_packed(lay)
+      && !PK_NOT.includes(ctr.f) ? { w: n - 1, ti: self[0], nil: nil.k } : null;
+    return { words: n, rec, spine: rec.length ? n - 1 - rec[rec.length - 1] : 0,
+      list };
+  });
+}
+
+// Packing is on for String (its Chars as UTF-8), where it measured a win;
+// any other list-shaped type packs only with BEND_PACK=all (its words as
+// they are), until a policy can tell a list built once and walked from one
+// used as a stack.
+const PK_ALL = (globalThis as any).process?.env?.BEND_PACK === "all";
+
+function pk_of(k: Name): (NonNullable<Shape["list"]> & { l: number }) | null {
+  const sh = ctr_shape(k).list;
+  const f = FL.book.ctrs[k]?.f;
+  if (!sh || f !== "String" && !PK_ALL) {
+    return null;
+  }
+  return { ...sh, l: f === "String" && sh.w === 1 && sh.ti === 1 ? 1 : 0 };
+}
+
+// a constructor's packed shape for CID_T (pkw, pkti, pknil)
+function pk_cid(k: Name): string {
+  const pk = pk_of(k);
+  return pk ? `, ${pk.w}, ${pk.ti}, ${cid_mac(pk.nil)}, ${pk.l}`
+    : ", 0, 0, 0, 0";
 }
 
 function ctr_packed(t: HTerm): boolean {
@@ -1166,6 +1294,8 @@ function file_new(book: Bend.Book, js: boolean) {
     unit: null as Unit | null,
     tabs: new Map<string, number>(),
     lits: new Map<string, number>(),
+    pkls: new Map<string, string>(),
+    pkcs: new Map<string, { k: Name; cs: number[] }>(),
     consts: new Map<Lay, Map<HTerm, Val>>(),
     img: [] as string[],
     tails: new Map<Name, Set<Name>>(),
@@ -1174,6 +1304,7 @@ function file_new(book: Bend.Book, js: boolean) {
     uses: new Map<HTerm, Bend.PMap<number>>(),
     folds: new Map<HTerm, HTerm | null>(),
     spines: new Map<HTerm, Spine>(),
+    shapes: new Map<Name, Shape>(),
     ground: new Map<HTerm, boolean>(),
     steps: new Map<string, HTerm>(),
     ty_opens: new Map<string, boolean>(),
@@ -1437,16 +1568,22 @@ function node_fields(sc: Scope, t: string, r: string | null, k: Name,
   if (lay_packed(node)) {
     return val_arm(val_new(node.ks.map(() => `term_loc(${t})`), node));
   }
-  const taken = r === null && (fact("ctr", k) || fact("stat", k));
+  // a String may be packed: its owner takes it, a borrower peeks it
+  const pk = pk_of(k);
+  const str = !!pk;
+  const taken = r === null && (str || fact("ctr", k) || fact("stat", k));
   const sp = name_local(sc, "sp");
-  const fb = taken ? name_local(sc, "fb") : "";
-  if (taken) {
+  const fb = taken || str ? name_local(sc, "fb") : "";
+  if (taken || str) {
     file_push(sc, `Term ${fb}[${n}];`);
   }
-  file_push(sc, `u64 ${sp} = ${taken ? `ctr_take(e, ${t}, ${n}, ${fb})`
+  const shape = pk ? `${pk.w}, ${pk.ti}, ${cid_mac(pk.nil)}, ${pk.l}` : "";
+  const pkv = `(pk_view(e, ${t}, ${fb}, ${shape}), 0)`;
+  file_push(sc, `u64 ${sp} = ${taken ? str ? `pk_take(e, ${t}, ${fb}, ${shape})`
+    : `ctr_take(e, ${t}, ${n}, ${fb})` : str ? pkv
     : r === null ? `term_loc(${t})` : `term_peek(e.mem, ${t})`};`);
   const ws = emit_hold(sc, node.ks.map((_, j) =>
-    taken ? `${fb}[${j}]` : `e.mem[${sp} + ${j}]`), "f", node.ks);
+    taken || str ? `${fb}[${j}]` : `e.mem[${sp} + ${j}]`), "f", node.ks);
   const spare = { cls: cls_fit(n), name: sp, taken };
   if (r === null && tail) {
     sc.spares.push(spare);
@@ -2097,6 +2234,168 @@ function emit_open(k: Name): [Scope, Val[]] {
   return [{ ...sc, seg: seg_new(k, ret, vals), def: k }, vals];
 }
 
+// A spin walking Strings by cursor. A String parameter qualifies when the
+// loop matches it and takes (owned) or views (borrowed) its head, and the
+// cons arm uses the parameter no more. While each one's next char is ASCII
+// and not its last, the arm runs with the char read in place, the parameter
+// standing for its tail: an owner's cursor stored, a view moved on. The loop
+// then goes on as before.
+function pk_loop(seg: Seg): string[] {
+  const ls = seg.lines, sp = (l: string) => l.length - l.trimStart().length;
+  // the line closing the block line i opens; the line after its statement
+  const shut = (b: string[], i: number) => {
+    let j = i + 1;
+    while (sp(b[j]) !== sp(b[i]) || !b[j].trim().startsWith("}")) {
+      j++;
+    }
+    return j;
+  };
+  const next = (b: string[], i: number): number => !b[i].endsWith("{")
+    ? i + 1 : b[shut(b, i)].endsWith("{") ? next(b, shut(b, i))
+    : shut(b, i) + 1;
+  const ps: { p: string; f: string; t: string; own: boolean; sp: string }[] =
+    [];
+  const pre: string[][] = [];
+  let lo = 0, hi = ls.length;
+  // a take of p at line a: [spare, own, char, tail], its nil
+  const take = (a: number, p: string) => {
+    const tk = ls.slice(a, a + 4).map((l) => l.trim());
+    const fb = tk[0]?.match(/^Term (\w+)\[2\];$/)?.[1];
+    const sh = `${p}, ${fb}, 1, 1, (CID_\\w+), 1\\)`;
+    const tm = tk[1]?.match(new RegExp(`^u64 (\\w+) = (?:(pk_take)\\(e, ${sh
+      }|\\(pk_view\\(e, ${sh}, 0\\));$`));
+    const f = tk[2]?.match(new RegExp(`^u32 (\\w+) = ${fb}\\[0\\];$`));
+    const t = tk[3]?.match(new RegExp(`^Term (\\w+) = ${fb}\\[1\\];$`));
+    return fb && tm && f && t ? { p, f: f[1], t: t[1], own: !!tm[2],
+      sp: tm[1], nil: tm[3] ?? tm[4] } : null;
+  };
+  for (;;) {
+    let i = lo;
+    while (i < hi && !/^if \(term_aux\(\w+\) == CID_\w+\) \{$/
+      .test(ls[i].trim())) {
+      i = next(ls, i);
+    }
+    const m = ls[i]?.trim().match(/^if \(term_aux\((\w+)\) == (CID_\w+)\)/);
+    if (i >= hi || !m || next(ls, i) !== hi || !seg.params.includes(m[1])
+      || ps.some((q) => q.p === m[1]) || i > lo && ps.length === 0) {
+      break;
+    }
+    // the cons arm: the then arm, or the else arm when the test is for nil
+    const j = shut(ls, i);
+    const a = take(i + 1, m[1]);
+    const b = ls[j].trim() === "} else {" ? take(j + 1, m[1]) : null;
+    const k = a && a.nil !== m[2] ? a : b && b.nil === m[2] ? b : null;
+    if (!k) {
+      break;
+    }
+    pre.push(ls.slice(lo, i));
+    ps.push(k);
+    [lo, hi] = k === a ? [i + 5, j] : [j + 5, shut(ls, j)];
+  }
+  if (ps.length === 0) {
+    return [];
+  }
+  // the arm: each chunk at its own depth, moved to the loop's; a packed
+  // take spares no node; the tail is the parameter
+  const base = sp(ls[0]);
+  const word = (w: string) => new RegExp(`\\b${w}\\b`, "g");
+  const arm = [...pre.slice(1), ls.slice(lo, hi)].flatMap((c) => c.map((l) =>
+    " ".repeat(base + 4) + l.slice(c.length ? sp(c[0]) : 0)));
+  // the tail is the parameter only while nothing replaces it (a keep shares
+  // it: an owner becomes a slice, whose cursor is its own)
+  if (arm.some((l) => ps.some((x) => word(x.p).test(l)
+    && !new RegExp(`^${x.p} = r\\d+;$`).test(l.trim())
+    || l.trim().startsWith(`${x.t} = `)))) {
+    return [];
+  }
+  // a turn goes on by cursor only where each parameter's register holds its
+  // tail, untaken, on the path to it; a path that sets another (a nested
+  // pattern's take, a rebuilt cons) leaves the loop for the match below,
+  // which reads the parameters afresh
+  const regs = ps.map((x) => ls.map((l) => l.trim().match(
+    new RegExp(`^(?:Term )?${x.p} = (r\\d+);$`))?.[1]).find(Boolean));
+  const kept = (j: number): boolean => {
+    const last = new Map<string, string>();
+    let lvl = sp(arm[j]), skip = false;
+    for (let k = j - 1; k >= 0; k--) {
+      const l = arm[k].trim(), s = sp(arm[k]);
+      const set = l.match(/^(r\d+) = (.+);$/);
+      if (s < lvl) {
+        [lvl, skip] = [s, l.startsWith("}")];
+      } else if (s === lvl && skip) {
+        skip = !l.startsWith("if (");
+      } else if (skip) {
+        continue;
+      } else if (set && regs.includes(set[1]) && !last.has(set[1])) {
+        last.set(set[1], s > lvl ? "" : set[2]);
+      }
+      if (!skip && ps.some((x) => l.includes(`(e, ${x.t}, `))) {
+        return false;
+      }
+    }
+    return ps.every((x, i) => last.get(regs[i] ?? "") === x.t);
+  };
+  const body = arm.flatMap((l, j) => ps.some((x) =>
+    l.trim() === `spare_free(e, 1, ${x.sp});`) ? []
+    : [ps.reduce((l, x) => l.replace(word(x.t), x.p), l)
+      .replace(/WL_AGAIN\(\w+\);/, kept(j) ? "continue;" : "break;")]);
+  // a path off the arm's end ends the loop: only a native spin's may (its
+  // flag breaks the spin), else none may
+  const ends = (b: string[]): boolean => {
+    let k = -1;
+    for (let i = 0; i < b.length; i = next(b, i)) {
+      k = i;
+    }
+    if (k < 0 || !b[k].endsWith("{")) {
+      return k >= 0 && /^(continue|break|WL_RETN\(.*\)|return .*|WL_JMP\(.*\));$/
+        .test(b[k].trim());
+    }
+    const arms: string[][] = [];
+    for (let i = k; b[i].trim().startsWith(i === k ? "if (" : "} else");) {
+      arms.push(b.slice(i + 1, shut(b, i)));
+      i = shut(b, i);
+      if (b[i].trim() === "} else {") {
+        arms.push(b.slice(i + 1, shut(b, i)));
+        return arms.every(ends);
+      }
+    }
+    return false;
+  };
+  const fall = !ends(body);
+  if (body.some((l) => ps.some((x) => word(x.sp).test(l)))
+    || fall && !seg.native) {
+    return [];
+  }
+  // each parameter's cursor q; an owner's block b (0 for a view) and the
+  // address its cursor counts from
+  const at = (x: { p: string; own: boolean }, i: number) => [
+    `DEV u8* _pk_q${i} = 0;`, `u64 _pk_b${i} = 0, _pk_z${i} = 0;`, ...x.own
+    ? [`if (term_tag(${x.p}) == TAG_PKO) {`, `  _pk_b${i} = term_loc(${x.p});`,
+      `  _pk_z${i} = pk_base(_pk_b${i}, PK_UTF8);`,
+      `  _pk_q${i} = _pk_m + _pk_z${i} + e.mem[_pk_b${i}];`,
+      `} else if (term_tag(${x.p}) == TAG_PKV) {`,
+      `  _pk_q${i} = _pk_m + pk_va(${x.p});`, "}"]
+    : [`if (pk_tag(${x.p})) {`, `  _pk_q${i} = _pk_m + pk_at(e.mem, ${x.p}, `
+      + "PK_UTF8);",
+      `  ${x.p} = term_tag(${x.p}) == TAG_PKV ? ${x.p}`,
+      `    : term_make(TAG_PKV, term_aux(${x.p}), _pk_q${i} - _pk_m);`, "}"]];
+  const step = (x: { p: string; own: boolean }, i: number) => x.own
+    ? [`if (_pk_b${i} != 0) {`,
+      `  e.mem[_pk_b${i}] = _pk_q${i} - _pk_m - _pk_z${i};`, "} else {",
+      `  ${x.p} += 1;`, "}"] : [`${x.p} += 1;`];
+  const ix = ps.map((_, i) => i);
+  const pad = (n: number) => (l: string) => " ".repeat(n) + l;
+  return [...[`DEV u8* _pk_m = pk_bytes(e.mem);`, ...fall ? ["bool _pk_e = 0;"]
+    : [], ...ps.flatMap(at),
+    `if (${ix.map((i) => `_pk_q${i} != 0`).join(" && ")}) {`,
+    `  while (${ix.map((i) => `_pk_q${i}[0] < 0x80 && _pk_q${i}[1] != 0xFF`)
+      .join(" && ")}) {`].map(pad(base)), ...ps.flatMap((x, i) =>
+    [`u32 ${x.f} = *_pk_q${i}++;`, ...step(x, i)]).map(pad(base + 4)),
+  ...body, ...fall ? ["_pk_e = 1;", "break;"].map(pad(base + 4)) : [],
+  ...["  }", ...fall ? ["  if (_pk_e) {", "    break;", "  }"] : [], "}"]
+    .map(pad(base))];
+}
+
 function emit_native(sc: Scope, k: Name): string {
   const name = name_id("spin_", k);
   memo(FL.units, "spin " + k, (n) => unit_new(n, () => {
@@ -2107,7 +2406,8 @@ function emit_native(sc: Scope, k: Name): string {
     const body = [...seg_text([...seg.ks.flatMap((kd, i) =>
       arr_q(kd) ? [`Term h${i} = r${i};`] : []), ...seg_take(seg),
       seg.spin ? "WL_SPIN" : "for (;;) {"],
-      1), ...seg_text(seg.lines, 2), "  break;", "  }", "  return 1;", "}"];
+      1), ...seg_text(seg.spin ? [...pk_loop(seg), ...seg.lines] : seg.lines,
+      2), "  break;", "  }", "  return 1;", "}"];
     const text = body.join("\n");
     const q = text.length + 1 < SPIN_FAR ? "INLINE"
       : seg.spin && /\bf32_(?:unbox|rewrap)\(/.test(text) ? "FAR" : "DFAR";
@@ -2738,9 +3038,8 @@ function c_header(segs: Seg[], clos: string[]): string {
     cids.set(k, [n > WIDE ? 240 + Math.log2(n) : n, d]);
   for (const k of FL.srcs.keys()) {
     for (const c of (tld_of(k) as Bend.ADT).c ?? []) {
-      const lay = lay_node(c.k), n = lay.ks.length;
-      const at = lay_holds(tele_unbind(c.T).ret, lay, k).ks.lastIndexOf("box");
-      cid(c.k, n, at < 0 ? 0 : n - 1 - at);
+      const sh = ctr_shape(c.k);
+      cid(c.k, sh.words, sh.spine);
     }
   }
   done_defs(def_foreign).forEach(([k]) => cid(k, fun_of(k).lays.length));
@@ -2769,7 +3068,7 @@ function c_header(segs: Seg[], clos: string[]): string {
     FL.bangs.has(s.def), !forky.has(s.fid)].map(Number).join(", ")} }`)
     .join(", ")} };`,
   `CONSTV Cid CID_T[] = { ${[...cids].map(([k, [n, d]]) => `{ ${[n,
-    fact("ctr", k), d].map(Number).join(", ")} }`).join(", ")} };`,
+    fact("ctr", k), d].map(Number).join(", ")}${pk_cid(k)} }`).join(", ")} };`,
   `#define STAT_LEN ${FL.img.length}`, `#define WL_RESW ${resw}`,
   `#define BANGS ${FL.bangs.size}`, `#define WL_BANK Term ${ws.join(", ")};`,
   "#define WL_LOAD(A, N) do { "
@@ -2800,14 +3099,17 @@ export function compile_book(book: Bend.Book): string {
   const dev = reach([...[...FL.bangs].map(seg_fid), ...wide ? clos : []]);
   const segs = all.filter((s) => !s.native && live.has(s.fid));
   const spins = all.filter((s) => s.native && live.has(s.fid));
-  const tabs = c_header(segs, clos);
+  const lits = pk_lits([...all.flatMap((s) => s.lines), ...FL.img,
+    ...FL.tabs.keys()].join("\n"));
+  const tabs = [lits, c_header(segs, clos)].join("\n");
   // a spin may call one defined after it
   const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
     spins.map((s) => s.head + ";").join("\n"),
     ...spins.map((s) => s.lines.join("\n"))].join("\n\n");
   const text = segs.map((seg) => {
     const out = [`  WL_CASE(${seg.fid})`, ...seg_text([...seg_take(seg),
-      "WL_OPEN", ...seg.spin ? ["WL_SPIN", ...seg.lines, "WL_SPUN"]
+      "WL_OPEN", ...seg.spin ? ["WL_SPIN", ...pk_loop(seg), ...seg.lines,
+        "WL_SPUN"]
         : seg.lines], 2), "  }}"];
     return (dev.has(seg.fid) ? out : ["#if !DEVICE", ...out, "#endif"])
       .join("\n");
@@ -3345,6 +3647,9 @@ typedef u32 __attribute__((may_alias)) u32a;
 #define TAG_BUF 4ull
 #define TAG_TSK 5ull
 #define TAG_ARR 6ull
+#define TAG_PKO 7ull
+#define TAG_PKS 8ull
+#define TAG_PKV 9ull
 
 #define TERM_HOLE (~0ull)
 #define LOC_MASK  ((1ull << 40) - 1)
@@ -3460,7 +3765,10 @@ static bool corpus_grow(u64* H, u64 need);
 // ======
 
 typedef struct { u8 ar, resw, bangs, nofk; } Fid;
-typedef struct { u8 ar, hot; u16 spine; } Cid;
+// Metal reads a constant array of 10-byte structs at a wrong stride (CID_T[20]
+// read [18]'s arity, so a drop freed a 2-word node as 4 and looped): 12 bytes.
+typedef struct { u8 ar, hot; u16 spine; u8 pkw, pkti; u16 pknil; u8 pkl; }
+  __attribute__((aligned(4))) Cid;
 
 ${tabs}
 
@@ -3844,7 +4152,16 @@ INLINE bool term_triv(Term t) {
   return term_tag(t) <= TAG_PAK || t == TERM_HOLE || term_loc(t) < HEAP_OFF;
 }
 
+OUTLINE Term pk_slice(Env e, Term t);
+
 OUTLINE Term rfc_wrap(Env e, Term t, u32 cnt) {
+  // a String literal's view is static: shared as it is
+  if (term_tag(t) == TAG_PKV && term_loc(t) < HEAP_OFF) {
+    return t;
+  }
+  if (term_tag(t) == TAG_PKO || term_tag(t) == TAG_PKV) {
+    t = pk_slice(e, t);
+  }
   if (term_tag(t) == TAG_CLO || term_tag(t) == TAG_TSK) {
     err_post(e.mem, ERR_RFCS);
     return t;
@@ -3856,7 +4173,7 @@ OUTLINE Term rfc_wrap(Env e, Term t, u32 cnt) {
 
 INLINE Term rfc_seal(Env e, Term t) {
   u64 g = term_tag(t);
-  return !term_rfc(t) && (g == TAG_CTR
+  return !term_rfc(t) && (g == TAG_CTR || (g >= TAG_PKO && g <= TAG_PKV)
     || BLK_SHR && (g == TAG_ARR || g == TAG_BUF)) ? rfc_wrap(e, t, 1) : t;
 }
 
@@ -3887,14 +4204,323 @@ INLINE u64 term_peek(DEV u64* H, Term t) {
   return term_rfc(t) ? w64_load(&H[term_loc(t)]) >> 24 : term_loc(t);
 }
 
+// Pk
+// ==
+
+// Packed lists (a prototype). A list-shaped type (two constructors: one
+// with no fields, the other with exactly one field of the type itself, its
+// tail, and every field one word) may lay a run of its nodes out in one
+// block: each node's fields but the tail, a cell, from the block's cursor
+// to its end, then an end mark. The cells' layout L is one of:
+// - PK_WORDS: W words, the node's own words; the end mark a TERM_HOLE
+//   word (no field holds one). A cell holds trivial words only (numbers,
+//   constants, static terms): a node with a boxed field stays a node, ahead
+//   of the block. Cursor and end count words.
+// - PK_UTF8: a String's Char as UTF-8 (one past U+10FFFF as F8 and its four
+//   bytes); the end mark a 0xFF byte. Cursor and end count bytes.
+// Word 0 of a block is the owner's cursor, word 1 its end (low half) and
+// its references (bits 0..15) and class (bits 24..31, high half); cells
+// from word 2. Three terms read a block, each never empty, each with the
+// node's constructor id:
+// - PKO: the block's owner, reading at word 0; alone on it (one
+//   reference) it also takes nodes in front, in place.
+// - PKS: a slice, a cell {cursor, block} holding a reference: what an
+//   owner becomes when shared (an rfc cell over it then counts holders).
+// - PKV: a borrowed view, the address (a word's, or a byte's in UTF-8) of
+//   its next cell: a borrowed read's tail, which holds nothing, as a
+//   borrowed node's tail holds nothing.
+// Emitted code passes the type's shape as constants (W, the tail's place
+// TI, the empty constructor NIL, L); the runtime's own readers (IO,
+// Map.bit, foreign C) take it from CID_T.
+
+#define PK_WORDS 0
+#define PK_UTF8  1
+
+FAR void term_drop(Env e, Term t);
+
+INLINE bool pk_tag(Term t) {
+  u64 g = term_tag(t);
+  return g >= TAG_PKO && g <= TAG_PKV;
+}
+
+INLINE DEV u8* pk_bytes(DEV u64* H) {
+  return (DEV u8*)H;
+}
+
+// the byte at a set to x: the device merges it into its word and stores the
+// word, since an Apple GPU keeps one of two byte stores close together into
+// one word (a new block lost its first char to its end mark, even across a
+// fence); a block's data words are its owner's alone
+INLINE void pk_put8(DEV u64* H, u64 a, u32 x) {
+#if DEVICE
+  DEV u64* w = H + (a >> 3);
+  u32 s = (u32)(a & 7) * 8;
+  *w = (*w & ~(0xFFull << s)) | (u64)(x & 0xFF) << s;
+#else
+  pk_bytes(H)[a] = (u8)x;
+#endif
+}
+
+// n bytes from byte address S to D (Metal's memcpy takes no coherent pointer)
+#if DEVICE
+#define PK_COPY(H, D, S, N) for (u64 i_ = 0, n_ = (N); i_ != n_; i_ += 1) \
+  pk_put8(H, (D) + i_, pk_bytes(H)[(S) + i_])
+#else
+#define PK_COPY(H, D, S, N) \
+  __builtin_memcpy(pk_bytes(H) + (D), pk_bytes(H) + (S), N)
+#endif
+
+INLINE u32 utf8_size(u32 c) {
+  return c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : c < 0x110000 ? 4 : 5;
+}
+
+INLINE u32 utf8_dec(const DEV u8* p, THR u32* n) {
+  u32 b = p[0];
+  if (b < 0x80) {
+    *n = 1;
+    return b;
+  }
+  if (b < 0xE0) {
+    *n = 2;
+    return (b & 0x1F) << 6 | (p[1] & 0x3F);
+  }
+  if (b < 0xF0) {
+    *n = 3;
+    return (b & 0x0F) << 12 | (p[1] & 0x3F) << 6 | (p[2] & 0x3F);
+  }
+  if (b < 0xF8) {
+    *n = 4;
+    return (b & 0x07) << 18 | (p[1] & 0x3F) << 12 | (p[2] & 0x3F) << 6
+      | (p[3] & 0x3F);
+  }
+  *n = 5;
+  return (u32)p[1] << 24 | (u32)p[2] << 16 | (u32)p[3] << 8 | p[4];
+}
+
+INLINE void utf8_enc(DEV u64* H, u64 a, u32 c, u32 n) {
+  if (n == 1) {
+    pk_put8(H, a, c);
+  } else if (n == 5) {
+    pk_put8(H, a, 0xF8);
+    pk_put8(H, a + 1, c >> 24);
+    pk_put8(H, a + 2, c >> 16);
+    pk_put8(H, a + 3, c >> 8);
+    pk_put8(H, a + 4, c);
+  } else {
+    pk_put8(H, a, (0xF00 >> n) | (c >> (6 * (n - 1))));
+    for (u32 i = 1; i < n; i += 1) {
+      pk_put8(H, a + i, 0x80 | ((c >> (6 * (n - 1 - i))) & 0x3F));
+    }
+  }
+}
+
+INLINE DEV u32* pk_hi(DEV u64* H, u64 b) {
+  return (DEV u32*)&H[b + 1] + 1;
+}
+
+INLINE u64 pk_end(DEV u64* H, u64 b) {
+  return (u32)H[b + 1];
+}
+
+INLINE u32 pk_cls(DEV u64* H, u64 b) {
+  return a32_load(pk_hi(H, b)) >> 24;
+}
+
+INLINE u32 pk_refs(DEV u64* H, u64 b) {
+  return a32_load(pk_hi(H, b)) & 0xFFFF;
+}
+
+// a block's first data address in its layout's units, from H
+INLINE u64 pk_base(u64 b, u32 L) {
+  return L == PK_UTF8 ? (b + 2) * 8 : b + 2;
+}
+
+// the units of cells a block of class cls holds (its end mark after them)
+INLINE u64 pk_cap(u32 cls, u32 L) {
+  return L == PK_UTF8 ? ((1ull << cls) - 2) * 8 - 1 : (1ull << cls) - 3;
+}
+
+// a new block of class cls, its cells at [cur, end), one reference
+INLINE void pk_init(DEV u64* H, u64 b, u32 cls, u64 cur, u64 end, u32 L) {
+  H[b] = cur;
+  H[b + 1] = end | ((u64)(cls << 24 | 1) << 32);
+  if (L == PK_UTF8) {
+    pk_put8(H, pk_base(b, L) + end, 0xFF);
+  } else {
+    H[pk_base(b, L) + end] = TERM_HOLE;
+  }
+}
+
+INLINE void pk_unref(Env e, u64 b) {
+  DEV u32* p = pk_hi(e.mem, b);
+  if ((a32_sub_rel(p, 1) & 0xFFFF) == 1) {
+    a32_acq(p);
+    heap_free(e, a32_load(p) >> 24, b);
+  }
+}
+
+#ifndef PK_LIT
+#define PK_LIT 0
+#define PK_LIT_LEN 0
+#endif
+
+_Static_assert(PK_LIT_LEN < HEAP_OFF, "String literals past HEAP_OFF bytes");
+
+// a view's address: a String literal's view holds its offset into the
+// literals (PK_LIT), below HEAP_OFF, so it is a static term as a static node
+// is; any other view, an address past the heap's start
+INLINE u64 pk_va(Term t) {
+  u64 a = term_loc(t);
+  return a < HEAP_OFF ? a + PK_LIT : a;
+}
+
+// the address of a packed term's next cell
+INLINE u64 pk_at(DEV u64* H, Term t, u32 L) {
+  u64 g = term_tag(t);
+  if (g == TAG_PKV) {
+    return pk_va(t);
+  }
+  if (g == TAG_PKO) {
+    return pk_base(term_loc(t), L) + H[term_loc(t)];
+  }
+  u64 s = term_peek(H, t);
+  return pk_base(H[s + 1], L) + H[s];
+}
+
+// a cell at a into a node's fields (the tail's place left alone): its size
+INLINE u32 pk_cell(DEV u64* H, u64 a, THR Term* out, u32 W, u32 TI, u32 L) {
+  if (L == PK_UTF8) {
+    u32 n;
+    out[0] = utf8_dec(pk_bytes(H) + a, &n);
+    return n;
+  }
+  for (u32 j = 0, i = 0; j <= W; j += 1) {
+    if (j != TI) {
+      out[j] = H[a + i++];
+    }
+  }
+  return W;
+}
+
+// whether a cell starts at a (not the end mark)
+INLINE bool pk_more(DEV u64* H, u64 a, u32 L) {
+  return L == PK_UTF8 ? pk_bytes(H)[a] != 0xFF : H[a] != TERM_HOLE;
+}
+
+// a borrowed read of a list node: a packed one's tail is a view
+OUTLINE void pk_view_slow(Env e, Term t, THR Term* out, u32 W, u32 TI,
+  u32 NIL, u32 L) {
+  DEV u64* H = e.mem;
+  if (!pk_tag(t)) {
+    u64 at = term_peek(H, t);
+    for (u32 j = 0; j <= W; j += 1) {
+      out[j] = H[at + j];
+    }
+    return;
+  }
+  u64 a = pk_at(H, t, L), n = pk_cell(H, a, out, W, TI, L);
+  out[TI] = !pk_more(H, a + n, L) ? term_pak(NIL, 0)
+    : term_tag(t) == TAG_PKV ? t + n : term_make(TAG_PKV, term_aux(t), a + n);
+}
+
+// a borrowed read: a node's words (as two scalar copies when one-word cells,
+// see pk_take) or a view's next ASCII byte, inline; else the general case
+__attribute__((always_inline)) INLINE void pk_view(Env e, Term t,
+  THR Term* out, u32 W, u32 TI, u32 NIL, u32 L) {
+  DEV u64* H = e.mem;
+  if (!pk_tag(t) && W == 1) {
+    u64 at = term_peek(H, t);
+    Term a = H[at], c = H[at + 1];
+    out[0] = a;
+    out[1] = c;
+    return;
+  }
+  if (L == PK_UTF8 && term_tag(t) == TAG_PKV) {
+    u64 a = pk_va(t);
+    u8 x = pk_bytes(H)[a];
+    if (x < 0x80) {
+      out[0] = x;
+      out[1] = pk_bytes(H)[a + 1] != 0xFF ? t + 1 : term_pak(NIL, 0);
+      return;
+    }
+  }
+  pk_view_slow(e, t, out, W, TI, NIL, L);
+}
+
+// the same, its shape from the constructor's table entry
+INLINE void pk_view_any(Env e, Term t, THR Term* out) {
+  Cid c = CID_T[term_aux(t)];
+  if (c.pkw) {
+    pk_view(e, t, out, c.pkw, c.pkti, c.pknil, c.pkl);
+  } else {
+    u64 at = term_peek(e.mem, t);
+    for (u32 j = 0; j < c.ar; j += 1) {
+      out[j] = e.mem[at + j];
+    }
+  }
+}
+
+// a view's cells (a borrowed tail, a literal) copied to a block of their
+// own, with room for r units in front of them
+OUTLINE u64 pk_copy(Env e, Term t, u64 r) {
+  DEV u64* H = e.mem;
+  Cid c = CID_T[term_aux(t)];
+  u32 L = c.pkl;
+  u64 a = pk_va(t), n = 0;
+  Term fb[8];
+  while (pk_more(H, a + n, L)) {
+    n += pk_cell(H, a + n, fb, c.pkw, c.pkti, L);
+  }
+  u32 cls = 2;
+  while (pk_cap(cls, L) < n + r) {
+    cls += 1;
+  }
+  u64 b = heap_alloc(e, cls), cur = pk_cap(cls, L) - n;
+  if (L == PK_UTF8) {
+    PK_COPY(H, pk_base(b, L) + cur, a, n);
+  } else {
+    for (u64 i = 0; i < n; i += 1) {
+      H[pk_base(b, L) + cur + i] = H[a + i];
+    }
+  }
+  pk_init(H, b, cls, cur, cur + n, L);
+  return b;
+}
+
+// a shared list: an owner's block goes to a slice, which holds its
+// reference; a view's cells are copied to a block of their own
+OUTLINE Term pk_slice(Env e, Term t) {
+  DEV u64* H = e.mem;
+  u64 b = term_tag(t) == TAG_PKV ? pk_copy(e, t, 0) : term_loc(t);
+  u64 cur = H[b];
+  u64 s = heap_alloc(e, 1);
+  H[s] = cur;
+  H[s + 1] = b;
+  return term_make(TAG_PKS, term_aux(t), s);
+}
+
+// a dropped packed list (an rfc cell over a slice already undone): its
+// reference let go; a view holds none
+INLINE void pk_drop(Env e, Term t) {
+  if (term_tag(t) == TAG_PKO) {
+    pk_unref(e, term_loc(t));
+  } else if (term_tag(t) == TAG_PKS) {
+    u64 s = term_loc(t), b = e.mem[s + 1];
+    heap_free(e, 1, s);
+    pk_unref(e, b);
+  }
+}
+
 // Base's Map.bit on the key in place: a char is a presence bit, 32 code bits
 INLINE u64 map_bit(Env e, Term key, u64 pos) {
   for (u64 i = pos / 33; term_aux(key) == CID(SCon); i -= 1) {
-    u64 at = term_peek(e.mem, key), off = pos % 33;
+    Term fb[2];
+    u64  off = pos % 33;
+    pk_view_any(e, key, fb);
     if (i == 0) {
-      return off == 0 || ((u32)e.mem[at] >> (32 - off) & 1);
+      return off == 0 || ((u32)fb[0] >> (32 - off) & 1);
     }
-    key = e.mem[at + 1];
+    key = fb[1];
   }
   return 0;
 }
@@ -3933,6 +4559,10 @@ FAR void term_drop(Env e, Term t) {
         t = (t & ~(RFC_BIT | LOC_MASK)) | (H[r] >> 24);
         heap_free(e, 0, r);
       }
+    }
+    if (!term_triv(t) && pk_tag(t)) {
+      pk_drop(e, t);
+      t = 0;
     }
     if (!term_triv(t)) {
       u64 tag = term_tag(t);
@@ -4036,6 +4666,290 @@ INLINE u64 ctr_take(Env e, Term t, u32 n, THR Term* out) {
   COPY(out, e.mem + src, n);
   return term_rfc(t) ? span_fade(e, t, src, n) : src;
 }
+
+// an owned list node's fields, the general case: an owner, a slice (shared
+// or not), or a view
+FAR u64 pk_take_slow(Env e, Term t, THR Term* out, u32 W, u32 TI, u32 NIL,
+  u32 L) {
+  DEV u64* H = e.mem;
+  if (term_tag(t) == TAG_PKV) {
+    pk_view(e, t, out, W, TI, NIL, L);
+    return 0;
+  }
+  if (term_tag(t) == TAG_PKO) {
+    u64 b = term_loc(t), cur = H[b];
+    cur += pk_cell(H, pk_base(b, L) + cur, out, W, TI, L);
+    if (cur >= pk_end(H, b)) {
+      pk_unref(e, b);
+      out[TI] = term_pak(NIL, 0);
+    } else {
+      H[b] = cur;
+      out[TI] = t;
+    }
+    return 0;
+  }
+  // a slice: the last holder moves it on, in place; others get a new one
+  u64 s = term_peek(H, t), b = H[s + 1], cur = H[s];
+  cur += pk_cell(H, pk_base(b, L) + cur, out, W, TI, L);
+  bool end = cur >= pk_end(H, b);
+  if (term_rfc(t)) {
+    DEV u32* p = a32_at(H, term_loc(t));
+    if ((a32_load(p) & RFC_CNT) == 1) {
+      a32_acq(p);
+      heap_free(e, 0, term_loc(t));
+    } else {
+      if (end) {
+        out[TI] = term_pak(NIL, 0);
+      } else {
+        u64 ns = heap_alloc(e, 1);
+        H[ns] = cur;
+        H[ns + 1] = b;
+        a32_add(pk_hi(H, b), 1);
+        out[TI] = term_make(TAG_PKS, term_aux(t), ns);
+      }
+      term_drop(e, t);
+      return 0;
+    }
+  }
+  if (end) {
+    heap_free(e, 1, s);
+    pk_unref(e, b);
+    out[TI] = term_pak(NIL, 0);
+  } else {
+    H[s] = cur;
+    out[TI] = term_make(TAG_PKS, term_aux(t), s);
+  }
+  return 0;
+}
+
+// an owned list node's fields: a packed one reads a cell and moves its
+// cursor (no node to spare: 0)
+// forced inline: its other layout's branch folds away only once inlined, so
+// clang's estimate of its size is too large to inline it on its own
+__attribute__((always_inline)) INLINE u64 pk_take(Env e, Term t,
+  THR Term* out, u32 W, u32 TI, u32 NIL, u32 L) {
+  if (!pk_tag(t) && W != 1) {
+    return ctr_take(e, t, W + 1, out);
+  }
+  DEV u64* H = e.mem;
+  if (!pk_tag(t)) {
+    // two scalar copies: as a loop, clang may make the copy one 16-byte move,
+    // which the caller's 8-byte reads of out then wait on (lexer: +47%)
+    u64 src = term_peek(H, t);
+    Term a = H[src], c = H[src + 1];
+    out[0] = a;
+    out[1] = c;
+    return term_rfc(t) ? span_fade(e, t, src, 2) : src;
+  }
+  // An owner or a slice whose next cell is not its last (in UTF-8, one
+  // byte): read in place, inline. Held alone, its cursor (the block's word
+  // 0, or the slice's) moves on; a counted slice still shared gives a new
+  // one, a cell on.
+  if (term_tag(t) == TAG_PKO || term_tag(t) == TAG_PKS) {
+    bool own = term_tag(t) == TAG_PKO;
+    u64 cw = own ? term_loc(t) : term_peek(H, t), b = own ? cw : H[cw + 1];
+    u64 cur = H[cw], nx = cur + W;
+    if (L == PK_UTF8) {
+      u8 x = pk_bytes(H)[pk_base(b, L) + cur];
+      out[0] = x;
+      nx = x < 0x80 ? cur + 1 : pk_end(H, b);
+    } else if (nx < pk_end(H, b)) {
+      pk_cell(H, pk_base(b, L) + cur, out, W, TI, L);
+    }
+    if (nx < pk_end(H, b)) {
+      DEV u32* p = a32_at(H, term_loc(t));
+      if (own || !term_rfc(t)) {
+        out[TI] = t;
+      } else if ((a32_load(p) & RFC_CNT) == 1) {
+        a32_acq(p);
+        heap_free(e, 0, term_loc(t));
+        out[TI] = term_make(TAG_PKS, term_aux(t), cw);
+      } else {
+        u64 ns = heap_alloc(e, 1);
+        H[ns] = nx;
+        H[ns + 1] = b;
+        a32_add(pk_hi(H, b), 1);
+        out[TI] = term_make(TAG_PKS, term_aux(t), ns);
+        // our hold goes; were it the last since (others dropped), the drop
+        if ((a32_sub_rel(p, 1) & RFC_CNT) == 1) {
+          a32_add(p, 1);
+          term_drop(e, t);
+        }
+        return 0;
+      }
+      H[cw] = nx;
+      return 0;
+    }
+  } else if (L == PK_UTF8 && term_tag(t) == TAG_PKV) {
+    // a view (a literal, read as owned): its next byte, in place
+    u64 a = pk_va(t);
+    u8 x = pk_bytes(H)[a];
+    if (x < 0x80) {
+      out[0] = x;
+      out[1] = pk_bytes(H)[a + 1] != 0xFF ? t + 1 : term_pak(NIL, 0);
+      return 0;
+    }
+  }
+  return pk_take_slow(e, t, out, W, TI, NIL, L);
+}
+
+INLINE u64 pk_take_any(Env e, Term t, THR Term* out) {
+  Cid c = CID_T[term_aux(t)];
+  return c.pkw ? pk_take(e, t, out, c.pkw, c.pkti, c.pknil, c.pkl)
+    : ctr_take(e, t, c.ar, out);
+}
+
+// an owner alone on its block with room for n more units in front: the
+// next class up, its cells at the block's end
+OUTLINE Term pk_grow(Env e, Term t, u64 n, u32 L) {
+  DEV u64* H = e.mem;
+  u64 b = term_loc(t), cur = H[b], end = pk_end(H, b), len = end - cur;
+  u32 cls = pk_cls(H, b);
+  do {
+    cls += 1;
+  } while (pk_cap(cls, L) < len + n);
+  u64 nb = heap_alloc(e, cls), cap = pk_cap(cls, L);
+  if (L == PK_UTF8) {
+    PK_COPY(H, pk_base(nb, L) + cap - len, pk_base(b, L) + cur, len);
+  } else {
+    for (u64 i = 0; i < len; i += 1) {
+      H[pk_base(nb, L) + cap - len + i] = H[pk_base(b, L) + cur + i];
+    }
+  }
+  pk_unref(e, b);
+  pk_init(H, nb, cls, cap - len, cap, L);
+  return term_make(TAG_PKO, term_aux(t), nb);
+}
+
+// a cell's size for a node's fields, and the cell written at a
+INLINE u32 pk_size(THR Term* ws, u32 W, u32 L) {
+  return L == PK_UTF8 ? utf8_size((u32)ws[0]) : W;
+}
+
+INLINE void pk_put(DEV u64* H, u64 a, THR Term* ws, u32 W, u32 TI, u32 L) {
+  if (L == PK_UTF8) {
+    utf8_enc(H, a, (u32)ws[0], utf8_size((u32)ws[0]));
+    return;
+  }
+  for (u32 j = 0, i = 0; j <= W; j += 1) {
+    if (j != TI) {
+      H[a + i++] = ws[j];
+    }
+  }
+}
+
+// a list node (its words ws, the tail at TI): onto an owner alone on its
+// block, a cell in front of it, in place (the block grown when full); onto
+// the empty list, a new block; else (a boxed field, a shared or unpacked
+// tail) a node
+FAR Term pk_cons_slow(Env e, u32 CONS, u32 W, u32 TI, u32 NIL, u32 L,
+  THR Term* ws) {
+  DEV u64* H = e.mem;
+  Term t = ws[TI];
+  bool triv = true;
+  for (u32 j = 0; j <= W; j += 1) {
+    triv = triv && (j == TI || term_triv(ws[j]));
+  }
+  u64 n = pk_size(ws, W, L);
+  if (triv && term_tag(t) == TAG_PKV) {
+    t = term_make(TAG_PKO, CONS, pk_copy(e, t, 4 * n));
+  }
+  if (triv && term_tag(t) == TAG_PKO && pk_refs(H, term_loc(t)) == 1) {
+    if (H[term_loc(t)] < n) {
+      t = pk_grow(e, t, n, L);
+    }
+    u64 b = term_loc(t), cur = H[b] - n;
+    pk_put(H, pk_base(b, L) + cur, ws, W, TI, L);
+    H[b] = cur;
+    return t;
+  }
+  if (triv && term_tag(t) == TAG_PAK && term_aux(t) == NIL) {
+    u32 cls = 3;
+    while (pk_cap(cls, L) < 4 * n) {
+      cls += 1;
+    }
+    u64 b = heap_alloc(e, cls), cap = pk_cap(cls, L);
+    pk_init(H, b, cls, cap - n, cap, L);
+    pk_put(H, pk_base(b, L) + cap - n, ws, W, TI, L);
+    return term_make(TAG_PKO, CONS, b);
+  }
+  if (term_tag(t) == TAG_PKV) {
+    ws[TI] = pk_slice(e, t);
+  }
+  bool hot = CID_T[CONS].hot;
+  u64  l   = heap_alloc(e, cls_fit(W + 1));
+  for (u32 j = 0; j <= W; j += 1) {
+    H[l + j] = hot ? rfc_seal(e, ws[j]) : ws[j];
+  }
+  return term_ctr(CONS, l);
+}
+
+INLINE Term pk_cons(Env e, u32 CONS, u32 W, u32 TI, u32 NIL, u32 L,
+  THR Term* ws) {
+  DEV u64* H = e.mem;
+  Term t = ws[TI];
+  if (term_tag(t) == TAG_PKO && pk_refs(H, term_loc(t)) == 1) {
+    u64 b = term_loc(t), cur = H[b];
+    if (L == PK_UTF8) {
+      if (ws[0] < 0x80 && cur > 0) {
+        pk_put8(H, pk_base(b, L) + cur - 1, (u32)ws[0]);
+        H[b] = cur - 1;
+        return t;
+      }
+    } else {
+      bool triv = cur >= W;
+      for (u32 j = 0; j <= W; j += 1) {
+        triv = triv && (j == TI || term_triv(ws[j]));
+      }
+      if (triv) {
+        pk_put(H, pk_base(b, L) + cur - W, ws, W, TI, L);
+        H[b] = cur - W;
+        return t;
+      }
+    }
+    return pk_cons_slow(e, CONS, W, TI, NIL, L, ws);
+  }
+  if (pk_tag(t) || term_tag(t) == TAG_PAK && term_aux(t) == NIL) {
+    return pk_cons_slow(e, CONS, W, TI, NIL, L, ws);
+  }
+  // onto a node's tail (cons cells, a literal): a node, built in place
+  bool hot = CID_T[CONS].hot;
+  u64  l   = heap_alloc(e, cls_fit(W + 1));
+  for (u32 j = 0; j <= W; j += 1) {
+    H[l + j] = hot ? rfc_seal(e, ws[j]) : ws[j];
+  }
+  return term_ctr(CONS, l);
+}
+
+// pk_cons for a node of two words (one field and its tail), the words as
+// values: an array whose address reached the slow path would be kept in
+// memory on every call
+__attribute__((always_inline)) INLINE Term pk_cons2(Env e, u32 CONS,
+  u32 TI, u32 NIL, u32 L, Term w0, Term w1) {
+  DEV u64* H = e.mem;
+  Term t = TI ? w1 : w0, f = TI ? w0 : w1;
+  if (term_tag(t) == TAG_PKO && pk_refs(H, term_loc(t)) == 1) {
+    u64 b = term_loc(t), cur = H[b];
+    if (L == PK_UTF8 ? f < 0x80 && cur > 0 : cur > 0 && term_triv(f)) {
+      if (L == PK_UTF8) {
+        pk_put8(H, pk_base(b, L) + cur - 1, (u32)f);
+      } else {
+        H[pk_base(b, L) + cur - 1] = f;
+      }
+      H[b] = cur - 1;
+      return t;
+    }
+  } else if (!pk_tag(t) && !(term_tag(t) == TAG_PAK && term_aux(t) == NIL)) {
+    u64 l = heap_alloc(e, 1);
+    bool hot = CID_T[CONS].hot;
+    H[l]     = hot ? rfc_seal(e, w0) : w0;
+    H[l + 1] = hot ? rfc_seal(e, w1) : w1;
+    return term_ctr(CONS, l);
+  }
+  Term ws[2] = {w0, w1};
+  return pk_cons_slow(e, CONS, 1, TI, NIL, L, ws);
+}
+
 
 INLINE Term term_word(Env e, Term w) {
   u32 x = 0;
@@ -5508,9 +6422,9 @@ FAR char* io_cbuf(Env e, Term s, u64* len, u64 cons) {
     while (term_aux(s) == cons && (root || term_triv(s) || !term_rfc(s)
       || (a32_load(a32_at(e.mem, term_loc(s))) & RFC_CNT) == 1)) {
       if (root) {
-        COPY(fb, e.mem + term_peek(e.mem, s), 2);
+        pk_view_any(e, s, fb);
       } else {
-        spare_free(e, cls_fit(2), ctr_take(e, s, 2, fb));
+        spare_free(e, cls_fit(2), pk_take_any(e, s, fb));
       }
       if (n + 5 > cap) {
         cap *= 2;
