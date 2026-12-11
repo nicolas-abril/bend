@@ -393,6 +393,16 @@ def File.read_bytes(file: File, max: U32) ->
   import "./effs/file_read.c"
   import "./effs/file_read.js"
 
+# Up to max bytes into a new Array<U32> of depth d (2^d cells, as
+# Array.new's), one byte (0..255) a cell from cell 0, the cells past them
+# 0, and how many bytes came: a file read whole into an Array in one step,
+# with no List cell a byte. max is capped at 2^d; a d past 31 fails with
+# EINVAL and reads nothing.
+def File.read_array(file: File, d: U32, max: U32) ->
+  IO(File & Result<&1, &1, U32 & String, Array<U32> & U32>):
+  import "./effs/file_read.c"
+  import "./effs/file_read.js"
+
 def File.read_at(file: File, offset: U32, max: U32) ->
   IO(File & Result<&1, &1, U32 & String, List<&2, U32>>):
   import "./effs/file_read.c"

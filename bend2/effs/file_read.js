@@ -75,6 +75,22 @@ function file_read_bytes(file, max, k) {
     () => file_read_with(file, max, null, io_list), 0);
 }
 
+// The bytes, one a cell of a new Array<U32> of depth d (2^d cells, 0 past
+// them), and how many came; a depth past 31 fails with EINVAL unread.
+function file_read_array(file, d, max, k) {
+  if (d > 31) {
+    return io_tup(file, io_fail(22));
+  }
+  io_park_on(undefined, 0, k, () => file_read_with(file, Math.min(max, 2 ** d),
+    null, (b, n) => {
+      const a = Array(2 ** d).fill(0);
+      for (let i = 0; i < n; i += 1) {
+        a[i] = b[i];
+      }
+      return io_tup(a, n);
+    }), 0);
+}
+
 function file_read_at(file, offset, max, k) {
   io_park_on(undefined, 0, k,
     () => file_read_with(file, max, offset, io_list), 0);
@@ -83,4 +99,5 @@ function file_read_at(file, offset, max, k) {
 io_eff(CID(File.read), file_read);
 io_eff(CID(File.read_line), file_read_line);
 io_eff(CID(File.read_bytes), file_read_bytes);
+io_eff(CID(File.read_array), file_read_array);
 io_eff(CID(File.read_at), file_read_at);

@@ -272,3 +272,42 @@ static void __attribute__((constructor)) file_read_at_use(void) {
 }
 
 #endif
+
+#ifdef CID(File.read_array)
+
+// The bytes widen into a new Array<U32> of depth d, a BUF of 2^d u32, one
+// byte a cell; the cells past them are 0. The depth is in w->made.
+static Term file_read_array_blk(Env e, u32 d, const char* p, u64 n) {
+  BLK_ALLOC(l, blk_wcls(false, d))
+  DEV u32a* c = blk_ptr(e.mem, l, 0);
+  for (u64 i = 0; i < n; i += 1) {
+    c[i] = (uint8_t)p[i];
+  }
+  memset((char*)(c + n), 0, ((1ull << d) - n) * sizeof *c);
+  return term_blk(false, d, l);
+}
+
+static Term file_read_array_pack(Env e, IoWork* w) {
+  Term r = w->code ? io_fail(e, w->code, NULL) : io_done(e, io_tup(e,
+    file_read_array_blk(e, (u32)w->made, w->data, w->size), w->size));
+  free(w->data);
+  return io_tup(e, io_hand(w->hand), r);
+}
+
+// A depth past 31 fails with EINVAL before reading, and max is capped at
+// the 2^d cells.
+Term file_read_array_run(Env e, Term* f, IoWork* w) {
+  if (f[1] > 31) {
+    return io_tup(e, f[0], io_fail(e, EINVAL, NULL));
+  }
+  w->made = (intptr_t)f[1];
+  u64 cells = 1ull << f[1];
+  return file_read_start(f[0], f[2] < cells ? f[2] : cells, w,
+    file_read_call, file_read_array_pack);
+}
+
+static void __attribute__((constructor)) file_read_array_use(void) {
+  io_eff(CID(File.read_array), file_read_array_run);
+}
+
+#endif
