@@ -2951,6 +2951,13 @@ function cf_call(t: any): any | null {
     return null;
   }
   const open = m.xs.flatMap((x, i) => cf_open(x) ? [i] : []);
+  // A fork's call (f!(..)) is work its author sends away, not a constant:
+  // a call over one is not run (U32.show(batch!(..)) ran out of fuel in
+  // every bench, 5-135 ms of its emit). Its arguments still fold.
+  if (open.length === 0
+    && m.xs.some((x) => lt_any(x, (y) => y.$ === "Ref" && !!y.b))) {
+    return null;
+  }
   if (open.length === 0) {
     const v = cf_eval(t);
     return v && Bend.Ann(v, t.T, t.s);
