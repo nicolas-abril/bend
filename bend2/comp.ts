@@ -1181,6 +1181,10 @@ function file_new(book: Bend.Book, js: boolean) {
     fids: new Set<Name>(),
     effs: new Map<string, [string, string]>(),
     hold: new Map<string, boolean>(),
+    defs: new Map<Of<"Var">, HTerm>(),
+    params: new Map<Of<"Var">, [Name, number]>(),
+    heads: new Map<Name, HTerm>(),
+    pfix: new Map<Of<"Var">, boolean>(),
   };
 }
 
@@ -2077,13 +2081,68 @@ function emit_spin(sc: Scope, ck: Spine): Val {
   out.ws.forEach((w) => FL.locals.set(w, "o"));
   file_push(sc, `Term ${o}[${out.ws.length}];`);
   const ks = lays.flatMap((l) => l.ks);
-  const xs = ws.flatMap((w, i) => !arr_q(ks[i]) ? [w]
-    : [w = emit_alias(sc, w, "a"), arr_loc(sc, w)]);
-  block(sc, `if (${name}(${["e", o, ...xs].join(", ")}) == 0) {`, () =>
-    file_push(sc, "return 0;"));
+  if (k === "Bool.pick" && !FL.js && pick_step(ws, ck.xs)) {
+    file_push(sc, `if (PICK(${ws[0]} == 0)) {`, `  ${o}[0] = ${ws[2]};`,
+      "} else {", `  ${o}[0] = ${ws[1]};`, "}");
+  } else {
+    const xs = ws.flatMap((w, i) => !arr_q(ks[i]) ? [w]
+      : [w = emit_alias(sc, w, "a"), arr_loc(sc, w)]);
+    block(sc, `if (${name}(${["e", o, ...xs].join(", ")}) == 0) {`, () =>
+      file_push(sc, "return 0;"));
+  }
   bind_dead(sc, sc.rest,
     ck.xs.map(term_strip).filter((x) => x.$ === "Var").map(probe_of));
   return out;
+}
+
+// Bool.pick between a U32 and that U32 moved by a constant (a scan's next
+// index) is a branch on the host when its condition only tests values
+// against constants, loop invariants or the index itself (a byte against a
+// delimiter or a class, the index against its end): as a select, a scan
+// that picks its next index on the byte it just read waits on that read
+// every step, and such tests come out the same way for runs of bytes. A
+// condition that compares two loaded values (a merge's keys), or that comes
+// from a call or a match, stays a select: a branch on it mispredicts.
+function pick_step(ws: string[], xs: HTerm[]): boolean {
+  const step = (x: string, y: string) =>
+    new RegExp(`^U32_BIN\\(${x.replace(/[^\w]/g, "\\$&")}, [+-], \\d+ull\\)$`).test(y);
+  const at = ws.length !== 3 ? null : step(ws[1], ws[2]) ? xs[1]
+    : step(ws[2], ws[1]) ? xs[2] : null;
+  const ix = at && term_strip(at);
+  return ix?.$ === "Var" && pick_test(xs[0], probe_of(ix), 8);
+}
+
+// t is Bool.and/or/not over comparisons with a constant, a loop invariant
+// or ix on one side.
+function pick_test(t: HTerm, ix: Of<"Var">, n: number): boolean {
+  const s = term_strip(t);
+  if (s.$ === "Var") {
+    const v = FL.defs.get(probe_of(s));
+    return v !== undefined && n > 0 && pick_test(v, ix, n - 1);
+  }
+  const m = term_spine(s);
+  const f = m.t.$ === "Ref" ? m.t.k : "";
+  const free = (x: HTerm) => {
+    const y = term_strip(x);
+    return term_const(y) || y.$ === "Var"
+      && (probe_of(y) === ix || param_fixed(probe_of(y)));
+  };
+  return /^Bool\.(and|or|not)$/.test(f) && n > 0
+    ? m.args.every((x) => pick_test(x, ix, n - 1))
+    : /\.is_(eq|ne|lt|le|gt|ge)$/.test(f) && m.args.length === 2
+      && m.args.some(free);
+}
+
+// p is a parameter of the def being emitted that each call of the def to
+// itself passes back as it is.
+function param_fixed(p: Of<"Var">): boolean {
+  const at = FL.params.get(p);
+  return at !== undefined && memo(FL.pfix, p, () => !term_any(
+    FL.heads.get(at[0])!, (s) => {
+      const m = term_spine(s);
+      const y = m.k === at[0] ? term_strip(m.args[at[1]]) : null;
+      return y !== null && !(y.$ === "Var" && probe_of(y) === p);
+    }));
 }
 
 // A foreign def's last parameter, past its live ones, is its continuation k.
@@ -2355,6 +2414,7 @@ function emit_zero(ty: HTerm | null): Val {
 
 function emit_let(sc: Scope, x: Of<"Let">): void {
   const o = term_open(x);
+  FL.defs.set(o.ps[0], x.v[0]);
   bind_uses(sc, o.ps[0], val_hold(sc, emit_expr(sc, x.v[0], null, null),
     x.k[0]), [o.b], ty_ann(x.v[0])!);
 }
@@ -2378,6 +2438,10 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
         return emit_body(sc, x.f(t), all.B(t), args, dst);
       }
       const o = term_open(x);
+      if (sc.def === sc.seg.def) {
+        FL.params.set(o.ps[0], [sc.def, fun_of(sc.def).lays.length - args.length]);
+        FL.heads.set(sc.def, o.b);
+      }
       const at = lay_at(all.A, args[0]);
       const lay = lay_lazy(args[0], at) ? BOX : at;
       bind_uses(sc, o.ps[0], val_hold(sc, val_to(sc, args[0], lay), x.k),
@@ -3244,6 +3308,11 @@ using namespace metal;
 #endif
 #endif
 #define FAR static __attribute__((noinline))
+#if DEVICE
+#define PICK(c) (c)
+#else
+#define PICK(c) __builtin_expect(!!(c), 0)
+#endif
 
 // The device inlines a spin once per caller, so a long one is a call there.
 // The host lets clang decide, but for a long F32 loop (emit_native).
