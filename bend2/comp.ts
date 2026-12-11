@@ -1260,7 +1260,9 @@ function file_book(roots: Name[]): void {
           FL.froms.set(s.k, [...FL.froms.get(s.k) ?? [], d]);
         }
       }
-      const ck = term_spine(s);
+      // a match applied in a tail is the body's case tree, no closure
+      const ck = tail && mat_applied(s) ? { k: null, b: false }
+        : term_spine(s);
       if (ck.k !== null && ck.k !== d) {
         deps.add(ck.k);
       }
@@ -2437,6 +2439,27 @@ function emit_let(sc: Scope, x: Of<"Let">): void {
     x.k[0]), [o.b], ty_ann(x.v[0])!);
 }
 
+// A match applied to variables (a split's arms): its head, type and
+// arguments. In a body's tail emit_body takes it as a case tree, no closure.
+function mat_applied(x: HTerm):
+  { hd: HTerm; T: HTerm; xs: HTerm[] } | null {
+  let hd = term_force(x);
+  for (; hd.$ === "Ann"; hd = term_force(hd.x));
+  if (hd.$ !== "App") {
+    return null;
+  }
+  const xs: HTerm[] = [];
+  let T: HTerm | null = null;
+  for (; hd.$ === "App"; hd = term_force(hd.f)) {
+    xs.unshift(hd.x);
+  }
+  for (; hd.$ === "Ann"; hd = term_force(hd.x)) {
+    T = hd.T;
+  }
+  return mat_head(hd) && T && xs.every((a) => term_strip(a).$ === "Var")
+    ? { hd, T, xs } : null;
+}
+
 function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
   dst: Val | null): void {
   const [x, ty] = ty_peel(tm, ty0);
@@ -2445,21 +2468,11 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
   }
   // a match applied in place (a split's arms) takes its arguments as a
   // def's case tree does, before anf binds it to a closure
-  if (x.$ === "App" && args.length === 0) {
-    let hd = term_force(x);
-    const xs: HTerm[] = [];
-    let T: HTerm | null = null;
-    for (; hd.$ === "App"; hd = term_force(hd.f)) {
-      xs.unshift(hd.x);
-    }
-    for (; hd.$ === "Ann"; hd = term_force(hd.x)) {
-      T = hd.T;
-    }
-    if (mat_head(hd) && T && xs.every((a) => term_strip(a).$ === "Var")) {
-      const doms = tele_unbind(T).doms;
-      return emit_body(sc, hd, T, xs.map((a, i) => emit_expr({ ...sc,
-        rest: [] }, a, doms[i]?.[2] ?? null, null)), dst);
-    }
+  const ma = args.length === 0 ? mat_applied(x) : null;
+  if (ma) {
+    const doms = tele_unbind(ma.T).doms;
+    return emit_body(sc, ma.hd, ma.T, ma.xs.map((a, i) => emit_expr({ ...sc,
+      rest: [] }, a, doms[i]?.[2] ?? null, null)), dst);
   }
   const l = x.$ === "Let" || (args.length === 0 && x.$ !== "Lam")
     ? anf(x, ty) : x;
@@ -2970,7 +2983,7 @@ function clo_book(roots: Name[]): void {
       continue;
     }
     const c: CloDef = { d: k, env: [], hit: false };
-    const e = clo_walk(c, f.h!, 0, tld.T);
+    const e = clo_walk(c, f.h!, 0, tld.T, true);
     if (c.hit) {
       f.h = Bend.term_higher(e);
     }
@@ -3016,19 +3029,22 @@ function clo_vars(t: any, f: (y: any) => void): void {
   }
 }
 
-function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
-  Bend.LTerm {
+// tail: t is the body's result (a split there is the body's case tree; in
+// an operand it would be a closure)
+function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null,
+  tail = false): Bend.LTerm {
   const s = Bend.term_force(t);
-  const go = (x: HTerm, U: HTerm | null = null, n = d) => clo_walk(c, x, n, U);
+  const go = (x: HTerm, U: HTerm | null = null, n = d, tl = false) =>
+    clo_walk(c, x, n, U, tl);
   if (s.$ === "Ann") {
-    return Bend.Ann(go(s.x, s.T), Bend.term_lower(s.T, d), s.s);
+    return Bend.Ann(go(s.x, s.T, d, tail), Bend.term_lower(s.T, d), s.s);
   }
   if (s.$ === "Lam") {
     const all = T && Bend.tele_open(FL.book, T);
     const x: HTerm = Bend.Var(s.k, d);
     c.env[d] = { k: s.k, q: all ? all.q : Bend.Many(), A: all ? all.A : null };
-    return Bend.Lam(s.k, d, go(s.f(x), all ? all.B(x) : null, d + 1), s.s,
-      s.q);
+    return Bend.Lam(s.k, d, go(s.f(x), all ? all.B(x) : null, d + 1, tail),
+      s.s, s.q);
   }
   if (s.$ === "Let") {
     // a function a call with a lambda picks, read once as a call's function
@@ -3037,23 +3053,23 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
     if (s.k.length === 1 && clo_pick(s.v[0]) && clo_once(Bend.term_lower(
       s.f([Bend.Var(s.k[0], d)]), d + 1), d)) {
       c.hit = true;
-      return go(s.f([s.v[0]]), T);
+      return go(s.f([s.v[0]]), T, d, tail);
     }
     const xs = s.k.map((k, j): HTerm => Bend.Var(k, d + j));
     const vs = s.v.map((v) => go(v));
     s.k.forEach((k, j) => c.env[d + j] = { k, q: s.q[j], A: ty_ann(s.v[j]) });
     return Bend.Let(s.k, xs.map((_, j) => d + j), vs,
-      go(s.f(xs), T, d + s.k.length), s.s, s.q);
+      go(s.f(xs), T, d + s.k.length, tail), s.s, s.q);
   }
   if (s.$ === "Mat") {
-    return Bend.Mat(s.k, go(s.h), go(s.m), s.s);
+    return Bend.Mat(s.k, go(s.h, null, d, tail), go(s.m, null, d, tail), s.s);
   }
   if (s.$ === "Ctr") {
     return Bend.Ctr(s.k, s.x.map((x) => go(x)), s.s);
   }
   if (s.$ === "Rwt") {
     return Bend.Rwt(Bend.term_lower(s.e, d), Bend.term_lower(s.p, d),
-      go(s.f, T), s.s);
+      go(s.f, T, d, tail), s.s);
   }
   if (s.$ !== "App") {
     return s.$ === "Var" && c.sub?.has(s.i) ? go(c.sub.get(s.i)!, T)
@@ -3084,7 +3100,7 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
     const re = (b: HTerm) => all.slice(1).reduce((g, x) => Bend.App(g, x), b);
     return go(!dom || dom.q.$ === "None" || a.$ === "Var" || term_const(a)
       ? re(lam.f(all[0])) : Bend.Let([lam.k], [0], [Bend.Ann(all[0], dom.A)],
-        (ys: HTerm[]) => re(lam.f(ys[0])), s.s, [Bend.Many()]), T);
+        (ys: HTerm[]) => re(lam.f(ys[0])), s.s, [Bend.Many()]), T, d, tail);
   }
   const k = h.$ === "Ref" && !h.b ? h.k : "";
   const tld = tld_of(k) as Bend.Def;
@@ -3121,7 +3137,8 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null):
     const ks = clo_enum(A);
     return ks.length > 0 ? [[i, f, ks]] : [];
   };
-  const vars = T && more.length === 0 ? all.flatMap((a, i) => doms[i]
+  // only in a tail: an operand's split would be a closure
+  const vars = T && tail && more.length === 0 ? all.flatMap((a, i) => doms[i]
     && i < tld.n && !is.includes(i) && dom_live(doms[i])
     && term_strip(a).$ === "Var" ? [i] : []) : [];
   // only a flag that reaches a match in k's body or a def it passes it to
