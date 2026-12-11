@@ -87,6 +87,16 @@ const CLOCK = "perl -MTime::HiRes=time -e 'print time'";
 
 const SHORT = 2;
 
+// A cell takes under 30 s, so one still running at 3 minutes is stuck (a GPU
+// run whose command buffer never completes); it fails as itself, instead of
+// holding the whole gate for 20 minutes.
+const LIMIT = 3 * 60 * 1000;
+
+// A node without bun is not a node for the gate: its script stops before
+// the first MARK, so the job goes back to the queue and the node leaves
+// the pool (cluster-1a failed tree-radix's cells in every mode, at once).
+const BUN_OK = `[ -x ${lib.BUN} ] || exit 1;`;
+
 const PIN_RUNS = 5;
 
 const PIN_REST = 2;
@@ -265,10 +275,10 @@ function pin_write(cells: Cell[], chks: Chk[]): void {
 function cell_script(c: Cell): string {
   const run = "./cell " + FLAGS[c.mode].replace("$gm", MEMORY[c.bench] ?? "on");
   const src = "runtime/" + c.bench + "/main.bend";
-  return `d=$HOME/bend-perf/${c.bench}-${String(c.mode)}; rm -rf $d;`
-    + ` mkdir -p $d; cd $d; tar -xzf -; ${THREADS} ${lib.BUN} bend2/main.ts`
-    + ` ${src} -o main > /dev/null 2>&1; t0=$(${CLOCK}); ${lib.BUN}`
-    + ` bend2/main.ts ${src} -o main > build.txt 2>&1; b=$?;`
+  return `${BUN_OK} d=$HOME/bend-perf/${c.bench}-${String(c.mode)};`
+    + ` rm -rf $d; mkdir -p $d; cd $d; tar -xzf -; ${THREADS} ${lib.BUN}`
+    + ` bend2/main.ts ${src} -o main > /dev/null 2>&1; t0=$(${CLOCK});`
+    + ` ${lib.BUN} bend2/main.ts ${src} -o main > build.txt 2>&1; b=$?;`
     + ` t1=$(${CLOCK}); [ $b = 0 ] && { ${lib.BUN} bend2/main.ts ${src}`
     + ` -o main.c >> build.txt 2>&1 && ${BUILD[c.mode]} -o cell >> build.txt`
     + ` 2>&1; b=$?; }; echo "${MARK} built $b $t0 $t1"; cat build.txt;`
@@ -289,7 +299,7 @@ function cell_note(out: string): string {
 }
 
 async function cell_run(c: Cell, node: number, pack: Buffer): Promise<void> {
-  const got = await lib.ssh(node, cell_script(c), pack, 20 * 60 * 1000);
+  const got = await lib.ssh(node, cell_script(c), pack, LIMIT);
   const built = new RegExp("^" + MARK + " built (\\d+) ([\\d.]+) ([\\d.]+)$",
     "m")
     .exec(got.out);
@@ -319,13 +329,14 @@ async function cell_run(c: Cell, node: number, pack: Buffer): Promise<void> {
 
 // A checker bench is megabytes of source, so each ships in its own pack.
 async function chk_run(c: Chk, node: number): Promise<void> {
-  const script = `d=$HOME/bend-perf/chk-${c.bench}; rm -rf $d; mkdir -p $d;`
-    + ` cd $d; tar -xzf -; for i in 1 2 3; do t0=$(${CLOCK}); ${lib.BUN}`
+  const script = `${BUN_OK} d=$HOME/bend-perf/chk-${c.bench}; rm -rf $d;`
+    + ` mkdir -p $d; cd $d; tar -xzf -; for i in 1 2 3; do t0=$(${CLOCK});`
+    + ` ${lib.BUN}`
     + ` bend2/main.ts ${c.bench}/main.bend > out.txt 2>&1; e=$?;`
     + ` t1=$(${CLOCK}); echo "${MARK} check $e $t0 $t1"; cat out.txt; done;`
     + ` cd; rm -rf $d`;
   const got = await lib.ssh(node, script,
-    lib.pack(path.join(CHECKER, c.bench)), 20 * 60 * 1000);
+    lib.pack(path.join(CHECKER, c.bench)), LIMIT);
   const runs = [...got.out.matchAll(new RegExp("^" + MARK
     + " check (\\d+) ([\\d.]+) ([\\d.]+)$", "gm"))];
   if (runs.length === 0) {
