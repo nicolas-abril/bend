@@ -2138,6 +2138,19 @@ function emit_intr(sc: Scope, k: Name, m: Spine, ty: HTerm | null): Val {
     : val_new([tpl(C, as)], lay.ks.length === 1 ? lay : BOX);
 }
 
+// An F32 pick picks floats: picking the words, clang keeps a loop's running
+// pick (a max) in an integer register and moves it to a float one each turn
+function f32_pick(m: Spine): boolean {
+  return m.k === "Bool.pick" && ty_adt(m.all[0])?.k === "F32";
+}
+
+function emit_f32_pick(sc: Scope, m: Spine): Val {
+  const [c, a, b] = emit_each(sc, m.args).map((v, i) => val_own(val_to(sc, v,
+    i ? W32 : fun_of("Bool.pick").lays[0]))[0]).map((w, i) =>
+    op_bare(m.args[i]) ? w : emit_alias(sc, w, "a"));
+  return val_new([`f32_rewrap(${c} ? f32_unbox(${a}) : f32_unbox(${b}))`], W32);
+}
+
 function emit_clo(sc: Scope, x: HTerm, ty: HTerm | null): Val {
   const live = [...sc.uses].filter(([p]) => rest_use([x], p) > 0);
   live.forEach(([p, b]) => {
@@ -2303,6 +2316,9 @@ function emit_expr(sc: Scope, tm: HTerm, ty0: HTerm | null,
         return emit_expr(sc, got, ty, at);
       }
       const m = term_spine(x);
+      if (f32_pick(m)) {
+        return emit_f32_pick(sc, m);
+      }
       if (flat_call(x)) {
         return emit_spin(sc, m);
       }
@@ -2406,6 +2422,9 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
       const ck = term_spine(x);
       if (ck.k === null) {
         return emit_put(sc, dst, emit_expr(sc, x, ty, dst?.lay ?? sc.seg.ret));
+      }
+      if (f32_pick(ck)) {
+        return emit_put(sc, dst, emit_f32_pick(sc, ck));
       }
       const { h, ret } = fun_of(ck.k);
       const once = FL.sites.get(ck.k) === 1 && !ck.b && !def_foreign(ck.tld)
