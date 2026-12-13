@@ -11435,6 +11435,12 @@ INLINE bool seal_pk(u64 g) {
   return g >= TAG_PKO && g <= TAG_PKV;
 }
 
+// the slice a packed list word is sealed as: an owner's or a view's a new
+// one; a raw slice (one a shared slice's walk gave) is its own already
+INLINE Term seal_slice(Env e, Term f) {
+  return term_tag(f) == TAG_PKS ? f : pk_slice(e, f);
+}
+
 // t's first word at or past j that a seal wraps (seal_size, if none)
 INLINE u64 seal_next(DEV u64* H, Term t, u64 j) {
   u64 n  = seal_size(t);
@@ -11463,7 +11469,7 @@ INLINE bool seal_down(Term f) {
 // t's word j behind a cell of 1 (left raw when out of memory)
 INLINE Term seal_wrap(Env e, Term t, u64 j) {
   Term f = e.mem[term_loc(t) + j];
-  f = seal_pk(term_tag(f)) ? pk_slice(e, f) : f;
+  f = seal_pk(term_tag(f)) ? seal_slice(e, f) : f;
   u64  r = heap_alloc(e, 0);
   if (err_seen(e.mem)) {
     return f;
@@ -11527,7 +11533,7 @@ OUTLINE void seal_deep(Env e, Term t) {
   u64  g = term_tag(f); \
   if (!term_rfc(f) && !term_triv(f) && (g == TAG_CTR || seal_pk(g) \
     || (BLK_SHR && (g == TAG_ARR || g == TAG_BUF)))) { \
-    f = seal_pk(g) ? pk_slice(e, f) : f; \
+    f = seal_pk(g) ? seal_slice(e, f) : f; \
     u64 r = heap_alloc(e, 0); \
     if (err_seen(H)) { \
       return; \
