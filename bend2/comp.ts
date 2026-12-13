@@ -914,8 +914,9 @@ function node_pack(k: Name) {
   });
 }
 
-// A shared type's node seals its box fields (a count cell each), so that a
-// shared read can take them. A frozen constructor's never are: no match
+// A shared value's walk seals a shared type's node (rfc_wrap: a count cell
+// each box field), so that a shared read can take them. A frozen
+// constructor's never are: no match
 // takes its node ("thaw" otherwise: an owned match, or a borrowed read in a
 // unit that keeps a lent word or answers a borrowed part), so every read
 // peeks it and its fields stay its own; its root alone is counted. Not for a
@@ -1050,7 +1051,7 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
   // field the local read from it, at the same place, not assigned since):
   // they go unwritten.
   const keep = (s: Spare) => exprs.map((_, q) => !s.taken && s.k === k
-    && !!s.ws && !node_seal(k) && fs.every((x, j) =>
+    && !!s.ws && fs.every((x, j) =>
       (pk ? pk.at[j][0] : j) !== q || (!!x && x === s.ws![j]
         && !sc.seg.reas?.has(x))));
   const fit = sc.spares.map((s) => s.cls !== cls ? -1
@@ -1066,8 +1067,8 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
   }
   const got = s?.taken ? `${s.name} >= HEAP_OFF ? ${s.name} : ${alloc}`
     : s?.name ?? alloc;
-  return `term_ctr(${cid}, ${node_fill(sc, "nd", got, exprs, node_seal(k),
-    pk?.raw, s ? keep(s) : [])})`;
+  return `term_ctr(${cid}, ${node_fill(sc, "nd", got, exprs,
+    s ? keep(s) : [])})`;
 }
 
 // A String literal: a token for its chars, laid out by pk_lits as UTF-8 after
@@ -5019,7 +5020,7 @@ function facts_hot(def: Name, B: HTerm | null, force: boolean,
   }
   w.x.forEach((x) => facts_hot(def, x, force, local));
   if (!force) {
-    return fact_when("type", w.k, () => facts_hot(def, w, true, local));
+    return;
   }
   if (!fact_add("type", w.k)) {
     return;
@@ -5222,14 +5223,19 @@ function seg_open(sc: Scope, name: string, ret: Lay, frame: Seg["frame"],
 // ====
 
 function node_fill(sc: Scope, k: string, alloc: string,
-  exprs: string[], seal = false, raw = 0, keep: boolean[] = []): string {
+  exprs: string[], keep: boolean[] = []): string {
   const nd = name_local(sc, k);
   arr_event(sc, exprs);
   file_push(sc, `u64 ${nd} = ${alloc};`, ...exprs.flatMap((w, j) => w
-    && !keep[j]
-    ? [`e.mem[${nd} + ${j}] = ${seal && j < exprs.length - raw
-      && w !== "TERM_HOLE" ? `rfc_seal(e, ${w})` : w};`] : []));
+    && !keep[j] ? [`e.mem[${nd} + ${j}] = ${w};`] : []));
   return nd;
+}
+
+// the words of k's node a seal walk reads (all, past 32)
+function node_bm(k: Name): number {
+  const ks = lay_node(k).ks, pk = node_pack(k);
+  return ks.flatMap((x, j) => x === "box" ? [pk ? pk.at[j][0] : j] : [])
+    .reduce((m, j) => j > 31 ? ~0 : m | 1 << j, 0) >>> 0;
 }
 
 // Field word j of a node of k, from the word at(q) of its slot q: a word
@@ -5497,8 +5503,8 @@ function arr_op(sc: Scope, k: string, el: Lay, args: Val[], T: HTerm,
       : `blk_at(${a}, ${args[1].ws[0]}, ${lgs})`], "at");
   const key = sc.def + "@" + FL.unit!.n++;
   const lend = get && !fact("type", "Array") && !fact("own", key);
-  const got = arr_cells(sc, l, at, el, get && !lend ? "blk_keep(e, $)"
-    : "e.mem[$]", H);
+  const got = arr_cells(sc, l, at, el, get && !lend
+    ? `blk_keep(e, $, blk_shr(${a}))` : "e.mem[$]", H);
   const old = lend ? val_new(got.ws, el, el.ks.map(() => key)) : got;
   if (lend) {
     FL.unit!.lent.add(key);
@@ -5511,8 +5517,10 @@ function arr_op(sc: Scope, k: string, el: Lay, args: Val[], T: HTerm,
   }
   if (!get) {
     arr_event(sc, [a]);
+    // a shared array's cells stay sealed (rfc_wrap)
     val_own(val_to(sc, args[2], el)).forEach((w, j) => file_push(sc,
-      `blk_write(${H}, ${arr}, ${l}, ${at} + ${j}, ${w});`));
+      `blk_write(${H}, ${arr}, ${l}, ${at} + ${j}, ${arr_q(el.ks[j])
+        ? `blk_shr(${a}) ? rfc_seal(e, ${w}) : ${w}` : w});`));
     if (k !== "Array.swap") {
       if (!steal) {
         val_sink(sc, old);
@@ -5526,7 +5534,7 @@ function arr_op(sc: Scope, k: string, el: Lay, args: Val[], T: HTerm,
 
 function arr_leaf(sc: Scope, s: string, el: Lay): Val {
   const got = arr_cells(sc, arr_loc(sc, s), "0", el,
-    `blk_shr(${s}) ? blk_keep(e, $) : e.mem[$]`);
+    `blk_shr(${s}) ? blk_keep(e, $, 1) : e.mem[$]`);
   file_push(sc, `blk_free(e, ${s});`);
   return got;
 }
@@ -6130,14 +6138,14 @@ function emit_put(sc: Scope, dst: Val | null, v: Val): void {
   if (sc.hole !== undefined) {
     spare_flush(sc);
     const w = val_own(val_to(sc, v, BOX))[0];
-    const [k, j] = sc.hole.split(", "), seal = Number(node_seal(k));
+    const [, j] = sc.hole.split(", ");
     const nd = /^term_ctr\(\w+, (\w+)\)$/.exec(w)?.[1];
     if (nd && sc.seg.lines.some((l) =>
       l.trim() === `e.mem[${nd} + ${j}] = TERM_HOLE;`)) {
       file_push(sc, `DST_PUT(hl, ${w});`,
-        `hl = (${nd} + ${j}) | ${seal}ull << 63;`);
+        `hl = ${nd} + ${j};`);
     } else if (w !== "TERM_HOLE") {
-      file_push(sc, `DST_NEXT(hl, ${w}, ${j}, ${seal});`);
+      file_push(sc, `DST_NEXT(hl, ${w}, ${j}, 0);`);
     }
     return (sc.then ?? dst_ret)(sc);
   }
@@ -8083,11 +8091,6 @@ function emit_ctr(sc: Scope, x: Of<"Ctr">, ty: HTerm | null,
       ? `(${vs[0].ws.map((w, i) => `((u64)${w} << ${i})`).join(" | ")})`
       : `term_word(e, ${vs[0].ws[0]})`], word ?? BOX);
   }
-  const d = sc.def, hot = ["ctr", d, x.k, ty_key(adt)].join(" ");
-  if (!FL.heat.has(hot)) {
-    FL.heat.add(hot);
-    fact_when("ctr", x.k, () => facts_ctr(d, ctr, adt.x));
-  }
   const pos = at ?? lay_of(adt);
   const seen = memo(FL.consts, pos, () => new WeakMap<HTerm, Val>());
   if (seen.has(x)) {
@@ -8708,7 +8711,7 @@ function ctr_hole(sc: Scope, c: Spine, b: HTerm, p: Of<"Var">):
   if (at === null || [...sc.uses].some(([q, d]) => own(q, d))) {
     return null;
   }
-  return { at: `${at}, ${Number(node_seal(x.k))}`,
+  return { at: `${at}, 0`,
     cls: cls_fit(node_pack(x.k)?.n ?? lay_node(x.k).ks.length) };
 }
 
@@ -9563,7 +9566,8 @@ function c_header(segs: Seg[], clos: string[]): string {
     FL.bangs.has(s.def), !forky.has(s.fid)].map(Number).join(", ")} }`)
     .join(", ")} };`,
   `CONSTV Cid CID_T[] = { ${[...cids].map(([k, [n, d]]) => `{ ${[n,
-    fact("ctr", k), d].map(Number).join(", ")}${pk_cid(k)} }`).join(", ")} };`,
+    node_seal(k), d].map(Number).join(", ")}${pk_cid(k)}, ${node_bm(k)}u }`)
+    .join(", ")} };`,
   // the words a walk reads: a node's last raw words are no terms
   ...[...cids.values()].some(([, , r]) => r) ? ["#define BEND_RAW 1",
     `CONSTV u8 CID_RAW[] = { ${[...cids.values()].map(([, , r]) => r ?? 0)
@@ -10934,8 +10938,8 @@ static bool corpus_grow(u64* H, u64 need);
 typedef struct { u8 ar, resw, bangs, nofk; } Fid;
 // Metal reads a constant array of 10-byte structs at a wrong stride (CID_T[20]
 // read [18]'s arity, so a drop freed a 2-word node as 4 and looped): 12 bytes.
-typedef struct { u8 ar, hot; u16 spine; u8 pkw, pkti; u16 pknil; u8 pkl; }
-  __attribute__((aligned(4))) Cid;
+typedef struct { u8 ar, hot; u16 spine; u8 pkw, pkti; u16 pknil; u8 pkl;
+  u32 bm; } __attribute__((aligned(4))) Cid;
 
 ${tabs}
 
@@ -11338,6 +11342,173 @@ INLINE bool term_triv(Term t) {
 
 OUTLINE Term pk_slice(Env e, Term t);
 
+// A raw word is its holder's alone, and so is all it reaches through raw
+// words: before it is first shared, each raw box field below it gets a cell
+// of 1 (a shared array's cells too), so a shared node's fields are counted
+// or trivial, as span_fade checks, and a node is sealed once. A packed list
+// is sliced (its cells hold no box); a frozen node (hot 0) has its root
+// counted only.
+
+// the words of t a seal reads: an array's cells, a node's words
+INLINE u64 seal_size(Term t) {
+  u32 n = term_tag(t) == TAG_ARR ? 0 : cid_arity(term_aux(t));
+#if BEND_RAW
+  u32 m = term_tag(t) == TAG_ARR ? 0 : cid_terms(term_aux(t));
+#else
+  u32 m = n;
+#endif
+  return term_tag(t) == TAG_ARR ? 1ull << (term_aux(t) & 31)
+    : n > ${WIDE} ? 1ull << (n - 240) : m;
+}
+
+// a packed list word: sealed as a slice of its own
+INLINE bool seal_pk(u64 g) {
+  return g >= TAG_PKO && g <= TAG_PKV;
+}
+
+// t's first word at or past j that a seal wraps (seal_size, if none)
+INLINE u64 seal_next(DEV u64* H, Term t, u64 j) {
+  u64 n  = seal_size(t);
+  u32 bm = term_tag(t) == TAG_ARR ? ~0u : CID_T[term_aux(t)].bm;
+  for (; j < n; j += 1) {
+    if (bm != ~0u && (j > 31 || !(bm >> j))) {
+      return n;
+    }
+    Term f = H[term_loc(t) + j];
+    u64  g = term_tag(f);
+    if ((bm == ~0u || bm >> j & 1) && !term_rfc(f) && !term_triv(f)
+      && (g == TAG_CTR || seal_pk(g)
+        || (BLK_SHR && (g == TAG_ARR || g == TAG_BUF)))) {
+      return j;
+    }
+  }
+  return n;
+}
+
+// a wrapped word whose own words a seal reads
+INLINE bool seal_down(Term f) {
+  return term_tag(f) == TAG_ARR || (term_tag(f) == TAG_CTR
+    && CID_T[term_aux(f)].hot && CID_T[term_aux(f)].bm);
+}
+
+// t's word j behind a cell of 1 (left raw when out of memory)
+INLINE Term seal_wrap(Env e, Term t, u64 j) {
+  Term f = e.mem[term_loc(t) + j];
+  f = seal_pk(term_tag(f)) ? pk_slice(e, f) : f;
+  u64  r = heap_alloc(e, 0);
+  if (err_seen(e.mem)) {
+    return f;
+  }
+  e.mem[r] = term_loc(f) << 24 | 1;
+  e.mem[term_loc(t) + j] = (f & ~LOC_MASK) | RFC_BIT | r;
+  return f;
+}
+
+// Past SEAL_DEEP frames, a walk that reverses pointers (no stack on the host
+// or the device): a field it descends holds its node's word over that node's
+// cell, and the child's new cell holds the field's place (an array's high
+// index bits in the word's spare aux) until the child is done.
+OUTLINE void seal_deep(Env e, Term t) {
+  DEV u64* H = e.mem;
+  u64 up = 0, j = seal_next(H, t, 0);
+  for (;;) {
+    u64 loc = term_loc(t);
+    if (j < seal_size(t) && seal_down(H[loc + j])) {
+      Term f = H[loc + j];
+      u64  r = heap_alloc(e, 0);
+      if (err_seen(H)) {
+        return;
+      }
+      H[r] = (loc + j) << 24 | (j & RFC_CNT);
+      H[loc + j] = term_make(term_tag(t), term_aux(t)
+        | (term_tag(t) == TAG_ARR ? (u32)(j >> 24) << 5 : 0), up);
+      up = r;
+      t  = f;
+      j  = seal_next(H, f, 0);
+    } else if (j < seal_size(t)) {
+      seal_wrap(e, t, j);
+      if (err_seen(H)) {
+        return;
+      }
+      j = seal_next(H, t, j + 1);
+    } else if (up == 0) {
+      return;
+    } else {
+      u64  w  = H[up], at = w >> 24;
+      Term b  = H[at];
+      bool pa = term_tag(b) == TAG_ARR;
+      j = (w & RFC_CNT) | (pa ? (u64)(term_aux(b) >> 5) << 24 : 0);
+      H[up] = loc << 24 | 1;
+      H[at] = (t & ~LOC_MASK) | RFC_BIT | up;
+      t  = term_make(term_tag(b), pa ? term_aux(b) & 31 : term_aux(b), at - j);
+      up = term_loc(b);
+      j  = seal_next(H, t, j + 1);
+    }
+  }
+}
+
+// The walk wraps a node's raw words in one pass and goes down the last one it
+// must read: the others wait on a stack (a spine, or a path, needs none), and
+// past SEAL_DEEP of them it seals one with seal_deep.
+#define SEAL_DEEP 16
+
+OUTLINE void ctr_seal(Env e, Term t) {
+  DEV u64* H = e.mem;
+  Term st[SEAL_DEEP];
+  u32  sp = 0;
+  for (;;) {
+    u64  loc = term_loc(t), n = seal_size(t);
+    u32  bm  = term_tag(t) == TAG_ARR ? ~0u : CID_T[term_aux(t)].bm;
+    Term dn  = 0;
+    for (u64 j = 0; j < n && (bm == ~0u || (j < 32 && bm >> j)); j += 1) {
+      Term f = H[loc + j];
+      u64  g = term_tag(f);
+      if ((bm != ~0u && !(bm >> j & 1)) || term_rfc(f) || term_triv(f)
+        || (g != TAG_CTR && !seal_pk(g)
+        && !(BLK_SHR && (g == TAG_ARR || g == TAG_BUF)))) {
+        continue;
+      }
+      f = seal_pk(g) ? pk_slice(e, f) : f;
+      u64 r = heap_alloc(e, 0);
+      if (err_seen(H)) {
+        return;
+      }
+      H[r] = term_loc(f) << 24 | 1;
+      H[loc + j] = (f & ~LOC_MASK) | RFC_BIT | r;
+      if (seal_down(f)) {
+        if (dn && sp < SEAL_DEEP) {
+          st[sp] = dn;
+          sp += 1;
+        } else if (dn) {
+          seal_deep(e, dn);
+        }
+        dn = f;
+      }
+    }
+    if (dn) {
+      t = dn;
+    } else if (sp) {
+      sp -= 1;
+      t = st[sp];
+    } else {
+      return;
+    }
+  }
+}
+
+// a raw box word under a constructor's root (past 32 words: maybe); one
+// read per box word, no branch per word
+INLINE bool ctr_raw(DEV u64* H, Term t) {
+  u32 bm = CID_T[term_aux(t)].hot ? CID_T[term_aux(t)].bm : 0;
+  u64 at = term_loc(t);
+  bool r = bm == ~0u;
+  for (bm = r ? 0 : bm; bm; bm &= bm - 1) {
+    Term w = H[at + 31 - clz(bm & (0u - bm))];
+    r |= !term_rfc(w) & !term_triv(w);
+  }
+  return r;
+}
+
 NEAR(OUTLINE) Term rfc_wrap(Env e, Term t, u32 cnt) {
   // a String literal's view is static: shared as it is
   if (term_tag(t) == TAG_PKV && term_loc(t) < HEAP_OFF) {
@@ -11349,6 +11520,10 @@ NEAR(OUTLINE) Term rfc_wrap(Env e, Term t, u32 cnt) {
   if (term_tag(t) == TAG_CLO || term_tag(t) == TAG_TSK) {
     err_post(e.mem, ERR_RFCS);
     return t;
+  }
+  if ((BLK_SHR && term_tag(t) == TAG_ARR)
+    || (term_tag(t) == TAG_CTR && ctr_raw(e.mem, t))) {
+    ctr_seal(e, t);
   }
   u64 r = heap_alloc(e, 0);
   e.mem[r] = (term_loc(t) << 24) | cnt;
@@ -12217,10 +12392,9 @@ FAR Term pk_cons_slow(Env e, u32 CONS, u32 W, u32 TI, u32 NIL, u32 L,
   if (term_tag(t) == TAG_PKV) {
     ws[TI] = pk_slice(e, t);
   }
-  bool hot = CID_T[CONS].hot;
   u64  l   = heap_alloc(e, cls_fit(W + 1));
   for (u32 j = 0; j <= W; j += 1) {
-    H[l + j] = hot ? rfc_seal(e, ws[j]) : ws[j];
+    H[l + j] = ws[j];
   }
   return term_ctr(CONS, l);
 }
@@ -12254,10 +12428,9 @@ INLINE Term pk_cons(Env e, u32 CONS, u32 W, u32 TI, u32 NIL, u32 L,
     return pk_cons_slow(e, CONS, W, TI, NIL, L, ws);
   }
   // onto a node's tail (cons cells, a literal): a node, built in place
-  bool hot = CID_T[CONS].hot;
   u64  l   = heap_alloc(e, cls_fit(W + 1));
   for (u32 j = 0; j <= W; j += 1) {
-    H[l + j] = hot ? rfc_seal(e, ws[j]) : ws[j];
+    H[l + j] = ws[j];
   }
   return term_ctr(CONS, l);
 }
@@ -12282,9 +12455,8 @@ __attribute__((always_inline)) INLINE Term pk_cons2(Env e, u32 CONS,
     }
   } else if (!pk_tag(t) && !(term_tag(t) == TAG_PAK && term_aux(t) == NIL)) {
     u64 l = heap_alloc(e, 1);
-    bool hot = CID_T[CONS].hot;
-    H[l]     = hot ? rfc_seal(e, w0) : w0;
-    H[l + 1] = hot ? rfc_seal(e, w1) : w1;
+    H[l]     = w0;
+    H[l + 1] = w1;
     return term_ctr(CONS, l);
   }
   Term ws[2] = {w0, w1};
@@ -12353,8 +12525,12 @@ INLINE u32 blk_at(Term a, u64 i, u32 lgs) {
   return ((u32)i & (u32)((1ull << (blk_cls(a) - lgs)) - 1)) << lgs;
 }
 
-INLINE Term blk_keep(Env e, u64 at) {
+// a shared array's cells are sealed (rfc_wrap): a raw one fails stop
+INLINE Term blk_keep(Env e, u64 at, bool shr) {
   Term w = e.mem[at];
+  if (shr && !term_rfc(w) && !term_triv(w)) {
+    err_post(e.mem, ERR_RFCS);
+  }
   Term v = term_keep(e, w, 1);
   if (v != w) {
     e.mem[at] = v;
@@ -14269,12 +14445,10 @@ OUTLINE void io_errs(Env e, Term s) {
 
 #define io_nul(s, n) (strlen(s) != (n))
 
-#define io_seal(e, t, cid) (CID_T[cid].hot ? rfc_seal(e, t) : (t))
-
 static Term io_node(Env e, u64 cid, Term a, Term b) {
   u64 l = heap_alloc(e, 1);
-  e.mem[l]     = io_seal(e, a, cid);
-  e.mem[l + 1] = io_seal(e, b, cid);
+  e.mem[l]     = a;
+  e.mem[l + 1] = b;
   return term_ctr(cid, l);
 }
 
@@ -14309,7 +14483,7 @@ static Term io_str(Env e, const char* p, u64 n) {
     u64  l = heap_alloc(e, 1);
     Term t = term_ctr(CID(SCon), l);
     e.mem[l] = c;
-    *hole = hole == &s ? t : io_seal(e, t, CID(SCon));
+    *hole = t;
     hole = &e.mem[l + 1];
   }
   *hole = term_pak(CID(SNil), 0);
@@ -14340,7 +14514,7 @@ static Term io_list(Env e, const char* p, u64 n) {
 
 static Term io_box(Env e, u64 cid, Term v) {
   u64 l = heap_alloc(e, 0);
-  e.mem[l] = io_seal(e, v, cid);
+  e.mem[l] = v;
   return term_ctr(cid, l);
 }
 
