@@ -5231,6 +5231,10 @@ function node_fill(sc: Scope, k: string, alloc: string,
   return nd;
 }
 
+function popcount(m: number): number {
+  return m ? (m & 1) + popcount(m >>> 1) : 0;
+}
+
 // the words of k's node a seal walk reads (all, past 32)
 function node_bm(k: Name): number {
   const ks = lay_node(k).ks, pk = node_pack(k);
@@ -9573,6 +9577,11 @@ function c_header(segs: Seg[], clos: string[]): string {
     `CONSTV u8 CID_RAW[] = { ${[...cids.values()].map(([, , r]) => r ?? 0)
       .join(", ")} };`, "#define cid_terms(x) (CID_T[x].ar - CID_RAW[x])"]
     : ["#define BEND_RAW 0"],
+  `#define SEAL_CASES ${[...cids.keys()].map((k) => [k, node_bm(k)] as const)
+    .filter(([k, m]) => node_seal(k) && m && ~m && popcount(m) <= 8)
+    .map(([k, m]) => `case ${cid_mac(k)}: ${[...Array(32).keys()]
+      .filter((j) => m >> j & 1).map((j) => `SEAL_AT(${j});`).join(" ")
+    } break;`).join(" ")}`,
   `#define STAT_LEN ${FL.img.length}`, `#define WL_RESW ${resw}`,
   `#define BANGS ${FL.bangs.size}`, ...FL.grps.size === 0 ? [] : ["#if DEVICE",
     "#define GRP_KEEP(x)", "#else", '#define GRP_KEEP(x) __asm__("" : "+r"(x))',
@@ -11449,40 +11458,51 @@ OUTLINE void seal_deep(Env e, Term t) {
 
 // The walk wraps a node's raw words in one pass and goes down the last one it
 // must read: the others wait on a stack (a spine, or a path, needs none), and
-// past SEAL_DEEP of them it seals one with seal_deep.
+// past SEAL_DEEP of them it seals one with seal_deep. A hot constructor with
+// up to 8 box words has its own case (SEAL_CASES), with no loop or mask.
 #define SEAL_DEEP 16
+
+#define SEAL_AT(j) do { \
+  Term f = H[loc + (j)]; \
+  u64  g = term_tag(f); \
+  if (!term_rfc(f) && !term_triv(f) && (g == TAG_CTR || seal_pk(g) \
+    || (BLK_SHR && (g == TAG_ARR || g == TAG_BUF)))) { \
+    f = seal_pk(g) ? pk_slice(e, f) : f; \
+    u64 r = heap_alloc(e, 0); \
+    if (err_seen(H)) { \
+      return; \
+    } \
+    H[r] = term_loc(f) << 24 | 1; \
+    H[loc + (j)] = (f & ~LOC_MASK) | RFC_BIT | r; \
+    if (seal_down(f)) { \
+      if (dn && sp < SEAL_DEEP) { \
+        st[sp] = dn; \
+        sp += 1; \
+      } else if (dn) { \
+        seal_deep(e, dn); \
+      } \
+      dn = f; \
+    } \
+  } \
+} while (0)
 
 OUTLINE void ctr_seal(Env e, Term t) {
   DEV u64* H = e.mem;
   Term st[SEAL_DEEP];
   u32  sp = 0;
   for (;;) {
-    u64  loc = term_loc(t), n = seal_size(t);
-    u32  bm  = term_tag(t) == TAG_ARR ? ~0u : CID_T[term_aux(t)].bm;
+    u64  loc = term_loc(t);
     Term dn  = 0;
-    for (u64 j = 0; j < n && (bm == ~0u || (j < 32 && bm >> j)); j += 1) {
-      Term f = H[loc + j];
-      u64  g = term_tag(f);
-      if ((bm != ~0u && !(bm >> j & 1)) || term_rfc(f) || term_triv(f)
-        || (g != TAG_CTR && !seal_pk(g)
-        && !(BLK_SHR && (g == TAG_ARR || g == TAG_BUF)))) {
-        continue;
-      }
-      f = seal_pk(g) ? pk_slice(e, f) : f;
-      u64 r = heap_alloc(e, 0);
-      if (err_seen(H)) {
-        return;
-      }
-      H[r] = term_loc(f) << 24 | 1;
-      H[loc + j] = (f & ~LOC_MASK) | RFC_BIT | r;
-      if (seal_down(f)) {
-        if (dn && sp < SEAL_DEEP) {
-          st[sp] = dn;
-          sp += 1;
-        } else if (dn) {
-          seal_deep(e, dn);
+    switch (term_tag(t) == TAG_CTR ? term_aux(t) : ~0u) {
+      SEAL_CASES
+      default: {
+        u64 n  = seal_size(t);
+        u32 bm = term_tag(t) == TAG_ARR ? ~0u : CID_T[term_aux(t)].bm;
+        for (u64 j = 0; j < n && (bm == ~0u || (j < 32 && bm >> j)); j += 1) {
+          if (bm == ~0u || bm >> j & 1) {
+            SEAL_AT(j);
+          }
         }
-        dn = f;
       }
     }
     if (dn) {
@@ -14444,6 +14464,10 @@ OUTLINE void io_errs(Env e, Term s) {
 }
 
 #define io_nul(s, n) (strlen(s) != (n))
+
+// foreign effects (bend2-libs/posix-at) still build with io_seal: a value is
+// sealed at its first share, so a word built here is kept as it is
+#define io_seal(e, t, cid) (t)
 
 static Term io_node(Env e, u64 cid, Term a, Term b) {
   u64 l = heap_alloc(e, 1);
