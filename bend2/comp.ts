@@ -158,7 +158,8 @@ type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 // so is a call, in a loop or a def a loop calls, to a spin that loops or
 // calls one (nest_of): clang calls tar's chain walk, at 1.4x the cycles;
 // but not one that would grow its caller, inlined HOT callees included, past
-// HOT_MAX lines (hot_cap); a node past WIDE pads to its size class. A device
+// HOT_MAX lines, a cap halved while the program so grown passes HOT_ALL
+// (hot_cap); a node past WIDE pads to its size class. A device
 // that needs more than one part of 2^PART segments splits into calls of them:
 // Metal is superlinear in one switch, and a call costs with its callee's size.
 // 8 runs fastest; a bigger part compiles slower and gains nothing.
@@ -182,6 +183,8 @@ const PURE = /^(\} else \{|(\} else )?if \(.*\) \{|\w+ \w+ = \(\w+ - \d+\);)$/;
 const HOT_SIZE = 1024;
 
 const HOT_MAX = 16384;
+
+const HOT_ALL = 524288;
 
 const BASE_MAX = 8;
 
@@ -6274,23 +6277,33 @@ function emit_spin(sc: Scope, ck: Spine): Val {
 // A HOT call has clang inline its spin with the spin's own HOT calls, so
 // nested sites multiply: kostya/json's number parser grew to 47M lines,
 // past clang's memory. Each segment keeps its HOT calls, in order, while
-// its lines with theirs inlined stay within HOT_MAX (a cycle inlines none).
+// its lines with theirs inlined stay within a cap (a cycle inlines none):
+// HOT_MAX, halved while the program's segments with theirs inlined pass
+// HOT_ALL lines. Copies add up across segments too: bend2-tar-demo's tar
+// grew to 986K lines on the integration (15 copies of a 4,236-line spin),
+// and clang took 175 s and 3.8 GB; at 4,096 it is 466K, as fast.
 function hot_cap(segs: Seg[]): void {
   const by = new Map(segs.map((s) => [s.fid, s]));
-  const size = new Map<string, number>();
-  const grow = (s: Seg): number => memo(size, s.fid, () => {
-    size.set(s.fid, Infinity);
-    let n = 0;
-    s.lines = s.lines.map((x) => {
-      const c = /^\s*HOT if \((\w+)\(/.exec(x)?.[1];
-      const k = c === undefined ? 0 : by.has(c) ? grow(by.get(c)!) : 0;
-      const keep = n + k <= HOT_MAX;
-      n += x.split("\n").length + (keep ? k : 0);
-      return keep ? x : x.replace("HOT ", "");
+  const text = new Map(segs.map((s) => [s.fid, s.lines]));
+  for (let max = HOT_MAX; ; max >>= 1) {
+    const size = new Map<string, number>();
+    const grow = (s: Seg): number => memo(size, s.fid, () => {
+      size.set(s.fid, Infinity);
+      let n = 0;
+      s.lines = text.get(s.fid)!.map((x) => {
+        const c = /^\s*HOT if \((\w+)\(/.exec(x)?.[1];
+        const k = c === undefined ? 0 : by.has(c) ? grow(by.get(c)!) : 0;
+        const keep = n + k <= max;
+        n += x.split("\n").length + (keep ? k : 0);
+        return keep ? x : x.replace("HOT ", "");
+      });
+      return n;
     });
-    return n;
-  });
-  segs.forEach(grow);
+    const all = segs.reduce((n, s) => n + grow(s), 0);
+    if (all <= HOT_ALL || max === 0) {
+      return;
+    }
+  }
 }
 
 // A spin walking Strings by cursor. A String parameter qualifies when the
