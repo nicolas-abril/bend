@@ -5719,6 +5719,10 @@ OUTLINE void io_errs(Env e, Term s) {
 
 #define io_nul(s, n) (strlen(s) != (n))
 
+// foreign effects (bend2-libs/posix-at) still build with io_seal: a value is
+// sealed at its first share, so a word built here is kept as it is
+#define io_seal(e, t, cid) (t)
+
 static Term io_node(Env e, u64 cid, Term a, Term b) {
   u64 l = heap_alloc(e, 1);
   e.mem[l]     = a;
