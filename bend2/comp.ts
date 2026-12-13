@@ -4842,6 +4842,7 @@ function file_new(book: Bend.Book, js: boolean) {
     holds: new Map<string, Lay>(),
     fids: new Set<Name>(),
     effs: new Map<string, [string, string]>(),
+    plain: false,
     hold: new Map<string, boolean>(),
     defs: new Map<Of<"Var">, HTerm>(),
     params: new Map<Of<"Var">, [Name, number]>(),
@@ -9309,6 +9310,54 @@ function effect_src(k: Name, tld: Bend.Def & { i: string[] }): void {
   }
 }
 
+// an owned list as plain nodes, as foreign C from outside the runtime reads
+// it (a String's nodes walked by hand): one with nothing packed goes as it is.
+// Emitted only for a program whose foreign C needs it, which runs on the host.
+const PK_PLAIN = String.raw`#if !DEVICE
+OUTLINE Term pk_plain(Env e, Term t) {
+  u32 cons = term_aux(t);
+  Cid c = CID_T[cons];
+  Term r = t;
+  while (term_aux(r) == cons && !pk_tag(r)) {
+    r = e.mem[term_peek(e.mem, r) + c.pkti];
+  }
+  if (term_aux(r) != cons) {
+    return t;
+  }
+  Term s, fb[16];
+  Term* hole = &s;
+  while (term_aux(t) == cons) {
+    spare_free(e, cls_fit(c.ar), pk_take_any(e, t, fb));
+    u64 l = heap_alloc(e, cls_fit(c.ar));
+    for (u32 j = 0; j < c.ar; j += 1) {
+      e.mem[l + j] = fb[j];
+    }
+    Term n = term_ctr(cons, l);
+    *hole = n;
+    hole = &e.mem[l + c.pkti];
+    t = fb[c.pkti];
+  }
+  *hole = t;
+  return s;
+}
+#endif`;
+
+// Foreign C from outside the runtime's own effs/ may walk a packed type's
+// nodes itself, as bend2-libs posix-at walks a String's: its parameter i of
+// such a type goes to it as plain nodes (pk_plain).
+function eff_plain(k: Name, i: number): boolean {
+  const tld = tld_of(k) as Bend.Def & { i: string[] };
+  const A = fun_of(k).live[i]?.[2];
+  const t = A === undefined ? null : ty_adt(A);
+  const adt = t === null ? undefined : tld_of(t.k);
+  const c = tld.i.find((x) => x.endsWith(".c"));
+  const go = adt?.$ === "ADT" && adt.c.some((x) => pk_of(x.k) !== null)
+    && c !== undefined && !fs.realpathSync(c)
+      .startsWith(fs.realpathSync(import.meta.dirname + "/effs") + "/");
+  FL.plain ||= go;
+  return go;
+}
+
 // C
 // -
 
@@ -9325,7 +9374,9 @@ function c_units(): Unit[] {
       const [dl, vals] = emit_open(k);
       FL.unit!.segs.push(dl.seg);
       if (def_foreign(tld)) {
-        emit_put(dl, null, val_new([ctr_build(dl, k, dl.seg.params)], BOX));
+        const ps = dl.seg.params.map((p, i) => eff_plain(k, i)
+          ? emit_hold(dl, [`pk_plain(e, ${p})`], "s")[0] : p);
+        emit_put(dl, null, val_new([ctr_build(dl, k, ps)], BOX));
       } else {
         emit_body(dl, fun_of(k).h!, tld.T, vals, null);
       }
@@ -10112,6 +10163,7 @@ export function compile_book(book: Bend.Book): string {
   const tabs = [lits, c_header(segs, clos)].join("\n");
   // a spin may call one defined after it
   const img = [...MEMO_C.length > 0 ? [MEMO_C.join("\n")] : [],
+    ...FL.plain ? [PK_PLAIN] : [],
     `CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
     spins.map((s) => s.head + ";").join("\n"),
     ...spins.map((s) => s.lines.join("\n"))].join("\n\n");
