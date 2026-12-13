@@ -91,13 +91,16 @@ type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 // =========
 
 // CLO_APPLY and IO~emit are runtime segments (~ keeps files from declaring
-// them). FOLD_FUEL caps what unfolds add to a segment; a SPIN_FAR-char spin
+// them). FOLD_FUEL caps what unfolds add to a segment, and a statement
+// unfolds only in a frame of under DEEP_WIDE live words; a SPIN_FAR-char spin
 // is a device call (DFAR), and a host call too if it loops on F32 math (SLP
 // misjudges it); a node past WIDE pads to its size class.
 
 const CLO_APPLY = "Clo~apply";
 
 const FOLD_FUEL = 8192;
+
+const DEEP_WIDE = 64;
 
 const EXACT = { fround: Math.fround, imul: Math.imul };
 
@@ -2301,8 +2304,13 @@ function emit_deep(sc: Scope, x: HTerm): HTerm | null {
     || !term_spine(x).args.some((a) => term_const(emit_fold(sc, a) ?? a))) {
     return null;
   }
+  // its far calls are bound first and held across the rest: a recursion on
+  // a literal count (ms(40n, i), a record a step) would widen each frame
+  // after it, past WIDE
+  let live = 0;
+  sc.uses.forEach((bd) => live += bd.n > 0 ? bd.val.ws.length : 0);
   const n = sc.fuel.n;
-  const got = n < 0 ? null : emit_fold(sc, x, true);
+  const got = n < 0 || live >= DEEP_WIDE ? null : emit_fold(sc, x, true);
   if (got === null || got === x) {
     sc.fuel.n < 0 && FL.spent.add(k!);
     sc.fuel.n = n;
