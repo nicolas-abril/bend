@@ -3565,33 +3565,9 @@ function memo_sig(k: Name): (MDom | null)[] | null {
   if (tld?.$ !== "Def" || !done_live(tld) || def_foreign(tld) || tld.b) {
     return null;
   }
-  const f = fun_of(k);
-  const doms = tele_unbind(tld.T).doms;
-  if (f.h === null || f.n !== tld.n || doms.length !== f.n
-    || !doms.every(dom_live)) {
-    return null;
-  }
-  const word = (A: HTerm): number | "nat" | "u32" | null => {
-    const adt = ty_adt(A);
-    if (adt === null) {
-      return null;
-    }
-    if (adt.k === "Nat" || adt.k === "U32") {
-      return adt.k === "Nat" ? "nat" : "u32";
-    }
-    const t = tld_of(adt.k);
-    const lay = lay_of(A);
-    return t?.$ === "ADT" && adt.x.length === 0 && t.c.length > 0
-      && lay.ks.length === 1 && lay.ks[0] !== "box"
-      && t.c.every((c) => ctr_doms(c).length === 0) ? t.c.length : null;
-  };
-  const R = tele_fill(tld.T, Array(f.n).fill(DUMMY));
-  const r = ty_adt(R);
-  if (r === null || !(word(R) !== null || r.k === "F32")) {
-    return null;
-  }
-  const ws = doms.map(([, , A]) => word(A));
-  if (ws.some((w) => w === null)) {
+  const ws = memo_ws(tld);
+  const f = ws && fun_of(k);
+  if (!ws || f!.h === null || f!.n !== tld.n) {
     return null;
   }
   const P = FL.nv?.P.get(k);
@@ -3608,6 +3584,37 @@ function memo_sig(k: Name): (MDom | null)[] | null {
       ? { lo: iv[0], n: iv[1] - iv[0] + 1, dec: down }
       : down ? { lo: iv?.[0] ?? 0, n: 0, win: true } : null;
   });
+}
+
+// What memo_sig asks of d's types alone, before its body is built: each
+// parameter a word (a Nat, a U32, or a fieldless enum: its constructors),
+// the answer a word or an F32.
+function memo_ws(tld: Bend.Def): (number | "nat" | "u32")[] | null {
+  const doms = tele_unbind(tld.T).doms;
+  if (doms.length !== tld.n || !doms.every(dom_live)) {
+    return null;
+  }
+  const word = (A: HTerm): number | "nat" | "u32" | null => {
+    const adt = ty_adt(A);
+    if (adt === null) {
+      return null;
+    }
+    if (adt.k === "Nat" || adt.k === "U32") {
+      return adt.k === "Nat" ? "nat" : "u32";
+    }
+    const t = tld_of(adt.k);
+    const lay = lay_of(A);
+    return t?.$ === "ADT" && adt.x.length === 0 && t.c.length > 0
+      && lay.ks.length === 1 && lay.ks[0] !== "box"
+      && t.c.every((c) => ctr_doms(c).length === 0) ? t.c.length : null;
+  };
+  const R = tele_fill(tld.T, Array(tld.n).fill(DUMMY));
+  const r = ty_adt(R);
+  if (r === null || !(word(R) !== null || r.k === "F32")) {
+    return null;
+  }
+  const ws = doms.map(([, , A]) => word(A));
+  return ws.includes(null) ? null : ws as (number | "nat" | "u32")[];
 }
 
 // Which of d's Nat parameters no self call raises: each self call passes
@@ -3733,18 +3740,6 @@ function memo_size(ds: (MDom | null)[]): number {
     : fixed * w ** wins.length;
 }
 
-// What memo_sig and the cheap look ask of a def's parameters' types alone,
-// before its body is built: as many as it takes, each a Nat or a datatype
-// with no type arguments (a U32 has no domain).
-function memo_words(tld: Bend.Def): boolean {
-  const doms = tele_unbind(tld.T).doms;
-  return doms.length === tld.n && doms.every(([, , A]) => {
-    const adt = ty_adt(A);
-    return adt !== null && (adt.k === "Nat" || adt.x.length === 0
-      && tld_of(adt.k)?.$ === "ADT");
-  });
-}
-
 function memo_book(book: Bend.Book): Bend.Book {
   const mode = (globalThis as any).process?.env.BEND_MEMO ?? "on";
   if (mode === "off") {
@@ -3753,13 +3748,13 @@ function memo_book(book: Bend.Book): Bend.Book {
   FL = file_new(book, false);
   // a cheap look first: a def that calls itself on words, none a U32 (a
   // U32 has no domain, so its table has no size: a fork tree's
-  // batch(+d: Nat, +i: U32) cost every bench the probe's passes)
+  // batch(+d: Nat, +i: U32) cost every bench the probe's passes), its
+  // types read before its body is built
   const some = Object.keys(book.tlds).some((k) => {
     const tld = book.tlds[k];
     return tld.$ === "Def" && !tld.b && done_live(tld) && !def_foreign(tld)
-      && tld.e && memo_words(tld) && term_calls(fun_of(k).h!, k) >= 2
-      && memo_sig(k) !== null && !tele_unbind(tld.T).doms.some(([, , A]) =>
-        ty_adt(A)?.k === "U32");
+      && tld.e && memo_ws(tld)?.includes("u32") === false
+      && term_calls(fun_of(k).h!, k) >= 2 && memo_sig(k) !== null;
   });
   if (!some) {
     return book;
