@@ -4767,6 +4767,7 @@ function file_new(book: Bend.Book, js: boolean) {
     book,
     js,
     bangs: new Set<Name>(),
+    lms: new WeakMap<HTerm, boolean>(),
     sites: new Map<Name, number>(),
     // the def of each site of a def (the closure pass's copies of one def
     // name the def they copy)
@@ -8260,6 +8261,17 @@ function emit_deep(sc: Scope, x: HTerm): HTerm | null {
   return got;
 }
 
+// Whether t has a lambda or a match on term_any's walk.
+function term_lm(t: HTerm): boolean {
+  const s = term_force(t);
+  let got = FL.lms.get(s);
+  if (got === undefined) {
+    got = s.$ === "Lam" || mat_head(s) || term_kids(s).some(term_lm);
+    FL.lms.set(s, got);
+  }
+  return got;
+}
+
 function emit_unfold(sc: Scope, m: Spine, deep = false): HTerm | null {
   if (m.t.$ !== "Ref") {
     return null;
@@ -8301,7 +8313,11 @@ function emit_unfold(sc: Scope, m: Spine, deep = false): HTerm | null {
   const r = deep && term_spine(b).k !== null && --sc.fuel.n >= 0
     ? emit_fold(sc, b, true) : null;
   const to = r === null || r === b ? b : r;
-  if (!(hit || to !== b) || term_any(to, bad)
+  // as term_any(to, bad): a lambda or match anywhere (kept per node, as a
+  // deep unfold's body holds the unfolds below it), else a let's probe
+  // whose value has one
+  if (!(hit || to !== b) || term_lm(to) || lets.some((l) => l
+    && term_any(l.v, bad) && term_any(to, (y) => y === l.p))
     || (deep && fold_all(sc, b, m.t.k))) {
     return null;
   }
