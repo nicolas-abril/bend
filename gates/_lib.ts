@@ -33,6 +33,12 @@ export const SITE = process.env.SITE_REPO ?? path.join(ROOT, "..", "bend-lang.co
 
 export const BUN = "/usr/local/bun/bin/bun";
 
+// A job's script begins with this: a node whose bun is missing or does not
+// run (cluster-1a was set up without it) exits 1 before the job prints
+// anything, which a gate takes for a broken node (the job goes back to the
+// queue and the node leaves the pool), not for failing work.
+export const BUN_OK = `${BUN} --version > /dev/null 2>&1 || exit 1;`;
+
 const HOC = process.env.BEND_HOC ?? "";
 
 const SLOTS = { dir: "/tmp/bend-cluster-slots", count: 4, size: 48, base: 2 };

@@ -95,7 +95,7 @@ const LIMIT = 3 * 60 * 1000;
 // A node without bun is not a node for the gate: its script stops before
 // the first MARK, so the job goes back to the queue and the node leaves
 // the pool (cluster-1a failed tree-radix's cells in every mode, at once).
-const BUN_OK = `[ -x ${lib.BUN} ] || exit 1;`;
+const BUN_OK = lib.BUN_OK;
 
 const PIN_RUNS = 5;
 
