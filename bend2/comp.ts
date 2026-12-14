@@ -3733,6 +3733,18 @@ function memo_size(ds: (MDom | null)[]): number {
     : fixed * w ** wins.length;
 }
 
+// What memo_sig and the cheap look ask of a def's parameters' types alone,
+// before its body is built: as many as it takes, each a Nat or a datatype
+// with no type arguments (a U32 has no domain).
+function memo_words(tld: Bend.Def): boolean {
+  const doms = tele_unbind(tld.T).doms;
+  return doms.length === tld.n && doms.every(([, , A]) => {
+    const adt = ty_adt(A);
+    return adt !== null && (adt.k === "Nat" || adt.x.length === 0
+      && tld_of(adt.k)?.$ === "ADT");
+  });
+}
+
 function memo_book(book: Bend.Book): Bend.Book {
   const mode = (globalThis as any).process?.env.BEND_MEMO ?? "on";
   if (mode === "off") {
@@ -3745,7 +3757,7 @@ function memo_book(book: Bend.Book): Bend.Book {
   const some = Object.keys(book.tlds).some((k) => {
     const tld = book.tlds[k];
     return tld.$ === "Def" && !tld.b && done_live(tld) && !def_foreign(tld)
-      && tld.e && term_calls(fun_of(k).h!, k) >= 2
+      && tld.e && memo_words(tld) && term_calls(fun_of(k).h!, k) >= 2
       && memo_sig(k) !== null && !tele_unbind(tld.T).doms.some(([, , A]) =>
         ty_adt(A)?.k === "U32");
   });
