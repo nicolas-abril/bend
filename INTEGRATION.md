@@ -21,23 +21,23 @@ The 262 programs of [bend-benchmarks](https://github.com/nicolas-abril/bend-benc
 - † set apart (31): programs where #21 computes the benchmark's repeated loop once (all of awfy, 9 of koka-extra, the 5 binarytrees ports) and perceus rbtree-ck(-unsafe), whose trees nothing reads. Their ratios (0.001–0.05×) say nothing general.
 - § (10, kept in the averages; the last row leaves them out): osprey fib, tak, coins and pascal (sequential and parallel), respelled/pascal and parallel-ml/fib, which integration computes at compile time (#66) or memoizes (#68).
 
-| suite | programs | † | 1 thread | faster / slower | 1 thread, with † | 10 threads (ports) | faster / slower | compile | emit | clang | peak RSS |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bend-runtime | 17 | 0 | 0.806 | 11 / 0 | 0.806 | - | - | 1.450 | 1.552 | 1.404 | 0.998 |
-| osprey | 40 | 2 | 0.364 | 22 / 0 | 0.311 | 0.471 | 15 / 0 | 1.423 | 1.551 | 1.362 | 1.034 |
-| perceus | 7 | 2 | 0.529 | 5 / 0 | 0.371 | - | - | 1.489 | 1.680 | 1.389 | 0.683 |
-| koka-extra | 17 | 10 | 0.807 | 4 / 0 | 0.050 | - | - | 1.386 | 1.622 | 1.285 | 0.913 |
-| awfy | 15 | 15 | - | 0 / 0 | 0.006 | - | - | - | - | - | - |
-| kostya | 6 | 0 | 0.659 | 6 / 0 | 0.659 | - | - | 1.788 | 1.878 | 1.789 | 0.960 |
-| clbg | 10 | 1 | 0.781 | 6 / 0 | 0.491 | - | - | 1.483 | 1.719 | 1.373 | 0.909 |
-| parallel-ml | 81 | 1 | 0.669 | 74 / 0 | 0.637 | 0.670 | 72 / 0 | 1.476 | 1.875 | 1.325 | 1.003 |
-| polybench | 30 | 0 | 0.581 | 25 / 0 | 0.581 | - | - | 1.581 | 1.767 | 1.494 | 1.003 |
-| respelled | 10 | 0 | 0.605 | 7 / 0 | 0.605 | - | - | 1.393 | 1.564 | 1.314 | 0.993 |
-| closures | 14 | 0 | 0.279 | 11 / 0 | 0.279 | - | - | 1.414 | 1.676 | 1.312 | 1.009 |
-| calx | 10 | 0 | 0.813 | 6 / 1 | 0.813 | 0.976 | 1 / 0 | 1.549 | 1.802 | 1.452 | 0.945 |
-| scimark | 5 | 0 | 0.755 | 3 / 0 | 0.755 | - | - | 1.620 | 1.872 | 1.483 | 1.029 |
-| all | 262 | 31 | 0.579 | 180 / 1 | 0.353 | 0.640 | 88 / 0 | 1.482 | 1.732 | 1.378 | 0.989 |
-| all without § | 241 | 20 | 0.678 | 170 / 1 | 0.500 | 0.712 | 83 / 0 | 1.483 | 1.736 | 1.377 | 0.985 |
+| suite | programs | † | run, 1 thread | run, 10 threads (ports) | compile | emit | clang | peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| bend-runtime | 17 | 0 | 0.806 | - | 1.450 | 1.552 | 1.404 | 0.998 |
+| osprey | 40 | 2 | 0.364 | 0.471 | 1.423 | 1.551 | 1.362 | 1.034 |
+| perceus | 7 | 2 | 0.529 | - | 1.489 | 1.680 | 1.389 | 0.683 |
+| koka-extra | 17 | 10 | 0.807 | - | 1.386 | 1.622 | 1.285 | 0.913 |
+| awfy | 15 | 15 | - | - | - | - | - | - |
+| kostya | 6 | 0 | 0.659 | - | 1.788 | 1.878 | 1.789 | 0.960 |
+| clbg | 10 | 1 | 0.781 | - | 1.483 | 1.719 | 1.373 | 0.909 |
+| parallel-ml | 81 | 1 | 0.669 | 0.670 | 1.476 | 1.875 | 1.325 | 1.003 |
+| polybench | 30 | 0 | 0.581 | - | 1.581 | 1.767 | 1.494 | 1.003 |
+| respelled | 10 | 0 | 0.605 | - | 1.393 | 1.564 | 1.314 | 0.993 |
+| closures | 14 | 0 | 0.279 | - | 1.414 | 1.676 | 1.312 | 1.009 |
+| calx | 10 | 0 | 0.813 | 0.976 | 1.549 | 1.802 | 1.452 | 0.945 |
+| scimark | 5 | 0 | 0.755 | - | 1.620 | 1.872 | 1.483 | 1.029 |
+| all | 262 | 31 | 0.579 | 0.640 | 1.482 | 1.732 | 1.378 | 0.989 |
+| all without § | 241 | 20 | 0.678 | 0.712 | 1.483 | 1.736 | 1.377 | 0.985 |
 
 Per program (× is the run-time ratio; "runs" = timed runs per side of the 1-thread cell; compile = emit + clang medians; RSS = peak at one thread):
 
