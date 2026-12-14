@@ -2240,12 +2240,19 @@ function emit_pick(sc: Scope, m: Spine): Val | null {
     return null;
   }
   const vs = emit_each(sc, m.args, lays).map((v, i) =>
-    val_hold(sc, val_to(sc, v, lays[i]), "a"));
+    pick_hold(sc, val_to(sc, v, lays[i])));
   const dst = val_new(emit_hold(sc, ret.ks.map(() => "0"), "k", ret.ks), ret);
   FL.floats.set(dst, ty_floats(T, ret));
   emit_body({ ...sc, def: m.k, uses: new Map(), rest: [], spares: [] }, h,
     U ?? T, vs, dst);
   return dst;
+}
+
+// A pick's argument is held once, as each arm may read it, unless its
+// words are literals: a pick's lines count as a call's (HOT's and Ix's
+// caps on a function's lines, with its HOT calls inlined).
+function pick_hold(sc: Scope, v: Val): Val {
+  return v.ws.every((w) => /^\d+u?l*$/.test(w)) ? v : val_hold(sc, v, "a");
 }
 
 // A pick in a tail is a table if its arms are 4+ constants, else a select
@@ -2279,13 +2286,24 @@ function emit_select(sc: Scope, x: Of<"Mat">, ty: HTerm | null,
     return true;
   }
   const fl = (dst && FL.floats.get(dst)) ?? ty_floats(T, lay);
-  const rest = args.slice(1).map((v) => val_hold(sc, v, "a"));
+  const rest = args.slice(1).map((v) => pick_hold(sc, v));
   const outs = lv.map(([, h, fs]) => {
     const o = val_new(emit_hold(sc, lay.ks.map(() => "0"), "k", lay.ks), lay);
     const al = { ...sc, uses: new Map(sc.uses), spares: [] };
     FL.floats.set(o, fl);
+    // an arm that only puts names (variables, literals) is those names; an
+    // expression keeps its temp (x >> 1 put in the select ran closures/cps
+    // 1.30x the cycles: clang laid the loop out differently)
+    const at = sc.seg.lines.length - o.ws.length;
     emit_body(al, h, null, [...fs(al), ...rest], o);
-    return o;
+    const xs = sc.seg.lines.slice(at + o.ws.length);
+    const ws = o.ws.map((w, j) => new RegExp(`^\\s*${w} = (.*);$`)
+      .exec(xs[j] ?? "")?.[1]);
+    if (xs.length !== o.ws.length || ws.some((w) => !/^\w+$/.test(w ?? ""))) {
+      return o;
+    }
+    sc.seg.lines.length = at;
+    return val_new(ws as string[], lay);
   });
   const ws = lay.ks.map((_, j) => {
     const w = (o: Val) => fl[j] ? `f32_unbox(${o.ws[j]})` : o.ws[j];
