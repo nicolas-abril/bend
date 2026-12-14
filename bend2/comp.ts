@@ -10845,6 +10845,15 @@ using namespace metal;
 #else
 #define NEAR(Q) INLINE
 #endif
+// A Metal call to a long function costs its caller's live registers: the
+// drop is inline there, and a wrap is a call, as the seal walk is under it.
+#ifdef __METAL_VERSION__
+#define DROP __attribute__((always_inline)) INLINE
+#define WRAP FAR
+#else
+#define DROP FAR
+#define WRAP NEAR(OUTLINE)
+#endif
 
 // The device inlines a spin once per caller, so a long one is a call there.
 // The host lets clang decide, but for a long F32 loop (emit_native).
@@ -11749,7 +11758,7 @@ INLINE bool ctr_raw(DEV u64* H, Term t) {
   return r;
 }
 
-NEAR(OUTLINE) Term rfc_wrap(Env e, Term t, u32 cnt) {
+WRAP Term rfc_wrap(Env e, Term t, u32 cnt) {
   // a String literal's view is static: shared as it is
   if (term_tag(t) == TAG_PKV && term_loc(t) < HEAP_OFF) {
     return t;
@@ -11836,7 +11845,7 @@ INLINE u64 term_peek(DEV u64* H, Term t) {
 #define PK_WORDS 0
 #define PK_UTF8  1
 
-FAR void term_drop(Env e, Term t);
+DROP void term_drop(Env e, Term t);
 
 INLINE bool pk_tag(Term t) {
   u64 g = term_tag(t);
@@ -12212,7 +12221,7 @@ INLINE u64* blk_base(u64* H, Term a) {
 // A node is freed before its last live child, its spine swapped last. An end
 // over 255 goes in its trivial last cell. A node whose only box is its last
 // field skips cur, so a list is freed as it is walked.
-FAR void term_drop(Env e, Term t) {
+DROP void term_drop(Env e, Term t) {
   DEV u64* H = e.mem;
   u64  cur = 0;
   Term c0  = 0;
