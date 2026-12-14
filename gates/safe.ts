@@ -17,7 +17,7 @@
 import * as child from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { ROOT, node_pool, ssh } from "./_lib.ts";
+import { BUN_OK, ROOT, node_pool, ssh } from "./_lib.ts";
 import { judge, one_line, type Got } from "./safe_node.ts";
 
 const HUB = process.env.SAFE_HUB ?? "";
@@ -47,8 +47,9 @@ if (corpus === "tests") {
 }
 const nodes = Array.from({ length: 0xe9 - 0xce + 1 }, (_, i) => 0xce + i).filter((n) => n !== 0xda && n !== 0xe6);
 const tag = DIR + "/" + path.basename(ROOT) + "/" + corpus;
+// a node without a working bun is not live: its shards would fail every file
 const live = (await Promise.all(nodes.map(async (node) =>
-  (await ssh(node, "mkdir -p " + tag + " && cd " + tag + " && tar xzf - && chmod +x bendtt", tar, 120000)).code === 0 ? node : -1)))
+  (await ssh(node, BUN_OK + " mkdir -p " + tag + " && cd " + tag + " && tar xzf - && chmod +x bendtt", tar, 120000)).code === 0 ? node : -1)))
   .filter((n) => n >= 0);
 const shards: string[][] = [];
 for (let i = 0; i < all.length; i += PAR) {

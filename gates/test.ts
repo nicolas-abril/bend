@@ -38,6 +38,9 @@ type Got = Record<string, string>;
 
 type Fail = { name: string; probe: string; want: string; got: string };
 
+// a test whose shard never ran to its end, and why
+type Lost = { name: string; why: string };
+
 // Constants
 // =========
 
@@ -46,6 +49,18 @@ const TESTS = path.join(lib.ROOT, "tests");
 const MARK = "@@B4";
 
 const BUN = lib.BUN;
+
+// A node that cannot take a shard (no answer, no working bun, no room for
+// the shard's directory) fails before the shard prints MARK ready: the shard
+// goes back to the queue and the node leaves the pool, however many times.
+// A session that drops after ready may be the shard's own doing, so a shard
+// goes back only TRIES times in all; one that stops otherwise (its 20
+// minutes ran out) is not retried. Either way its tests are "not run".
+const TRIES = 3;
+
+const LIMIT = 20 * 60 * 1000;
+
+const PROBE = 8000;
 
 // the head of a failed check's output, or of a failed program's
 const FAILS = /^(SOME PROOFS FAIL|Error:)/;
@@ -154,10 +169,11 @@ function shard_script(shard: Test[], tag: number): string {
   const probe = (kind: string, cmd: string): string =>
     `echo "${MARK} ${kind} $m"; perl -e 'alarm 5; exec @ARGV' ${cmd} 2>&1;`
     + ` echo "${MARK} exit $?";`;
-  return `export BUN_JSC_maxPerThreadStackUsage=33554432; unset BENDRTS;`
+  return `${lib.BUN_OK} export BUN_JSC_maxPerThreadStackUsage=33554432;`
+    + ` unset BENDRTS;`
     + ` mkdir -p $HOME/bend-test`
-    + ` && d=$(mktemp -d $HOME/bend-test/${tag}.XXXXXX) && cd "$d" || exit 1;`
-    + ` tar -xzf -; touch "$d";`
+    + ` && d=$(mktemp -d $HOME/bend-test/${tag}.XXXXXX) && cd "$d" || exit 2;`
+    + ` echo "${MARK} ready"; tar -xzf -; touch "$d";`
     + ` ${sweep}\n`
     + file("main.bend", main) + file("build.txt", build)
     + ` echo "${MARK} checkup"; ${BUN} bend2/main.ts main.bend --checkup 2>&1;`
@@ -208,18 +224,37 @@ function shard_parse(shard: Test[], out: string): Map<string, Got> {
   return gots;
 }
 
+// Judges the shard's tests into fails, or, when it cannot run to its end,
+// lists them in lost (see TRIES); done keeps the tags of both.
 async function shard_run(shard: Test[], pack: Buffer, tag: number,
-  node: number, fails: Fail[]): Promise<void> {
-  const got = await lib.ssh(node, shard_script(shard, tag), pack,
-    20 * 60 * 1000);
-  fs.writeFileSync(path.join(LOGS, String(tag) + ".txt"), got.out + got.err);
+  node: number, out: { fails: Fail[]; lost: Lost[]; done: Set<number>;
+  tries: number[] }): Promise<void> {
+  const t0 = Date.now();
+  const got = await lib.ssh(node, shard_script(shard, tag), pack, LIMIT);
+  const name = lib.node_name(node);
+  fs.writeFileSync(path.join(LOGS, String(tag) + "-" + name + ".txt"),
+    got.out + got.err);
   if (!got.out.includes(MARK + " built")) {
-    throw new Error("node", { cause: got.err });
+    const ready = got.out.includes(MARK + " ready");
+    const last = got.err.trim().split("\n").pop() ?? "";
+    const code = " (exit " + String(got.code) + ")";
+    const why = name + ": " + (got.code === 255 ? last
+      : Date.now() - t0 >= LIMIT ? "the shard ran out of its 20 minutes"
+      : ready ? "the shard stopped before its builds ended" + code
+      : got.code === 1 ? "no working " + BUN : "no shard directory" + code);
+    out.tries[tag] = (out.tries[tag] ?? 0) + (ready ? 1 : 0);
+    if (!ready || got.code === 255 && out.tries[tag] < TRIES) {
+      throw new Error("node", { cause: why });
+    }
+    out.lost.push(...shard.map((t) => ({ name: t.name, why })));
+    out.done.add(tag);
+    return;
   }
   const gots = shard_parse(shard, got.out);
   for (const t of shard) {
-    fails.push(...test_judge(t, gots.get(t.name) ?? {}));
+    out.fails.push(...test_judge(t, gots.get(t.name) ?? {}));
   }
+  out.done.add(tag);
 }
 
 // State
@@ -316,6 +351,16 @@ async function state_run(): Promise<Fail[]> {
   return fails;
 }
 
+// The slot's nodes that answer in PROBE ms with a working bun. The shards
+// split over these alone: a shard given to a dead node would come back
+// only after a live node had run its own, doubling the gate's time.
+async function node_live(nodes: number[]): Promise<number[]> {
+  const live = await Promise.all(nodes.map(async (node) =>
+    (await lib.ssh(node, lib.BUN_OK + " echo " + MARK, undefined, PROBE))
+      .out.includes(MARK)));
+  return nodes.filter((_, i) => live[i]);
+}
+
 // Sweeps the logs older than a day, then opens this gate's directory.
 // Another gate may sweep the same entry first, so one already gone is
 // skipped.
@@ -340,31 +385,57 @@ if (import.meta.main) {
       .sort().map((f) => test_read(dir, f)));
   const state = state_run();
   logs_open();
-  const nodes = await lib.node_lock();
+  // with no live node, one shard finds the pool dry: every test is not run
+  const nodes = await node_live(await lib.node_lock());
   // Every test's source goes to every shard: a test may import another,
   // or a module from a subdirectory.
   const pack = lib.pack(TESTS);
-  const shards = shard_split(tests, nodes.length);
-  const fails: Fail[] = [];
+  const shards = shard_split(tests, Math.max(nodes.length, 1));
+  const out = { fails: [] as Fail[], lost: [] as Lost[],
+    done: new Set<number>(), tries: [] as number[] };
   try {
     await lib.node_pool(nodes, shards.map((shard, tag) => (node: number) =>
-      shard_run(shard, pack, tag, node, fails)));
+      shard_run(shard, pack, tag, node, out)));
   } catch (e) {
-    console.error("shard logs: " + LOGS);
-    throw e;
+    // a pool run dry leaves its shards not run; anything else is a bug
+    if (!(e instanceof Error && e.message.startsWith("the cluster ran out"))) {
+      console.error("shard logs: " + LOGS);
+      throw e;
+    }
+    for (const [tag, shard] of shards.entries()) {
+      if (!out.done.has(tag)) {
+        out.lost.push(...shard.map((t) => ({ name: t.name, why: e.message })));
+      }
+    }
   }
+  const { fails, lost } = out;
   fails.push(...await state);
   fails.sort((a, b) => a.name < b.name ? -1 : 1);
-  if (!lib.GATE) {
-    for (const f of fails) {
+  lost.sort((a, b) => a.name < b.name ? -1 : 1);
+  // --gate names each failing test (and each test not run) on stderr, in
+  // one line, under the verdict's one stdout line; the full form shows what
+  // each probe expected and observed
+  const say = lib.GATE ? console.error : console.log;
+  for (const [i, f] of fails.entries()) {
+    if (!lib.GATE) {
       console.log("FAIL " + f.name + " [" + f.probe + "]");
       console.log("  expected: " + f.want.replace(/\n/g, "\\n"));
       console.log("  observed: " + f.got.replace(/\n/g, "\\n"));
+    } else if (fails[i - 1]?.name !== f.name) {
+      console.error("FAIL " + f.name + " [" + fails.filter((g) =>
+        g.name === f.name).map((g) => g.probe).join(", ") + "]");
     }
   }
-  if (fails.length > 0) {
+  for (const l of lost) {
+    say("NOT RUN " + l.name + " (" + l.why + ")");
+  }
+  if (fails.length + lost.length > 0) {
     console.error("shard logs: " + LOGS);
   }
-  const bad = new Set(fails.map((f) => f.name));
+  const bad = new Set([...fails, ...lost].map((f) => f.name));
+  if (lost.length > 0) {
+    console.error(String(lost.length) + " of " + String(tests.length)
+      + " tests not run (NOT RUN above): their shards stopped short");
+  }
   lib.verdict(tests.length - bad.size, tests.length);
 }
