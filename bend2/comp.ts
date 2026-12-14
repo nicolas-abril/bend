@@ -1208,8 +1208,16 @@ function sv_uses(t: HTerm, p: HTerm): number {
     : s.$ === "Rwt" ? sv_uses(s.f, p) : 0;
 }
 
+// a body's names, kept with the body: fun_of asks again in every file
+const SV_REFS = new WeakMap<object, Set<Name>>();
+
 // the names a def's body calls (its cells may be cyclic)
 function sv_refs(k: Name): Set<Name> {
+  const e = (tld_of(k) as Bend.Def).e;
+  const was = e && SV_REFS.get(e);
+  if (was) {
+    return was;
+  }
   const out = new Set<Name>();
   const seen = new WeakSet<object>();
   const go = (t: any): void => {
@@ -1223,7 +1231,8 @@ function sv_refs(k: Name): Set<Name> {
     Object.entries(t).forEach(([f, u]) => f !== "s" && (t.$ !== "Ann"
       || f === "x") && go(u));
   };
-  go((tld_of(k) as Bend.Def).e!);
+  go(e);
+  e && SV_REFS.set(e, out);
   return out;
 }
 
