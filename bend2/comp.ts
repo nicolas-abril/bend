@@ -1143,7 +1143,7 @@ function cf_book(roots: Name[]): void {
     }
     seen.add(k);
     const h = FL.funs.get(k)?.h ?? FL.cfh.get(k);
-    const e0 = h ? Bend.term_lower(h) : tld.e;
+    const e0 = h ? cf_lower(h) : tld.e;
     const e = cf_walk(e0);
     if (e !== e0) {
       FL.funs.has(k) ? fun_of(k).h = Bend.term_higher(e)
@@ -1160,22 +1160,27 @@ function cf_body(k: Name): HTerm {
   return FL.funs.get(k)?.h ?? FL.cfh.get(k) ?? Bend.term_higher(tld.e!);
 }
 
+const CF_KIDS = ["f", "x", "h", "m", "v"];
+
 function cf_walk(t: any): any {
-  const r = t.$ === "Ann" ? cf_call(t) : null;
-  let out = r ?? t;
-  const put = (j: string, v: any) => {
-    if (v !== out[j]) {
+  let out = (t.$ === "Ann" ? cf_call(t) : null) ?? t;
+  for (const j of CF_KIDS) {
+    const y = out[j];
+    let v = y;
+    if (Array.isArray(y)) {
+      for (let i = 0; i < y.length; i++) {
+        const z = cf_walk(y[i]);
+        if (z !== y[i]) {
+          v = v === y ? [...y] : v;
+          v[i] = z;
+        }
+      }
+    } else if (y && typeof y === "object" && y.$) {
+      v = cf_walk(y);
+    }
+    if (v !== y) {
       out = out === t ? { ...t } : out;
       out[j] = v;
-    }
-  };
-  for (const j of ["f", "x", "h", "m", "v"]) {
-    const y = out[j];
-    if (Array.isArray(y)) {
-      const vs = y.map(cf_walk);
-      vs.some((v, i) => v !== y[i]) && put(j, vs);
-    } else if (y && typeof y === "object" && y.$) {
-      put(j, cf_walk(y));
     }
   }
   return out;
@@ -1210,6 +1215,11 @@ function cf_spine(t: any): { k: Name; xs: any[] } | null {
     && !d.u && d.x === 0 && xs.length === d.n ? { k: s.k, xs } : null;
 }
 
+// A body as term_lower gives it, built once per body.
+function cf_lower(h: HTerm): any {
+  return memo(FL.lows, h, () => Bend.term_lower(h));
+}
+
 // t's spine with argument j replaced by x, head by k and types' results by R
 function cf_swap(t: any, j: number, x: any, k?: Name, R?: any): any {
   const n = cf_spine(t)!.xs.length;
@@ -1234,7 +1244,11 @@ function cf_call(t: any): any | null {
       .includes(y.k)))) {
     return null;
   }
-  const open = m.xs.flatMap((x, i) => cf_open(x) ? [i] : []);
+  // the open arguments, up to two (a call with two is not run)
+  const open: number[] = [];
+  for (let i = 0; i < m.xs.length && open.length < 2; i++) {
+    cf_open(m.xs[i]) && open.push(i);
+  }
   // A fork's call (f!(..)) is work its author sends away, not a constant:
   // a call over one is not run (U32.show(batch!(..)) ran out of fuel in
   // every bench, 5-135 ms of its emit). Its arguments still fold.
@@ -1277,7 +1291,7 @@ function cf_call(t: any): any | null {
       const v = ++n <= 32 && !cf_open(s) ? cf_eval(cf_swap(t, j, s)) : null;
       return v && Bend.Ann(v, t.T, s.s);
     };
-    const e = arms(Bend.term_lower(cf_body(g.k)));
+    const e = arms(cf_lower(cf_body(g.k)));
     kf = e ? `${g.k}~lit${FL.cfk.size}` : null;
     FL.cfk.set(key, kf);
     if (e) {
@@ -1485,6 +1499,7 @@ function file_new(book: Bend.Book, js: boolean) {
     book,
     js,
     bangs: new Set<Name>(),
+    lows: new WeakMap<HTerm, Bend.LTerm>(),
     sites: new Map<Name, number>(),
     // defs the closure pass made (tld_of reads them after the book's)
     made: Object.create(null) as Record<Name, Bend.Def>,
