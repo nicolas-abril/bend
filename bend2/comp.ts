@@ -2289,6 +2289,21 @@ function emit_unfold(sc: Scope, m: Spine): HTerm | null {
     l ? let_open([l.p], [l.v], b2, [Bend.Many()]) : b2, b);
 }
 
+// A pick of a value of words (a flat record: no box to keep or drop) picks
+// its words, so neither side is built as a node
+function word_pick(m: Spine): Lay | null {
+  const lay = m.k === "Bool.pick" ? lay_of(m.all[0]) : BOX;
+  return lay.ks.length > 1 && !lay.ks.includes("box") ? lay : null;
+}
+
+function emit_word_pick(sc: Scope, m: Spine, lay: Lay): Val {
+  const [c, a, b] = emit_each(sc, m.args, [fun_of("Bool.pick").lays[0], lay,
+    lay]).map((v, i) => val_own(val_to(sc, v, i ? lay
+    : fun_of("Bool.pick").lays[0])).map((w) => emit_alias(sc, w, "a")));
+  return val_new(lay.ks.map((_, j) => emit_alias(sc,
+    `${c[0]} ? ${a[j]} : ${b[j]}`, "a")), lay);
+}
+
 function emit_expr(sc: Scope, tm: HTerm, ty0: HTerm | null,
   at: Lay | null): Val {
   const [x, ty] = ty_peel(tm, ty0);
@@ -2303,6 +2318,10 @@ function emit_expr(sc: Scope, tm: HTerm, ty0: HTerm | null,
         return emit_expr(sc, got, ty, at);
       }
       const m = term_spine(x);
+      const wl = word_pick(m);
+      if (wl) {
+        return emit_word_pick(sc, m, wl);
+      }
       if (flat_call(x)) {
         return emit_spin(sc, m);
       }
@@ -2406,6 +2425,10 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
       const ck = term_spine(x);
       if (ck.k === null) {
         return emit_put(sc, dst, emit_expr(sc, x, ty, dst?.lay ?? sc.seg.ret));
+      }
+      const wl = word_pick(ck);
+      if (wl) {
+        return emit_put(sc, dst, emit_word_pick(sc, ck, wl));
       }
       const { h, ret } = fun_of(ck.k);
       const once = FL.sites.get(ck.k) === 1 && !ck.b && !def_foreign(ck.tld)
