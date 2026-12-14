@@ -543,8 +543,8 @@ Every fork PR whose head is in `opt/integration`, by area. Each is a draft on `m
 - [#29](https://github.com/nicolas-abril/bend/pull/29) a default constructor that matches treat as zeros is dropped, and values nobody reads are not built.
 - [#28](https://github.com/nicolas-abril/bend/pull/28) an arm computes a checked Nat operation or a division once.
 - [#49](https://github.com/nicolas-abril/bend/pull/49) a word funnel compiles to one 64-bit shift.
-- [#74](https://github.com/nicolas-abril/bend/pull/74) `Bool.pick` of an index or the index moved by a constant is a branch.
-- [#76](https://github.com/nicolas-abril/bend/pull/76) `Bool.pick` at F32 picks the float, not its word.
+- [#74](https://github.com/nicolas-abril/bend/pull/74) a pick, through any pick def, of a scan's next index (the index or the index moved by a constant) or a state machine's next state, on a predictable test, is a branch.
+- [#76](https://github.com/nicolas-abril/bend/pull/76) a match on an enumeration whose arms are words is a select per word (an F32 in a float register, records field-wise) or a table of constants, inline or through any pick def.
 
 ### Arrays and loops
 - [#61](https://github.com/nicolas-abril/bend/pull/61) array loops: index-bound copies without masks, helper bounds, countdown lanes, side-by-side turns, vectorized spins, array runs (replaces #9, #11, #15, #32, #41, #42).
