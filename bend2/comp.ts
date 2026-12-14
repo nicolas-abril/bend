@@ -3482,8 +3482,15 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null,
 // s, in Bool.xor(s, x > y)) folds no work: its copies only cost (+1.6%
 // cycles there, the branch predictor serving more code).
 function clo_hits(g: Name, j: number, picks: number[] | null,
-  seen = new Set<string>()): boolean {
+  seen?: Set<string>): boolean {
   const key = g + " " + j + " " + picks?.join();
+  // a walk from the call site answers the same for each site of g
+  return seen ? clo_hits1(g, j, picks, seen, key)
+    : memo(FL.hits, key, () => clo_hits1(g, j, picks, new Set(), key));
+}
+
+function clo_hits1(g: Name, j: number, picks: number[] | null,
+  seen: Set<string>, key: string): boolean {
   const d = tld_of(g);
   if (seen.has(key) || seen.size > 64 || d?.$ !== "Def" || !d.e
     || def_foreign(d) || intr_of(g)) {
@@ -4822,6 +4829,7 @@ function file_new(book: Bend.Book, js: boolean) {
     trees: new Map<Name, boolean>(),
     funs: new Map<Name, Fun>(),
     fusable: new Map<Name, Bend.Def | null>(),
+    hits: new Map<string, boolean>(),
     fuses: new Map<string, Name | null>(),
     nodes: new Map<Name, Lay>(),
     packs: new Map<Name, { n: number; at: number[][] } | null>(),
