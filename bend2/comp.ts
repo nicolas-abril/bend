@@ -1432,8 +1432,38 @@ function drop_reach(roots: Name[]): Name[] {
 type FNode = { up: number; kids: Map<string, number>; esc: boolean;
   read: boolean; kid: boolean; ctrs: any[]; mats: any[] };
 
+// A list a join took in whole, in its place in the taker's list: copied, a
+// list met in many joins cost its length each time (kostya json: 14M).
+class FSub {
+  constructor(readonly xs: any[]) {}
+}
+
 class Flows {
   ns: FNode[] = [];
+  // each root's sites in the order the joins left them
+  flat(): void {
+    const go = (xs: any[]): any[] => {
+      const out: any[] = [];
+      const st: [any[], number][] = [[xs, 0]];
+      while (st.length > 0) {
+        const top = st[st.length - 1];
+        if (top[1] === top[0].length) {
+          st.pop();
+          continue;
+        }
+        const x = top[0][top[1]++];
+        x instanceof FSub ? st.push([x.xs, 0]) : out.push(x);
+      }
+      return out;
+    };
+    const sub = (xs: any[]) => xs.some((x) => x instanceof FSub);
+    this.ns.forEach((n, r) => {
+      if (n.up === r) {
+        sub(n.ctrs) && (n.ctrs = go(n.ctrs));
+        sub(n.mats) && (n.mats = go(n.mats));
+      }
+    });
+  }
   mk(): number {
     return this.ns.push({ up: this.ns.length, kids: new Map(), esc: false,
       read: false, kid: false, ctrs: [], mats: [] }) - 1;
@@ -1467,8 +1497,8 @@ class Flows {
         nx.esc ||= ny.esc;
         nx.read ||= ny.read;
         nx.kid ||= ny.kid;
-        nx.ctrs.push(...ny.ctrs);
-        nx.mats.push(...ny.mats);
+        ny.ctrs.length > 0 && nx.ctrs.push(new FSub(ny.ctrs));
+        ny.mats.length > 0 && nx.mats.push(new FSub(ny.mats));
         for (const [k, c] of ny.kids) {
           const d = nx.kids.get(k);
           d === undefined ? nx.kids.set(k, c) : todo.push([d, c]);
@@ -1626,6 +1656,7 @@ function flow_analyse(defs: Name[], es: Map<Name, any>) {
       skel(d, tld.e, doms(d).map((_, j) => param(d, j)), [], ret(d));
     }
   }
+  F.flat();
   return { F, param, ret, calls, doms };
 }
 
