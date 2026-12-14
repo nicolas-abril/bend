@@ -3596,6 +3596,13 @@ using namespace metal;
 #endif
 #endif
 #define FAR static __attribute__((noinline))
+// A Metal call to a long function costs its caller's live registers: the
+// drop is inline there.
+#ifdef __METAL_VERSION__
+#define DROP __attribute__((always_inline)) INLINE
+#else
+#define DROP FAR
+#endif
 
 // The device inlines a spin once per caller, so a long one is a call there.
 // The host lets clang decide, but for a long F32 loop (emit_native).
@@ -4286,7 +4293,7 @@ INLINE u64 term_peek(DEV u64* H, Term t) {
 #define PK_WORDS 0
 #define PK_UTF8  1
 
-FAR void term_drop(Env e, Term t);
+DROP void term_drop(Env e, Term t);
 
 INLINE bool pk_tag(Term t) {
   u64 g = term_tag(t);
@@ -4593,7 +4600,7 @@ INLINE u32 blk_span(Term t) {
 
 // A node is freed before its last live child, its spine swapped last. An end
 // over 255 goes in its trivial last cell.
-FAR void term_drop(Env e, Term t) {
+DROP void term_drop(Env e, Term t) {
   DEV u64* H = e.mem;
   u64  cur = 0;
   Term c0  = 0;
