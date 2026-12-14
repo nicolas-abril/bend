@@ -2875,7 +2875,7 @@ function cf_book(roots: Name[]): void {
     }
     seen.add(k);
     const h = FL.funs.get(k)?.h ?? FL.cfh.get(k);
-    const e0 = h ? Bend.term_lower(h) : tld.e;
+    const e0 = h ? FL.lows.get(h) ?? Bend.term_lower(h) : tld.e;
     const e = cf_walk(e0);
     if (e !== e0) {
       FL.funs.has(k) ? fun_of(k).h = Bend.term_higher(e)
@@ -3232,6 +3232,10 @@ function clo_book(roots: Name[]): void {
     const e = clo_walk(c, f.h!, 0, tld.T, true);
     if (c.hit) {
       f.h = Bend.term_higher(e);
+    } else {
+      // a walk that copied nothing built term_lower(f.h), case by case:
+      // cf_book's, if the body is still this one
+      FL.lows.set(f.h!, e);
     }
     clo_refs(e, todo);
   }
@@ -4814,6 +4818,7 @@ function file_new(book: Bend.Book, js: boolean) {
     book,
     js,
     bangs: new Set<Name>(),
+    lows: new WeakMap<HTerm, Bend.LTerm>(),
     lms: new WeakMap<HTerm, boolean>(),
     sites: new Map<Name, number>(),
     // the def of each site of a def (the closure pass's copies of one def
