@@ -83,7 +83,10 @@ type Intr = { C?: string | string[] | null; JS?: string };
 type Dom = [Bend.Quant, Name, HTerm];
 
 type Unit = { name: string; segs: Seg[]; n: number; lent: Set<string>;
-  lends: [string, string][]; clos: Set<string>; emit: () => void };
+  lends: [string, string][]; clos: Set<string>; emit: () => void;
+  miss?: Map<Has, Set<string>> };
+
+type Has = { has(k: string): boolean };
 
 type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 
@@ -1161,9 +1164,8 @@ function file_new(book: Bend.Book, js: boolean) {
     taken: new Set("FID_EXIT FID_ENTER FID_T CID_T $pc".split(" ")),
     locals: new Map<string, Name>(),
     names: new Map<number, string>(),
-    facts: new Set<string>(),
+    facts: new Set<string>(js ? ["deep "] : []),
     heat: new Set<string>(),
-    deep: js,
     when: new Map<string, (() => void)[]>(),
     units: new Map<string, Unit>(),
     unit: null as Unit | null,
@@ -1260,7 +1262,21 @@ function file_book(roots: Name[]): void {
 }
 
 function fact(kind: string, k = ""): boolean {
-  return FL.facts.has(kind + " " + k);
+  return has(FL.facts, kind + " " + k);
+}
+
+// Whether s has k: a unit that finds k missing keeps it, as c_units emits a
+// unit again only once something it found missing is there.
+function has(s: Has, k: string): boolean {
+  const got = s.has(k);
+  const m = got ? undefined : FL.unit?.miss;
+  const ks = m?.get(s);
+  if (ks) {
+    ks.add(k);
+  } else if (m) {
+    m.set(s, new Set([k]));
+  }
+  return got;
 }
 
 function fact_add(kind: string, k = ""): boolean {
@@ -1717,7 +1733,7 @@ function unit_emit(u: Unit): void {
   FL.deeps.clear();
   FL.spent.clear();
   FL.unit = Object.assign(u, { segs: [], n: 0, lent: new Set(), lends: [],
-    clos: new Set() });
+    clos: new Set(), miss: new Map() });
   u.emit();
   FL.unit = null;
 }
@@ -1987,7 +2003,7 @@ function emit_hold(sc: Scope, exprs: string[], k: string,
 }
 
 function emit_alias(sc: Scope, e: string, k: string, kd?: Kind): string {
-  return FL.locals.has(e) ? e : emit_hold(sc, [e], k, kd && [kd])[0];
+  return has(FL.locals, e) ? e : emit_hold(sc, [e], k, kd && [kd])[0];
 }
 
 function emit_task(sc: Scope, fid: string, rem: number, words: string[],
@@ -2301,7 +2317,7 @@ function far_call(t: HTerm): boolean {
 // settle (c_units), so it is not tried again in every round.
 function emit_deep(sc: Scope, x: HTerm): HTerm | null {
   const k = term_spine(x).k;
-  if (!FL.deep || !far_call(x) || FL.spent.has(k!)
+  if (!far_call(x) || !fact("deep") || FL.spent.has(k!)
     || !term_spine(x).args.some((a) => term_const(emit_fold(sc, a) ?? a))) {
     return null;
   }
@@ -2820,7 +2836,10 @@ function c_units(): Unit[] {
   let was;
   do {
     was = FL.facts.size;
-    FL.units.forEach(unit_emit);
+    // a unit whose facts (and locals) found missing are all still missing
+    // would come out the same: it keeps its segments, lent and lends
+    FL.units.forEach((u) => (!u.miss || [...u.miss].some(([s, ks]) =>
+      [...ks].some((k) => s.has(k)))) && unit_emit(u));
     const us = [...FL.units.values()];
     const lent = graph_close(new Set(us.flatMap((u) => [...u.lent])),
       us.flatMap((u) => u.lends.map(([at, r]) => [r, at])));
@@ -2828,12 +2847,10 @@ function c_units(): Unit[] {
       brw_of(k).forEach((b, i) => b && !lent.has(arg_key(k, i))
         && fact_add("own", arg_key(k, i)));
     }
-    // statement unfolds start in the second round, once the first has
-    // found most facts (one more round with them reaches the fixed point)
-    if (!FL.deep) {
-      FL.deep = true;
-      was = -1;
-    }
+    // statement unfolds start in the second round (the fact deep), once the
+    // first has found most facts: one more round with them reaches the
+    // fixed point
+    fact_add("deep");
   } while (was !== FL.facts.size);
   return [...FL.units.values()];
 }
