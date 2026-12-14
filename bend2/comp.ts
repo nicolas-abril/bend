@@ -2881,12 +2881,13 @@ function cf_book(roots: Name[]): void {
     seen.add(k);
     const h = FL.funs.get(k)?.h ?? FL.cfh.get(k);
     const e0 = h ? cf_lower(h) : tld.e;
-    const e = cf_walk(e0);
+    // a body that names no def a call could run is not walked
+    const e = clo_names(e0).some(cf_def) ? cf_walk(e0) : e0;
     if (e !== e0) {
       FL.funs.has(k) ? fun_of(k).h = Bend.term_higher(e)
         : FL.cfh.set(k, Bend.term_higher(e));
     }
-    clo_refs(e, todo);
+    todo.push(...clo_names(e));
   }
 }
 
@@ -2947,9 +2948,15 @@ function cf_spine(t: any): { k: Name; xs: any[] } | null {
   for (; s.$ === "Ann" || s.$ === "App"; s = s.$ === "Ann" ? s.x : s.f) {
     s.$ === "App" && xs.unshift(s.x);
   }
-  const d = s.$ === "Ref" && !s.b ? tld_of(s.k) : undefined;
-  return d && done_live(d) && !def_foreign(d) && !(s.k in FL.made)
-    && !d.u && d.x === 0 && xs.length === d.n ? { k: s.k, xs } : null;
+  const d = s.$ === "Ref" && !s.b && cf_def(s.k);
+  return d && xs.length === d.n ? { k: s.k, xs } : null;
+}
+
+// k, if a call of it may run at compile time
+function cf_def(k: Name): Bend.Def | null {
+  const d = tld_of(k);
+  return done_live(d) && !def_foreign(d) && !(k in FL.made) && !d.u
+    && d.x === 0 ? d : null;
 }
 
 // A body as term_lower gives it, built once per body (clo_book's walk
@@ -3245,7 +3252,7 @@ function clo_book(roots: Name[]): void {
     const strip = (t: any): any => t.$ === "Ann" ? strip(t.x) : t;
     if (tld.e && !lt_any(tld.e, (t) => t.$ === "App"
       && (strip(t.f).$ === "Lam" || "Lam Lit Ctr".includes(strip(t.x).$)))) {
-      clo_refs(tld.e, todo);
+      todo.push(...clo_names(tld.e));
       continue;
     }
     const c: CloDef = { d: k, env: [], hit: false };
@@ -3257,14 +3264,21 @@ function clo_book(roots: Name[]): void {
       // cf_book's, if the body is still this one
       FL.lows.set(f.h!, e);
     }
-    clo_refs(e, todo);
+    todo.push(...clo_names(e));
   }
 }
 
-// Pushes the Ref names of an LTerm, types included, as a walk of every node
+// The Ref names of an LTerm, types included, as a walk of every node
 // pushing each Ref would leave them to pops: each name once, ordered by its
 // last occurrence. The walk runs backwards and passes a shared node once.
-function clo_refs(t: any, todo: Name[]): void {
+// Kept with the term: clo_book and cf_book each ask of most bodies.
+const CLO_NAMES = new WeakMap<object, Name[]>();
+
+function clo_names(t: any): Name[] {
+  const was = CLO_NAMES.get(t);
+  if (was) {
+    return was;
+  }
   const seen = new Set<object>();
   const ks = new Set<Name>();
   const go = (t: any): void => {
@@ -3284,7 +3298,9 @@ function clo_refs(t: any, todo: Name[]): void {
     }
   };
   go(t);
-  todo.push(...[...ks].reverse());
+  const out = [...ks].reverse();
+  CLO_NAMES.set(t, out);
+  return out;
 }
 
 // Every node of an LTerm, types included.
