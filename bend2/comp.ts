@@ -142,7 +142,10 @@ type Dom = [Bend.Quant, Name, HTerm];
 type Unit = { name: string; segs: Seg[]; n: number; lent: Set<string>;
   arrs: Map<string, string[]>; places: Map<string, string[]>;
   lends: [string, string][]; clos: Set<string>; emit: () => void;
-  brd: Set<Name>; kept: boolean; cands: Cand[] };
+  brd: Set<Name>; kept: boolean; cands: Cand[];
+  miss?: Map<Has, Set<string>>; amiss: Set<string> };
+
+type Has = { has(k: string): boolean };
 
 type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 
@@ -1863,7 +1866,7 @@ function arr_event(sc: Scope, ws: string[], vs: Val[] = [],
   const hit = ws.flatMap((w) => FL.unit!.arrs.get(w) ?? []);
   if (hit.length > 0) {
     [...vs, ...[...sc.uses.values()].map((b) => b.val)].forEach((v) =>
-      v.rs.forEach((r) => r !== null && FL.slots.has(r)
+      v.rs.forEach((r) => r !== null && has(FL.slots, r)
         && fact_add("own", r)));
     if (all) {
       hit.forEach((r) => fact_add("own", r));
@@ -1896,7 +1899,7 @@ function ret_root(k: Name, vs: Val[]): (string | null)[] {
   const i = ret_at(k);
   const at = i < 0 ? null : vs[i].rs[0];
   // a root that holds for the whole def: a parameter's, or a guarded read's
-  const r = at !== null && (FL.slots.has(at)
+  const r = at !== null && (has(FL.slots, at)
     || at.startsWith(unit_def() + "~")) ? at : null;
   if (i >= 0 && r === null) {
     fact_add("own", arg_key(k, i));
@@ -2122,6 +2125,8 @@ const SV_BAIL = {};
 // the matches the walk builds applied to a value, which the emitter takes
 // in place (a source match applied in place compiles as before)
 const SV_CASES = new WeakSet<HTerm>();
+
+const SEERS = new WeakMap<object, Has>();
 
 function sv_try<T>(f: () => T, or: T): T {
   try {
@@ -4855,7 +4860,7 @@ function file_new(book: Bend.Book, js: boolean) {
     taken: new Set("FID_EXIT FID_ENTER FID_T CID_T $pc".split(" ")),
     locals: new Map<string, Name>(),
     names: new Map<number, string>(),
-    facts: new Set<string>(),
+    facts: new Set<string>(js ? ["deep "] : []),
     thaws: new Set<Name>(),
     slots: new Set<string>(),
     probe: false,
@@ -4865,7 +4870,6 @@ function file_new(book: Bend.Book, js: boolean) {
     ix: null as Ix | null,
     nv: null as NvBook | null,
     heat: new Set<string>(),
-    deep: js,
     when: new Map<string, (() => void)[]>(),
     units: new Map<string, Unit>(),
     // natives emitted once (ptd), what each allocates (alc: a heuristic,
@@ -4877,7 +4881,6 @@ function file_new(book: Bend.Book, js: boolean) {
     npts: new Set<string>(),
     alcs: new Set<string>(),
     alcby: new Map<string, Set<string>>(),
-    amiss: new Set<string>(),
     sps: new Map<string, number>(),
     unit: null as Unit | null,
     tabs: new Map<string, number>(),
@@ -5018,7 +5021,34 @@ function file_book(roots: Name[]): void {
 }
 
 function fact(kind: string, k = ""): boolean {
-  return FL.facts.has(kind + " " + k);
+  return has(FL.facts, kind + " " + k);
+}
+
+// Whether s has k: a unit that finds k missing keeps it, as c_units emits a
+// unit again only once something it found missing is there.
+function has(s: Has, k: string): boolean {
+  const got = s.has(k);
+  const m = got ? undefined : FL.unit?.miss;
+  const ks = m?.get(s);
+  if (ks) {
+    ks.add(k);
+  } else if (m) {
+    m.set(s, new Set([k]));
+  }
+  return got;
+}
+
+// The value at k in m (shown as JSON) as a unit leaves or reads it: once
+// another unit changes it, the unit is emitted again.
+function seen<T>(m: Map<Name, T>, k: Name): T | undefined {
+  const show = (v: unknown) => String(JSON.stringify(v, (_, x) =>
+    x instanceof Set || x instanceof Map ? [...x] : x));
+  const s = memo(SEERS, m, () => ({ has: (x: string) => {
+    const i = x.indexOf("\n");
+    return show(m.get(x.slice(0, i))) !== x.slice(i + 1);
+  } }));
+  has(s, k + "\n" + show(m.get(k)));
+  return m.get(k);
 }
 
 function fact_add(kind: string, k = ""): boolean {
@@ -5148,10 +5178,10 @@ function spare_free(sc: Scope, s: Spare): void {
 function spare_cand(sc: Scope, k: Name, name: string, lend: boolean[],
   ws: string[]): Cand | null {
   const at = FL.js || loop_of(k).length > 0 ? -1 : sc.spares.findIndex((s) =>
-    !s.cand && FL.alcs.has(name + " " + s.cls));
+    !s.cand && has(FL.alcs, name + " " + s.cls));
   if (at < 0) {
     FL.js || loop_of(k).length > 0 || sc.spares.forEach((s) =>
-      s.cand || FL.amiss.add(name + " " + s.cls));
+      s.cand || FL.unit!.amiss.add(name + " " + s.cls));
     return null;
   }
   const s = sc.spares[at];
@@ -5725,8 +5755,9 @@ function unit_emit(u: Unit): void {
   FL.deeps.clear();
   FL.spent.clear();
   FL.unit = Object.assign(u, { segs: [], n: 0, lent: new Set(), lends: [],
-    arrs: new Map(), places: new Map(),
-    clos: new Set(), brd: new Set<Name>(), kept: false, cands: [] });
+    arrs: new Map(), places: new Map(), clos: new Set(),
+    brd: new Set<Name>(), kept: false, cands: [], miss: new Map(),
+    amiss: new Set() });
   u.emit();
   spare_settle(u);
   FL.unit = null;
@@ -6026,7 +6057,7 @@ function emit_hold(sc: Scope, exprs: string[], k: string,
 }
 
 function emit_alias(sc: Scope, e: string, k: string, kd?: Kind): string {
-  return FL.locals.has(e) ? e : emit_hold(sc, [e], k, kd && [kd])[0];
+  return has(FL.locals, e) ? e : emit_hold(sc, [e], k, kd && [kd])[0];
 }
 
 function emit_task(sc: Scope, fid: string, rem: number, words: string[],
@@ -6168,7 +6199,7 @@ function inl_q(sc: Scope, m: Spine): boolean {
     const x = term_strip(a);
     const g = term_spine(x);
     return x.$ === "Var" ? sc.uses.get(probe_of(x))?.val.rs.some((r) =>
-      r !== null && FL.slots.has(r))
+      r !== null && has(FL.slots, r))
       : g.t.$ === "Ref" && /^Array\.get/.test(g.t.k)
         && lay_el(g.all[0]).ks.includes("box");
   });
@@ -6273,9 +6304,10 @@ function emit_spin(sc: Scope, ck: Spine): Val {
     // a result word the callee returns as its parameter word i, unchanged on
     // every path, is the argument's own local
     ret.ks.forEach((kd, j) => {
-      const key = name + " " + j, i = FL.pts.get(key) ?? -1;
+      const key = name + " " + j;
+      const i = has(FL.pts, key) ? FL.pts.get(key)! : -1;
       if (!FL.js && kd !== "box" && i >= 0 && ks[i] === kd
-        && FL.ptd.has(name) && !FL.npts.has(key) && FL.locals.has(ws[i])) {
+        && has(FL.ptd, name) && !has(FL.npts, key) && has(FL.locals, ws[i])) {
         out.ws[j] = ws[i];
       }
     });
@@ -6307,7 +6339,7 @@ function emit_spin(sc: Scope, ck: Spine): Val {
     // (quickhull's leaf loop ran 1.5% more instructions otherwise; a call
     // that is not a loop keeps the reads where clang sinks them)
     if (loop_of(k).length > 0) {
-      file_push(sc, ...xs.filter((w) => FL.grpw.has(w)).map((w) =>
+      file_push(sc, ...xs.filter((w) => has(FL.grpw, w)).map((w) =>
         `GRP_KEEP(${w});`));
     }
     emit_lanes(sc, k, ws, ls, o);
@@ -6547,7 +6579,7 @@ function inner_of(): Set<Name> {
 // The index of a native's countdown: a Nat every self-jump passes the
 // predecessor of, whose zero row holds every result.
 function cnt_of(k: Name): number {
-  return FL.cnts.get(k)?.indexOf(2) ?? -1;
+  return seen(FL.cnts, k)?.indexOf(2) ?? -1;
 }
 
 // The countdown loop a call to k runs last: k itself, or the one def every
@@ -6579,7 +6611,7 @@ function lane_to(k: Name): Name | null {
 function emit_lanes(sc: Scope, k: Name, ws: string[], ls: string[],
   o: string): void {
   const seg = sc.seg;
-  const st = FL.cnts.get(seg.def) ?? [];
+  const st = seen(FL.cnts, seg.def) ?? [];
   const p = seg.params[st.indexOf(2)];
   const b = FL.js || !seg.native || seg.lane || sc.def !== seg.def
     || seg.tab !== 1 || !sc.nz?.includes(p) ? null : lane_to(k);
@@ -6909,7 +6941,7 @@ function emit_native(sc: Scope, k: Name, to?: Name,
       return seg;
     };
     // a lane variant makes no self call: its forms are its spin's
-    const ix: Ix = FL.ix = { forms: new Map(to ? FL.forms.get(k) : []),
+    const ix: Ix = FL.ix = { forms: new Map(to ? seen(FL.forms, k) : []),
       roles: null, info: new Map(), conds: [], tmps: new Map(),
       exs: new Map(), outs: new Map(), inl: 0, seen: false, lanes: [] };
     const first = go();
@@ -6928,7 +6960,7 @@ function emit_native(sc: Scope, k: Name, to?: Name,
       pass();
     }
     let bare = (seg.spin || to) && !FL.js && ix_roles(ix, seg) ? pass() : seg;
-    seg.spin && FL.forms.set(k, ix.forms);
+    seg.spin && seen(FL.forms.set(k, ix.forms), k);
     // a loop that writes and reads two arrays or more (a block never
     // moves, shared or not) emits its mask-free copy once more, each array
     // of words through its own base: clang tells one base's cells from
@@ -7012,7 +7044,7 @@ function emit_native(sc: Scope, k: Name, to?: Name,
     if (to) {
       far && fact_add("lane", k);
     } else if (seg.spin && st.includes(2) || FL.cnts.has(k)) {
-      FL.cnts.set(k, seg.spin ? st : []);
+      seen(FL.cnts.set(k, seg.spin ? st : []), k);
       fact_add("cnt", k + " " + st);
     }
   }));
@@ -7029,7 +7061,7 @@ function place_take(sc: Scope, [a, i, v]: HTerm[]): boolean {
   const got = [...sc.uses].filter(([p, b]) => b.val.rs.some((r) => {
     const pl = r === null ? undefined : FL.unit!.places.get(r);
     return pl !== undefined && pl[0] === at[0] && pl[1] === at[1]
-      && FL.locals.has(pl[1]) && b.val.ws.includes(pl[2])
+      && has(FL.locals, pl[1]) && b.val.ws.includes(pl[2])
       && FL.unit!.arrs.get(pl[0])!.every((q) =>
         FL.unit!.places.get(q)?.[2] === pl[2]);
   }) && rest_use([v], p) >= b.n && rest_use(sc.rest, p) === 0);
@@ -8293,8 +8325,8 @@ function far_call(t: HTerm): boolean {
 // settle (c_units), so it is not tried again in every round.
 function emit_deep(sc: Scope, x: HTerm): HTerm | null {
   const k = term_spine(x).k;
-  if (!FL.deep || !far_call(x) || FL.spent.has(k!) || !term_spine(x).args.some((a) =>
-    term_const(emit_fold(sc, a) ?? a))) {
+  if (!far_call(x) || !fact("deep") || FL.spent.has(k!)
+    || !term_spine(x).args.some((a) => term_const(emit_fold(sc, a) ?? a))) {
     return null;
   }
   // its far calls are bound first and held across the rest: a recursion on
@@ -9475,6 +9507,8 @@ function c_units(): Unit[] {
   FL.probe = true;
   FL.units.forEach((u) => ret_can(u.name) && unit_emit(u));
   FL.probe = false;
+  // the probe's units are emitted again
+  FL.units.forEach((u) => delete u.miss);
   FL.cand.forEach((rs, k) => {
     const i = Number([...rs][0].slice(k.length + 1));
     if (rs.size === 1 && [...rs][0] === arg_key(k, i)
@@ -9485,8 +9519,10 @@ function c_units(): Unit[] {
   let was;
   do {
     was = FL.facts.size;
-    FL.amiss.clear();
-    FL.units.forEach(unit_emit);
+    // a unit whose reads (has) all answer as they did would come out the
+    // same: it keeps its segments, lent, lends and misses
+    FL.units.forEach((u) => (!u.miss || [...u.miss].some(([s, ks]) =>
+      [...ks].some((k) => s.has(k)))) && unit_emit(u));
     const us = [...FL.units.values()];
     // a def and its copy (grp_defs) share their body, so a parameter one
     // of them is lent is lent to both
@@ -9498,16 +9534,14 @@ function c_units(): Unit[] {
       brw_of(k).forEach((b, i) => b && !lent.has(arg_key(k, i))
         && fact_add("own", arg_key(k, i)));
     }
-    // statement unfolds start in the second round, once the first has
-    // found most facts (one more round with them reaches the fixed point)
-    if (!FL.deep) {
-      FL.deep = true;
-      was = -1;
-    }
     // a call offered no spare of a class its callee allocates
-    if ([...FL.amiss].some((k) => FL.alcs.has(k))) {
+    if (us.some((u) => [...u.amiss].some((k) => FL.alcs.has(k)))) {
       was = -1;
     }
+    // statement unfolds start in the second round (the fact deep), once the
+    // first has found most facts: one more round with them reaches the
+    // fixed point
+    fact_add("deep");
   } while (was !== FL.facts.size);
   return [...FL.units.values()];
 }
