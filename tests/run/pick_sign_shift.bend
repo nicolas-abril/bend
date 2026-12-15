@@ -1,8 +1,9 @@
 # Picks on a word's sign and range, which clang folds only once inlining
 # shows their operands: I32.asr's pick of ~(~a >> n) and a >> n on a's sign
 # (one ashr when n is known, as in mult_r), GSM_ADD's saturating add (a pick
-# of a pick and a word), and a clamp of three arms; over shifts 0 to 63 and
-# words of either sign, in a loop
+# of a pick and a word), a clamp of three arms, and lift's stim: an or of
+# picks between a word and 0 (literal arms stay a ternary); over shifts 0 to
+# 63 and words of either sign, in a loop
 import Base
 
 type Band is Data:
@@ -41,6 +42,12 @@ def clamp(b: Band, +x: U32) -> U32:
     case Mid{}:
       x
 
+def stim(+g: U32) -> U32:
+  +b = Bool.pick(U32, U32.is_lt((g .&. 7 : U32), 2), U32.shln(16, U32.to_nat(((g >> 3n) % 5 : U32))), 0)
+  +l = Bool.pick(U32, U32.is_eq(((g >> 12n) .&. 7 : U32), 0), 8, 0)
+  +t = Bool.pick(U32, U32.is_eq(((g >> 16n) .&. 63 : U32), 0), 2, 0)
+  (b .|. l .|. t : U32)
+
 def go(n: Nat, +x: U32, +h: U32) -> U32:
   match n:
     case 0n:
@@ -52,9 +59,9 @@ def go(n: Nat, +x: U32, +h: U32) -> U32:
       +s = sat_add(mult_r(a, b), (b >> 16n : U32))
       +t = I32.asr(b, U32.to_nat((y >> 26n : U32)))
       +c = clamp(band((y >> 15n : U32)), (y >> 15n : U32))
-      go(p, y, (h * 31 + s + t + c : U32))
+      go(p, y, (h * 31 + s + t + c + stim(y) : U32))
 
 def main() -> IO(Unit):
   IO.print(U32.show(go(200000n, 1, 0)))
 
-#|917932764
+#|2245688670
