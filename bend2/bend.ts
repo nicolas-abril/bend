@@ -335,7 +335,7 @@ export type Body  = Match | Local | LTerm
 
 // Parser
 export type File  = { str: string; ns: string; al: Record<Name, Name>; };
-export type Parse = File & { book: Book; dir: string; pos: number; stk: number[][]; idx: Map<Name, number[]>; frs: number; ann: Set<number>; };
+export type Parse = File & { book: Book; dir: string; pos: number; stk: number[][]; idx: Map<Name, number[]>; frs: number; ann: Set<number>; lazy?: Bool; };
 export type Span  = { file: File; beg: number; end: number; };
 
 // Machine
@@ -1030,7 +1030,7 @@ export async function book_load(book: Book, file: string, ns: string, seen: Map<
     await book_load(book, got, sub, seen, sp, top);
   }
   const n0 = book.order.length;
-  parse_book(book, dir, body.join("\n"), ns, al);
+  parse_book(book, dir, body.join("\n"), ns, al, real === BASE_BEND && spn !== undefined);
   if (real === BASE_BEND) {
     for (const k of book.order.slice(n0)) {
       book.tlds[k].b = true;
@@ -2585,14 +2585,61 @@ export function parse_def(p: Parse, u: Bool): void {
     }
   } else {
     const vars = tele.map((cell): PVar => ({ $: "PVar", k: cell[1], i: cell[2], q: Lone(), s: cell[4] }));
-    def.w = term_lower(term_higher(body_flatten(parse_body(p), vars, () => p.frs++)));
-    def.v = term_higher(def.w);
+    const body = (p: Parse) => term_lower(term_higher(body_flatten(parse_body(p), vars, () => p.frs++)));
+    if (p.lazy) {
+      parse_later(p, def, tele, body);
+    } else {
+      def.w = body(p);
+      def.v = term_higher(def.w);
+    }
   }
   book.order.push(k);
 }
 
-export function parse_book(book: Book, dir: string, src: string, ns: string, al: Record<Name, Name>): void {
-  const p: Parse = { book, dir, str: src, pos: 0, stk: [], idx: new Map(), frs: 0, ann: new Set(), ns, al };
+// A def of an imported base parses its body when first read: the body runs
+// to the next top-level item, and is parsed then with its parameters in
+// scope, as it would have been here.
+export const LAZY_V = new WeakSet<Def>();
+
+function parse_later(p: Parse, def: Def, tele: Array<[Quant, Name, number, LTerm, Span]>, body: (p: Parse) => LTerm): void {
+  const at  = p.pos;
+  const top = /\n(?=(?:def|type|law|@unsafe)\b)/g;
+  top.lastIndex = at;
+  const nl  = top.exec(p.str);
+  const end = nl === null ? p.str.length : nl.index + 1;
+  const frs = p.frs;
+  const ann = new Set(p.ann);
+  p.pos = end;
+  const put = (f: "v" | "w", x: unknown) => Object.defineProperty(def, f, { value: x, writable: true, enumerable: true, configurable: true });
+  const force = () => {
+    put("v", null);
+    put("w", undefined);
+    const q: Parse = { ...p, pos: at, stk: [], idx: new Map(), frs, ann, lazy: false };
+    for (const cell of tele) {
+      cell[1] !== "_" && parse_push(q, cell[1], cell[2]);
+    }
+    const w = body(q);
+    parse_skip(q);
+    if (q.pos !== end && q.pos !== p.str.length) {
+      throw new Error("bend: a base body parsed past its end (" + String(q.pos) + " != " + String(end) + ")");
+    }
+    put("w", w);
+    put("v", term_higher(w));
+  };
+  LAZY_V.add(def);
+  for (const f of ["v", "w"] as const) {
+    Object.defineProperty(def, f, { enumerable: true, configurable: true, set: (x) => {
+      force();
+      put(f, x);
+    }, get: () => {
+      force();
+      return def[f];
+    } });
+  }
+}
+
+export function parse_book(book: Book, dir: string, src: string, ns: string, al: Record<Name, Name>, lazy = false): void {
+  const p: Parse = { book, dir, str: src, pos: 0, stk: [], idx: new Map(), frs: 0, ann: new Set(), ns, al, lazy };
   while (true) {
     parse_skip(p);
     if (p.pos >= p.str.length) {
@@ -4120,6 +4167,30 @@ export function def_inst(book: Book, lhs: LHS, tm: Extract<HTerm, { $: "Ref" }>,
 
 // Valid
 // =====
+
+// t declared, bodiless (a deferred body stays unparsed)
+function def_decl(t: Def): Def {
+  const d = Object.defineProperties({}, Object.getOwnPropertyDescriptors(t)) as Def;
+  return Object.defineProperty(d, "v", { value: null, writable: true, enumerable: true, configurable: true });
+}
+
+// k's checked term, checked when first read, against the book as its turn
+// in the order saw it: k and every def after it declared, bodiless.
+function base_lazy(book: Book, k: Name, tld: Def, at: number[], last: Map<Name, number>, decl: Record<Name, TLD>): void {
+  const fin = at[at.length - 1];
+  const set = (e: LTerm | undefined) => Object.defineProperty(tld, "e", { value: e, writable: true, enumerable: true, configurable: true });
+  Object.defineProperty(tld, "e", { enumerable: true, configurable: true, set, get: () => {
+    set(undefined);
+    const view = (i: number): Book => ({ ...book, tlds: new Proxy(book.tlds, { get: (o, j) =>
+      typeof j === "string" && (last.get(j) ?? -1) >= i && decl[j]?.$ === "Def" ? decl[j] : o[j as Name] }) });
+    for (const i of at) {
+      term_check(view(i), { t: Ref(k), n: 0, def: k, qs: [], u: tld.u }, tld.T, None(), Typ(Qua(Lone())), ctx_nil(), 0);
+    }
+    const e = def_check(view(fin), k, tld);
+    set(e);
+    return e;
+  } });
+}
 // book_valid throws the first Err (its first done entries are taken
 // as validated: a harness resumes past a seeded base); an order entry
 // is an event. every def declares (bodiless) up front and defines at
@@ -4152,14 +4223,30 @@ export function book_valid(book: Book, done: number = 0): void {
     last.set(book.order[i], i);
   }
   book.tlds = Object.create(null);
+  const decl: Record<Name, TLD> = Object.create(null);
   for (const k in tlds) {
     const t = tlds[k];
-    book.tlds[k] = last.has(k) && t.$ === "Def" ? { ...t, v: null } : t;
+    book.tlds[k] = decl[k] = last.has(k) && t.$ === "Def" ? def_decl(t) : t;
   }
+  // a base entry of a book that is not base alone checks when a reader first
+  // asks for its checked term (base_check), not in order: a build reads the
+  // defs it reaches, and base checks whole on its own
+  const lazy = book.order.slice(done).some((k) => tlds[k].b !== true);
+  const tops = new Map<Name, number[]>();
   for (let i = 0; i < book.order.length; i++) {
     const k   = book.order[i];
     const tld = tlds[k];
     const fin = last.get(k) === i;
+    if (lazy && i >= done && tld.b === true) {
+      if (tld.$ === "Def") {
+        tops.set(k, [...tops.get(k) ?? [], i]);
+        fin && (LAZY_V.has(tld) || tld.v !== null) && base_lazy(book, k, tld, tops.get(k)!, last, decl);
+      }
+      if (fin) {
+        book.tlds[k] = tld;
+      }
+      continue;
+    }
     if (tld.$ === "ADT") {
       if (i >= done) {
         term_check(book, { t: Ref(k), n: 0, def: k, qs: [] }, tld.T, None(), Typ(Qua(Lone())), ctx_nil(), 0);
