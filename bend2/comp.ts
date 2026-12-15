@@ -6693,7 +6693,7 @@ function emit_spin(sc: Scope, ck: Spine): Val {
       - [...new Set([k, ...loop_of(k)])].reduce((n, d) =>
         n + (FL.sites.get(d + " " + k) ?? 0), 0) === 1
       && FL.grpof.has(tld_name(sc.seg.def)) ? "HOT "
-      // ix_cap leaves these out: clang inlined them before, one site each
+      // hot_cap and ix_cap count none of these: clang inlined them before
       : FL.sites.get(k) === 1 && !wide(k) && copied(sc.def)
       ? (FL.hot1.add(name), "HOT ") : "";
     // a loop that takes words read off a group is told nothing of where
@@ -6729,7 +6729,10 @@ function emit_spin(sc: Scope, ck: Spine): Val {
 // HOT_MAX, halved while the program's segments with theirs inlined pass
 // HOT_ALL lines. Copies add up across segments too: bend2-tar-demo's tar
 // grew to 986K lines on the integration (15 copies of a 4,236-line spin),
-// and clang took 175 s and 3.8 GB; at 4,096 it is 466K, as fast.
+// and clang took 175 s and 3.8 GB; at 4,096 it is 466K, as fast. A call HOT
+// by the one-site rule (copied) adds no copy and counts nothing: counted,
+// on the integration they halved tar's cap until deflate's match loop lost
+// its HOT calls (create 1.14x the time).
 function hot_cap(segs: Seg[]): void {
   const by = new Map(segs.map((s) => [s.fid, s]));
   const text = new Map(segs.map((s) => [s.fid, s.lines]));
@@ -6740,7 +6743,8 @@ function hot_cap(segs: Seg[]): void {
       let n = 0;
       s.lines = text.get(s.fid)!.map((x) => {
         const c = /^\s*HOT if \((\w+)\(/.exec(x)?.[1];
-        const k = c === undefined ? 0 : by.has(c) ? grow(by.get(c)!) : 0;
+        const k = c === undefined || FL.hot1.has(c) ? 0
+          : by.has(c) ? grow(by.get(c)!) : 0;
         const keep = n + k <= max;
         n += x.split("\n").length + (keep ? k : 0);
         return keep ? x : x.replace("HOT ", "");
