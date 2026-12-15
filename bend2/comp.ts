@@ -4885,6 +4885,7 @@ function file_new(book: Bend.Book, js: boolean) {
     inner: new Set<Name>(),
     nests: new Map<Name, number>(),
     bigs: new Map<Name, boolean>(),
+    copies: new Map<Name, boolean>(),
     made: Object.create(null) as Record<Name, Bend.Def>,
     cfk: new Map<string, Name | null>(),
     cffuel: CF_ALL,
@@ -6678,6 +6679,7 @@ function emit_spin(sc: Scope, ck: Spine): Val {
         && new Set(ds.map((d) => FL.clo_of.get(d)?.src ?? d)).size === 1
       || nest_of(k) === 1
       && (loop_of(sc.def).length > 0 || inner_of().has(sc.def))
+      || FL.sites.get(k) === 1 && copied(sc.def)
       || FL.sites.get(k)!
       - [...new Set([k, ...loop_of(k)])].reduce((n, d) =>
         n + (FL.sites.get(d + " " + k) ?? 0), 0) === 1
@@ -6910,6 +6912,19 @@ function nest_of(k: Name): number {
     term_any(fun_of(k).h!, (y) => (y.$ === "Ref" && (m |= y.k.startsWith("F32.")
       ? 2 : !intr_of(y.k) && flat_of(y.k) ? nest_of(y.k) : 0), false));
     return m;
+  });
+}
+
+// Whether HOT calls copy d: a def a loop reaches that loops or calls a loop
+// (nest_of), or the one site of a def a copy holds. clang inlines a spin into
+// its one caller; copies of that caller would leave it called out of line,
+// so its call is HOT too (hamming's make, inlined twice, called step and
+// then step.of out of line: 1.4x the instructions).
+function copied(d: Name): boolean {
+  return memo(FL.copies, d, () => {
+    FL.copies.set(d, false);
+    return inner_of().has(d) && (nest_of(d) === 1 || FL.sites.get(d) === 1
+      && [...FL.srcs].some(([c, xs]) => xs?.has(d) && copied(c)));
   });
 }
 
