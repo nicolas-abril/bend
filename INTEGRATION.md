@@ -511,13 +511,13 @@ Every fork PR whose head is in `opt/integration`, by area. Each is a draft on `m
 ### Calls, returns and spins
 - [#14](https://github.com/nicolas-abril/bend/pull/14) continuations with the same code are one segment, so a return through them has one target.
 - [#64](https://github.com/nicolas-abril/bend/pull/64) call returns: a call its callee answers at once runs the continuation in place; fork-free segments drop the seq test; answering arms copied where the jump they save is a call (replaces #19, #20, #45).
-- [#59](https://github.com/nicolas-abril/bend/pull/59) forced inlining: a loop's large or looping spin calls are HOT, as are the one-site calls in the spins they copy, under a growth cap; no HOT call copies a spin of over 96 words (replaces #13, #38, #40).
+- [#59](https://github.com/nicolas-abril/bend/pull/59) forced inlining: a loop's large or looping spin calls are HOT, as are the one-site calls in the spins they copy (which the growth cap and the ix cap do not count), under a growth cap; no HOT call copies a spin of over 96 words (replaces #13, #38, #40).
 - [#86](https://github.com/nicolas-abril/bend/pull/86) the segment bank leaves arm64's x9 to a pad, where Darwin's stack probe takes a frame's size: clang 21 builds a segment with a page-sized frame (debie).
 - [#17](https://github.com/nicolas-abril/bend/pull/17) a statement's call unfolds into a def that is not flat.
 - [#22](https://github.com/nicolas-abril/bend/pull/22) defs that tail-call each other in a cycle run as one loop.
 - [#36](https://github.com/nicolas-abril/bend/pull/36) parameters a cycle passes along unchanged go as one node.
 - [#18](https://github.com/nicolas-abril/bend/pull/18) a def whose tail adds calls to itself carries the sum in a parameter.
-- [#30](https://github.com/nicolas-abril/bend/pull/30) tail recursion modulo context: a constructor field filled by the call, and any associative op carried.
+- [#30](https://github.com/nicolas-abril/bend/pull/30) tail recursion modulo context: a constructor field filled by the call, and any associative op carried; a filter's step, and a hole behind a call that may drop nodes, keep their frames.
 - [#21](https://github.com/nicolas-abril/bend/pull/21) a call whose arguments a recursion never changes is computed once (this is the #2180 harness hoist; see "set apart").
 - [#25](https://github.com/nicolas-abril/bend/pull/25) a let of U32 operations moves below a non-tail call that does not read it.
 - [#53](https://github.com/nicolas-abril/bend/pull/53) one specializer: a call copies its callee for the lambdas and constants it passes (replaces #2, #31, #52).
@@ -532,7 +532,7 @@ Every fork PR whose head is in `opt/integration`, by area. Each is a draft on `m
 - [#69](https://github.com/nicolas-abril/bend/pull/69) a def that hands a parameter back borrows it (bendlang/bend#2073).
 - [#12](https://github.com/nicolas-abril/bend/pull/12) `term_drop` frees a node whose only box is its last field as it walks.
 - [#16](https://github.com/nicolas-abril/bend/pull/16) a host lane's chain count is kept less KEEP_WORDS, so a free tests its sign.
-- [#23](https://github.com/nicolas-abril/bend/pull/23) datatype nodes: an arm that re-forms its node keeps it whole; take and wrap inline; recursive drop; flat defs lent a box.
+- [#23](https://github.com/nicolas-abril/bend/pull/23) datatype nodes: an arm that re-forms its owned node keeps it whole (a lent one is rebuilt); take and wrap inline; recursive drop; flat defs lent a box.
 - [#67](https://github.com/nicolas-abril/bend/pull/67) frozen nodes and in-place field updates (replaces #55, #58).
 - [#78](https://github.com/nicolas-abril/bend/pull/78) seal a value when it is first shared, not when it is built.
 - [#77](https://github.com/nicolas-abril/bend/pull/77) `Array.clone` of a flat array copies with memcpy.
