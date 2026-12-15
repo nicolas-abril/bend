@@ -2321,19 +2321,22 @@ function emit_select(sc: Scope, x: Of<"Mat">, ty: HTerm | null,
   // as one ashr: 1.55x the instructions. A literal arm keeps the ternary,
   // which clang folds to arithmetic (lift's stim, b | l | t | d of picks
   // between a word and 0, ran 1.04x the instructions as branches), and so
-  // does an F32 (a float register). The branch puts the pick's own word
-  // (unless a test or an arm reads it): one line, as the ternary, for caps
-  // that count a function's lines; on the integration a temp and its copy
-  // per word took HOT off deflate's match loop (tar create 1.25x the time)
+  // does an F32 (a float register). The branch puts a local word of the
+  // pick itself (unless a test or an arm reads it), one line as the ternary:
+  // caps count a function's lines, and a temp and its copy per word took HOT
+  // off deflate's match loop on the integration (tar create 1.25x the time).
+  // A word of the result (o[j]) keeps a temp: clang holds a store per branch
+  // as blocks until late, and inlined awfy/json's vec_new less (1.21x)
   const rd = new Set([...lv.map(([c]) => c), ...outs.flatMap((o) => o.ws)]
-    .flatMap((r) => r.match(/\w+(?:\[\d+\])?/g) ?? []));
+    .flatMap((r) => r.match(/\w+/g) ?? []));
   const ws = lay.ks.map((kd, j) => {
     if (!fl[j] && !lits.some((l) => l[j])) {
-      const [t] = dst && !rd.has(dst.ws[j]) ? [dst.ws[j]]
-        : emit_hold(sc, ["0"], "k", [kd]);
-      file_push(sc, outs.map((o, i) => `${i === 0 ? "" : "} else "}${
-        i < outs.length - 1 ? `if (${lv[i][0]}) ` : ""}{ ${t} = ${o.ws[j]};`)
-        .join(" ") + " }");
+      const at = dst?.ws[j] ?? "";
+      const own = /^\w+$/.test(at) && !rd.has(at);
+      const t = own ? at : name_local(sc, "k");
+      file_push(sc, (own ? "" : `${lay_c(kd)} ${t} = 0; `) + outs.map((o, i) =>
+        `${i === 0 ? "" : "} else "}${i < outs.length - 1
+          ? `if (${lv[i][0]}) ` : ""}{ ${t} = ${o.ws[j]};`).join(" ") + " }");
       return t;
     }
     const w = (o: Val) => fl[j] ? `f32_unbox(${o.ws[j]})` : o.ws[j];
