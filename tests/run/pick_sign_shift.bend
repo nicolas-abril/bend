@@ -2,8 +2,9 @@
 # shows their operands: I32.asr's pick of ~(~a >> n) and a >> n on a's sign
 # (one ashr when n is known, as in mult_r), GSM_ADD's saturating add (a pick
 # of a pick and a word), a clamp of three arms, and lift's stim: an or of
-# picks between a word and 0 (literal arms stay a ternary); over shifts 0 to
-# 63 and words of either sign, in a loop
+# picks between a word and 0 (literal arms stay a ternary), and an order of
+# two words (a pick of two words, each branch put in the pick's own word);
+# over shifts 0 to 63 and words of either sign, in a loop
 import Base
 
 type Band is Data:
@@ -48,6 +49,13 @@ def stim(+g: U32) -> U32:
   +t = Bool.pick(U32, U32.is_eq(((g >> 16n) .&. 63 : U32), 0), 2, 0)
   (b .|. l .|. t : U32)
 
+def order(+a: U32, +b: U32) -> U32 & U32:
+  Bool.pick(U32 & U32, U32.is_lt(b, a), (b, a), (a, b))
+
+def mix(r: U32 & U32) -> U32:
+  (lo, hi) = r
+  U32.xor((lo * 7 : U32), hi)
+
 def go(n: Nat, +x: U32, +h: U32) -> U32:
   match n:
     case 0n:
@@ -59,9 +67,9 @@ def go(n: Nat, +x: U32, +h: U32) -> U32:
       +s = sat_add(mult_r(a, b), (b >> 16n : U32))
       +t = I32.asr(b, U32.to_nat((y >> 26n : U32)))
       +c = clamp(band((y >> 15n : U32)), (y >> 15n : U32))
-      go(p, y, (h * 31 + s + t + c + stim(y) : U32))
+      go(p, y, (h * 31 + s + t + c + stim(y) + mix(order(s, t)) : U32))
 
 def main() -> IO(Unit):
   IO.print(U32.show(go(200000n, 1, 0)))
 
-#|2245688670
+#|1260297071

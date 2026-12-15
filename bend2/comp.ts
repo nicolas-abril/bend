@@ -6374,10 +6374,13 @@ function emit_put(sc: Scope, dst: Val | null, v: Val): void {
     FL.rets.has(u) && fact_add("rown", u);
   }
   const ws = lent ? w.ws : val_own(w);
+  // a word already in place (a select's branch put it) is no line, and
+  // any index (as its temp was)
   if (dst && FL.ix) {
-    ws.forEach((x, j) => ix_out(sc, dst.ws[j], x));
+    ws.forEach((x, j) => ix_out(sc, dst.ws[j], x === dst.ws[j] ? "" : x));
   }
-  file_push(sc, ...ws.map((w, j) => `${dst?.ws[j] ?? "r" + j} = ${w};`));
+  file_push(sc, ...ws.flatMap((w, j) => dst?.ws[j] === w ? []
+    : [`${dst?.ws[j] ?? "r" + j} = ${w};`]));
   const puts = sc.seg.puts;
   ws.forEach((w, j) => puts && dst?.ws[j] === `o[${j}]` && puts.set(j,
     puts.has(j) && puts.get(j) !== w ? null : w));
@@ -8669,10 +8672,16 @@ function emit_select(sc: Scope, x: Of<"Mat">, ty: HTerm | null,
   // as one ashr: 1.55x the instructions. A literal arm keeps the ternary,
   // which clang folds to arithmetic (lift's stim, b | l | t | d of picks
   // between a word and 0, ran 1.04x the instructions as branches), and so
-  // does an F32 (a float register)
+  // does an F32 (a float register). The branch puts the pick's own word
+  // (unless a test or an arm reads it): one line, as the ternary, for caps
+  // that count a function's lines; on the integration a temp and its copy
+  // per word took HOT off deflate's match loop (tar create 1.25x the time)
+  const rd = new Set([...lv.map(([c]) => c), ...outs.flatMap((o) => o.ws)]
+    .flatMap((r) => r.match(/\w+(?:\[\d+\])?/g) ?? []));
   const ws = lay.ks.map((kd, j) => {
     if (!fl[j] && !lits.some((l) => l[j])) {
-      const [t] = emit_hold(sc, ["0"], "k", [kd]);
+      const [t] = dst && !rd.has(dst.ws[j]) ? [dst.ws[j]]
+        : emit_hold(sc, ["0"], "k", [kd]);
       file_push(sc, outs.map((o, i) => `${i === 0 ? "" : "} else "}${
         i < outs.length - 1 ? `if (${lv[i][0]}) ` : ""}{ ${t} = ${o.ws[j]};`)
         .join(" ") + " }");
