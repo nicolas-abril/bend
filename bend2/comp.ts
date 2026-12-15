@@ -12740,7 +12740,7 @@ INLINE u32 pk_cls(DEV u64* H, u64 b) {
 }
 
 INLINE u32 pk_refs(DEV u64* H, u64 b) {
-  return a32_load(pk_hi(H, b)) & 0xFFFF;
+  return a32_load(pk_hi(H, b)) & 0xFFFFFF;
 }
 
 // a block's first data address in its layout's units, from H
@@ -12766,7 +12766,7 @@ INLINE void pk_init(DEV u64* H, u64 b, u32 cls, u64 cur, u64 end, u32 L) {
 
 INLINE void pk_unref(Env e, u64 b) {
   DEV u32* p = pk_hi(e.mem, b);
-  if ((a32_sub_rel(p, 1) & 0xFFFF) == 1) {
+  if ((a32_sub_rel(p, 1) & 0xFFFFFF) == 1) {
     a32_acq(p);
     heap_free(e, a32_load(p) >> 24, b);
   }
