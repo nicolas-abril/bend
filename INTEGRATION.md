@@ -511,7 +511,8 @@ Every fork PR whose head is in `opt/integration`, by area. Each is a draft on `m
 ### Calls, returns and spins
 - [#14](https://github.com/nicolas-abril/bend/pull/14) continuations with the same code are one segment, so a return through them has one target.
 - [#64](https://github.com/nicolas-abril/bend/pull/64) call returns: a call its callee answers at once runs the continuation in place; fork-free segments drop the seq test; answering arms copied where the jump they save is a call (replaces #19, #20, #45).
-- [#59](https://github.com/nicolas-abril/bend/pull/59) forced inlining: a loop's large or looping spin calls are HOT, under a growth cap (replaces #13, #38, #40).
+- [#59](https://github.com/nicolas-abril/bend/pull/59) forced inlining: a loop's large or looping spin calls are HOT, as are the one-site calls in the spins they copy, under a growth cap; no HOT call copies a spin of over 96 words (replaces #13, #38, #40).
+- [#86](https://github.com/nicolas-abril/bend/pull/86) the segment bank leaves arm64's x9 to a pad, where Darwin's stack probe takes a frame's size: clang 21 builds a segment with a page-sized frame (debie).
 - [#17](https://github.com/nicolas-abril/bend/pull/17) a statement's call unfolds into a def that is not flat.
 - [#22](https://github.com/nicolas-abril/bend/pull/22) defs that tail-call each other in a cycle run as one loop.
 - [#36](https://github.com/nicolas-abril/bend/pull/36) parameters a cycle passes along unchanged go as one node.
@@ -544,7 +545,7 @@ Every fork PR whose head is in `opt/integration`, by area. Each is a draft on `m
 - [#28](https://github.com/nicolas-abril/bend/pull/28) an arm computes a checked Nat operation or a division once.
 - [#49](https://github.com/nicolas-abril/bend/pull/49) a word funnel compiles to one 64-bit shift.
 - [#74](https://github.com/nicolas-abril/bend/pull/74) a pick, through any pick def, of a scan's next index (the index or the index moved by a constant) or a state machine's next state, on a predictable test, is a branch.
-- [#76](https://github.com/nicolas-abril/bend/pull/76) a match on an enumeration whose arms are words is a select per word (an F32 in a float register, records field-wise) or a table of constants, inline or through any pick def.
+- [#76](https://github.com/nicolas-abril/bend/pull/76) a match on an enumeration whose arms are words is a select per word (a branch in C when no arm is a literal, an F32 in a float register, records field-wise) or a table of constants, inline or through any pick def.
 
 ### Arrays and loops
 - [#61](https://github.com/nicolas-abril/bend/pull/61) array loops: index-bound copies without masks, helper bounds, countdown lanes, side-by-side turns, vectorized spins, array runs (replaces #9, #11, #15, #32, #41, #42).
