@@ -10457,23 +10457,29 @@ function segs_base(segs: Seg[], dev: Set<string>): void {
 
 // Segments with the same code are one segment, and a copy's id names the
 // first of them: the copies a specializer, an inlined call or a template's
-// instances make of a closure, a continuation or a def. The classes start as
-// "the same text but for the segments named" and split until the segments
-// named are of one class too. The answer maps each id to its class's first.
-// A round keys a segment by its text's id, the names cut out, and the names'
-// classes: the texts, 9.6M characters in cypher, are read once, not each round.
+// instances make of a closure, a continuation or a def. The same code but
+// for its locals' names (numbered as they come) and the segments it names:
+// the classes start from that and split until the segments named are of one
+// class too. A segment's code is read once, as a number, so a round
+// compares that and the classes it names. The answer maps each id to its
+// class's first.
 function seg_fuse(segs: Seg[]): Map<string, string> {
-  const texts = segs.map((s) => [FL.bangs.has(s.def), s.spin, s.pass, s.ret.ks,
-    ...seg_take(s), ...s.lines].join("\n").split(/\b(FID_\w+)/));
-  const bases = new Map<string, number>();
-  const base = texts.map((t) => memo(bases, t.filter((_, j) => j % 2 === 0)
-    .join("\0"), () => bases.size));
+  const codes = new Map<string, number>();
+  const shape = segs.map((s) => {
+    const fids: string[] = [];
+    const ids = new Map<string, number>();
+    const code = [FL.bangs.has(s.def), s.spin, s.pass, s.ret.ks,
+      ...seg_take(s), ...s.lines].join("\n").replace(/\b(_\w*_\d+|FID_\w+)\b/g, (m) =>
+      m[0] === "_" ? "_" + memo(ids, m, () => ids.size)
+        : m === s.fid ? "FID" : (fids.push(m), "FID_"));
+    return { code: memo(codes, code, () => codes.size), fids };
+  });
   let rep = new Map(segs.map((s) => [s.fid, ""]));
   for (let n = 0;;) {
     const ids = new Map<string, string>();
-    const next = new Map(segs.map((s, i) => [s.fid, memo(ids, base[i] + "\0"
-      + texts[i].filter((_, j) => j % 2 === 1).map((p) => p === s.fid ? ""
-        : rep.get(p) ?? p).join("\0"), () => s.fid)]));
+    const next = new Map(segs.map((s, i) => [s.fid, memo(ids, shape[i].code
+      + " " + shape[i].fids.map((f) => rep.get(f) ?? f).join(" "),
+    () => s.fid)]));
     if (ids.size === n) {
       return next;
     }
