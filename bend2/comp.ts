@@ -4886,6 +4886,7 @@ function file_new(book: Bend.Book, js: boolean) {
     nests: new Map<Name, number>(),
     bigs: new Map<Name, boolean>(),
     copies: new Map<Name, boolean>(),
+    hot1: new Set<string>(),
     made: Object.create(null) as Record<Name, Bend.Def>,
     cfk: new Map<string, Name | null>(),
     cffuel: CF_ALL,
@@ -6680,11 +6681,13 @@ function emit_spin(sc: Scope, ck: Spine): Val {
         && new Set(ds.map((d) => FL.clo_of.get(d)?.src ?? d)).size === 1
       || nest_of(k) === 1
       && (loop_of(sc.def).length > 0 || inner_of().has(sc.def))
-      || FL.sites.get(k) === 1 && copied(sc.def)
       || FL.sites.get(k)!
       - [...new Set([k, ...loop_of(k)])].reduce((n, d) =>
         n + (FL.sites.get(d + " " + k) ?? 0), 0) === 1
-      && FL.grpof.has(tld_name(sc.seg.def)) ? "HOT " : "";
+      && FL.grpof.has(tld_name(sc.seg.def)) ? "HOT "
+      // ix_cap leaves these out: clang inlined them before, one site each
+      : FL.sites.get(k) === 1 && copied(sc.def)
+      ? (FL.hot1.add(name), "HOT ") : "";
     // a loop that takes words read off a group is told nothing of where
     // they came from, so clang keeps them in place as it would parameters
     // (quickhull's leaf loop ran 1.5% more instructions otherwise; a call
@@ -7406,10 +7409,15 @@ const IX_HOST = 8192;
 // A function past IX_HOST lines, with the spins it inlines (HOT calls),
 // runs their loops masked: the copies doubled the code clang allocates
 // registers over, and tar's inflate block, 10k lines with them (46% copies),
-// spilled the heap base in its decode loop (+7% instructions).
+// spilled the heap base in its decode loop (+7% instructions). A call HOT
+// by the one-site rule (copied) is not counted: clang inlined it before
+// (md5's segments, counted with them, masked memset's lanes: +7.7%).
 function ix_cap(segs: Seg[]): void {
   const by = new Map(segs.map((s) => [s.fid, s]));
-  const hot = (x: string) => by.get(/^\s*HOT if \((\w+)\(/.exec(x)?.[1] ?? "");
+  const hot = (x: string) => {
+    const c = /^\s*HOT if \((\w+)\(/.exec(x)?.[1] ?? "";
+    return FL.hot1.has(c) ? undefined : by.get(c);
+  };
   const size = new Map<Seg, number>();
   const grow = (s: Seg): number => memo(size, s, () => (size.set(s, 0),
     s.lines.reduce((n, x) => n + x.split("\n").length + (hot(x) ? grow(hot(x)!)
