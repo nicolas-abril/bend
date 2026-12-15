@@ -10202,7 +10202,10 @@ function eff_plain(k: Name, i: number): boolean {
 
 // A segment may fork if one it reaches does; Clo~apply reaches every
 // closure. The device holds what bangs reach (every closure, if a bang may
-// take one). rp pads the host's twelfth slot, freeing rax for the tail call.
+// take one). rp pads the host's twelfth slot, freeing rax for the tail call;
+// rq its 23rd, x9 on arm64, where Darwin's stack probe takes a frame's size:
+// a segment of a page's frame or more with x9 live on entry crashed clang 21
+// ("live register clobbered by inserted prologue instructions": debie).
 // WL_LOAD is a ladder: clang is O(n^2) on a fallthrough switch.
 
 function c_def(k: Name, tld: Bend.Def): void {
@@ -10488,6 +10491,9 @@ function c_header(segs: Seg[], clos: string[]): string {
   const ws = reg("r#").split(" ");
   if (n > 6) {
     ws.splice(6, 0, "rp");
+  }
+  if (n > 16) {
+    ws.splice(17, 0, "rq");
   }
   defs.push(`CONSTV Fid FID_T[] = { ${entries.map((s) => `{ ${[s.params.length,
     s.frame === null ? 0 : s.params.length - s.frame.at.length,
