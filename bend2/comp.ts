@@ -1499,10 +1499,19 @@ class Flows {
         nx.kid ||= ny.kid;
         ny.ctrs.length > 0 && nx.ctrs.push(new FSub(ny.ctrs));
         ny.mats.length > 0 && nx.mats.push(new FSub(ny.mats));
-        for (const [k, c] of ny.kids) {
-          const d = nx.kids.get(k);
-          d === undefined ? nx.kids.set(k, c) : todo.push([d, c]);
+        // the smaller map goes into the larger, which x keeps: copied the
+        // other way, a wide flow joined into a new one cost its width each
+        // time (a 1.1 MB program: 16M entries, 5 GB)
+        const [into, from] = nx.kids.size < ny.kids.size
+          ? [ny.kids, nx.kids] : [nx.kids, ny.kids];
+        for (const [k, c] of from) {
+          const d = into.get(k);
+          d === undefined ? into.set(k, c)
+            : todo.push(from === ny.kids ? [d, c] : [c, d]);
         }
+        nx.kids = into;
+        ny.kids = from === ny.kids ? ny.kids : new Map();
+        ny.kids.clear();
       }
     }
     return this.find(a);
@@ -1570,6 +1579,12 @@ function flow_analyse(defs: Name[], es: Map<Name, any>) {
         const n = F.mk();
         const ctr = FL.book.ctrs[t.k];
         F.ns[n].ctrs.push({ d, t, n, k: t.k });
+        // a word's literal is one site: no flow but its own joins its bits
+        if ((t.k === "U32" || t.k === "F32")
+          && Bend.u32_from_term(t, t.k) !== null) {
+          fld(n, t.k, 0);
+          return n;
+        }
         const ds = ctr ? ctr_tail(ctr) : [];
         let i = 0;
         t.x.forEach((x: any, j: number) => {
