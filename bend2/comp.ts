@@ -5822,6 +5822,16 @@ function unit_new(name: string, emit: () => void): Unit {
   return u;
 }
 
+// A def is a unit once something names it: a root, a call, a foreign def's
+// closure. c_units starts from the defs main's calls reach as written; a
+// call the emitter makes to any other def (a copy it turns to) adds its unit.
+function unit_need(k: Name): void {
+  const tld = tld_of(k);
+  if (FL.srcs.has(k) && fun_runs(tld) && !FL.units.has(k)) {
+    unit_new(k, () => FL.js ? js_def(k, tld) : c_def(k, tld));
+  }
+}
+
 function unit_emit(u: Unit): void {
   [FL.ground, FL.uses, FL.spines].forEach((m: Map<HTerm, unknown>) =>
     m.size > MEMO_MAX && m.clear());
@@ -6143,6 +6153,7 @@ function emit_task(sc: Scope, fid: string, rem: number, words: string[],
 function emit_jump(sc: Scope, args: string[], k: Name, bang = false,
   base: string[] = []): void {
   const fid = seg_fid(k);
+  unit_need(k);
   if (!k.includes("$") && k !== unit_def()) {
     FL.probe ? memo(FL.cand, unit_def(), () => new Set<string>()).add("call")
       : FL.rets.has(k) && fact_add("rown", k);
@@ -8782,6 +8793,7 @@ function emit_expr(sc: Scope, tm: HTerm, ty0: HTerm | null,
       if (!def_foreign(m.tld)) {
         die(`a live call into the law ${Bend.name_key(g.k)}`);
       }
+      unit_need(g.k);
       return val_new([seg_clo(sc, seg_fid(g.k),
         emit_each(sc, m.args, m.args.map(() => BOX))
           .map((v) => val_box(sc, v)))], BOX);
@@ -9824,22 +9836,27 @@ function eff_plain(k: Name, i: number): boolean {
 // take one). rp pads the host's twelfth slot, freeing rax for the tail call.
 // WL_LOAD is a ladder: clang is O(n^2) on a fallthrough switch.
 
+function c_def(k: Name, tld: Bend.Def): void {
+  const [dl, vals] = emit_open(k);
+  FL.unit!.segs.push(dl.seg);
+  if (def_foreign(tld)) {
+    const ps = dl.seg.params.map((p, i) => eff_plain(k, i)
+      ? emit_hold(dl, [`pk_plain(e, ${p})`], "s")[0] : p);
+    emit_put(dl, null, val_new([ctr_build(dl, k, ps)], BOX));
+  } else {
+    emit_body(dl, fun_of(k).h!, tld.T, vals, null);
+  }
+}
+
 function c_units(): Unit[] {
   grp_defs();
-  for (const [k, tld] of [...done_defs().reverse(),
-    ...done_defs(def_foreign)]) {
-    unit_new(k, () => {
-      const [dl, vals] = emit_open(k);
-      FL.unit!.segs.push(dl.seg);
-      if (def_foreign(tld)) {
-        const ps = dl.seg.params.map((p, i) => eff_plain(k, i)
-          ? emit_hold(dl, [`pk_plain(e, ${p})`], "s")[0] : p);
-        emit_put(dl, null, val_new([ctr_build(dl, k, ps)], BOX));
-      } else {
-        emit_body(dl, fun_of(k).h!, tld.T, vals, null);
-      }
-    });
-  }
+  // the probe below needs its units beforehand, so the defs the roots reach
+  // as written (and their copies) are units at once, in the order of old
+  const need = new Set(["main", ...FL.bangs, ...FL.fids]);
+  [...need].forEach((r) => def_reach_set(r).forEach((d) => need.add(d)));
+  [...need].forEach((d) => need.add(FL.grpof.get(d) ?? d));
+  [...done_defs().reverse(), ...done_defs(def_foreign)]
+    .forEach(([k]) => need.has(k) && unit_need(k));
   FL.probe = true;
   FL.units.forEach((u) => ret_can(u.name) && unit_emit(u));
   FL.probe = false;
@@ -9867,8 +9884,8 @@ function c_units(): Unit[] {
         ...[...FL.grpof].flatMap(([d, dg]) => fun_of(d).lays.flatMap((_, i) =>
           [[arg_key(d, i), arg_key(dg, i)], [arg_key(dg, i), arg_key(d, i)]]))]);
     for (const [k] of done_defs()) {
-      brw_of(k).forEach((b, i) => b && !lent.has(arg_key(k, i))
-        && fact_add("own", arg_key(k, i)));
+      FL.units.has(k) && brw_of(k).forEach((b, i) => b
+        && !lent.has(arg_key(k, i)) && fact_add("own", arg_key(k, i)));
     }
     // a call offered no spare of a class its callee allocates
     if (us.some((u) => [...u.amiss].some((k) => FL.alcs.has(k)))) {
@@ -10755,6 +10772,7 @@ function js_call(sc: Scope, k: Name, args: HTerm[], tail = false): string {
   if (tld?.$ === "ADT") {
     return "null";
   }
+  unit_need(k);
   const exprs = args.map((x) => js_expr(sc, x));
   if (k === CLO_APPLY) {
     const [f, x] = exprs;
@@ -11011,9 +11029,8 @@ export function js_lib(book: Bend.Book, mod = false): string {
       && !io_base(FL.book, t.T, true);
   });
   file_book(outs ?? ["main"]);
-  for (const [k, def] of done_defs(fun_runs)) {
-    unit_emit(unit_new(k, () => js_def(k, def)));
-  }
+  (outs ?? ["main"]).forEach(unit_need);
+  FL.units.forEach(unit_emit);
   const effs = [...FL.effs.values()]
     .map(([m, src]) => `(() => {\n${c_ids(src, m)}\n})();\n\n`).join("");
   const lib = outs === null ? "" : `export default {\n${outs.map((k) => {
