@@ -1163,6 +1163,7 @@ function file_new(book: Bend.Book, js: boolean) {
     inner: new Set<Name>(),
     nests: new Map<Name, number>(),
     bigs: new Map<Name, boolean>(),
+    copies: new Map<Name, boolean>(),
     funs: new Map<Name, Fun>(),
     nodes: new Map<Name, Lay>(),
     lays: new Map<string, Lay>(),
@@ -2099,7 +2100,8 @@ function emit_spin(sc: Scope, ck: Spine): Val {
   const hot = loop_of(sc.def).length > 0 && loop_of(k).length === 0
     && FL.sites.get(k)! > 1 && memo(FL.bigs, k, () => big(k))
     || nest_of(k) === 1
-    && (loop_of(sc.def).length > 0 || inner_of().has(sc.def)) ? "HOT " : "";
+    && (loop_of(sc.def).length > 0 || inner_of().has(sc.def))
+    || FL.sites.get(k) === 1 && copied(sc.def) ? "HOT " : "";
   block(sc, `${hot}if (${name}(${["e", o, ...xs].join(", ")}) == 0) {`, () =>
     file_push(sc, "return 0;"));
   bind_dead(sc, sc.rest,
@@ -2147,6 +2149,19 @@ function nest_of(k: Name): number {
     term_any(fun_of(k).h!, (y) => (y.$ === "Ref" && (m |= y.k.startsWith("F32.")
       ? 2 : !intr_of(y.k) && flat_of(y.k) ? nest_of(y.k) : 0), false));
     return m;
+  });
+}
+
+// Whether HOT calls copy d: a def a loop reaches that loops or calls a loop
+// (nest_of), or the one site of a def a copy holds. clang inlines a spin into
+// its one caller; copies of that caller would leave it called out of line,
+// so its call is HOT too (hamming's make, inlined twice, called step and
+// then step.of out of line: 1.4x the instructions).
+function copied(d: Name): boolean {
+  return memo(FL.copies, d, () => {
+    FL.copies.set(d, false);
+    return inner_of().has(d) && (nest_of(d) === 1 || FL.sites.get(d) === 1
+      && [...FL.srcs].some(([c, xs]) => xs?.has(d) && copied(c)));
   });
 }
 
