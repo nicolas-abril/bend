@@ -1171,6 +1171,7 @@ function file_new(book: Bend.Book, js: boolean) {
     nests: new Map<Name, number>(),
     bigs: new Map<Name, boolean>(),
     copies: new Map<Name, boolean>(),
+    hot1: new Set<string>(),
     funs: new Map<Name, Fun>(),
     nodes: new Map<Name, Lay>(),
     lays: new Map<string, Lay>(),
@@ -2107,8 +2108,10 @@ function emit_spin(sc: Scope, ck: Spine): Val {
   const hot = loop_of(sc.def).length > 0 && loop_of(k).length === 0
     && FL.sites.get(k)! > 1 && memo(FL.bigs, k, () => big(k))
     || nest_of(k) === 1 && !wide(k)
-    && (loop_of(sc.def).length > 0 || inner_of().has(sc.def))
-    || FL.sites.get(k) === 1 && !wide(k) && copied(sc.def) ? "HOT " : "";
+    && (loop_of(sc.def).length > 0 || inner_of().has(sc.def)) ? "HOT "
+    // hot_cap counts none of these: clang inlined them before, one site each
+    : FL.sites.get(k) === 1 && !wide(k) && copied(sc.def)
+    ? (FL.hot1.add(name), "HOT ") : "";
   block(sc, `${hot}if (${name}(${["e", o, ...xs].join(", ")}) == 0) {`, () =>
     file_push(sc, "return 0;"));
   bind_dead(sc, sc.rest,
@@ -2123,7 +2126,10 @@ function emit_spin(sc: Scope, ck: Spine): Val {
 // HOT_MAX, halved while the program's segments with theirs inlined pass
 // HOT_ALL lines. Copies add up across segments too: bend2-tar-demo's tar
 // grew to 986K lines on the integration (15 copies of a 4,236-line spin),
-// and clang took 175 s and 3.8 GB; at 4,096 it is 466K, as fast.
+// and clang took 175 s and 3.8 GB; at 4,096 it is 466K, as fast. A call HOT
+// by the one-site rule (copied) adds no copy and counts nothing: counted,
+// on the integration they halved tar's cap until deflate's match loop lost
+// its HOT calls (create 1.14x the time).
 function hot_cap(segs: Seg[]): void {
   const by = new Map(segs.map((s) => [s.fid, s]));
   const text = new Map(segs.map((s) => [s.fid, s.lines]));
@@ -2134,7 +2140,8 @@ function hot_cap(segs: Seg[]): void {
       let n = 0;
       s.lines = text.get(s.fid)!.map((x) => {
         const c = /^\s*HOT if \((\w+)\(/.exec(x)?.[1];
-        const k = c === undefined ? 0 : by.has(c) ? grow(by.get(c)!) : 0;
+        const k = c === undefined || FL.hot1.has(c) ? 0
+          : by.has(c) ? grow(by.get(c)!) : 0;
         const keep = n + k <= max;
         n += x.split("\n").length + (keep ? k : 0);
         return keep ? x : x.replace("HOT ", "");
