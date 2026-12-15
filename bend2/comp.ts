@@ -1183,7 +1183,7 @@ function file_new(book: Bend.Book, js: boolean) {
     params: new Map<Of<"Var">, [Name, number]>(),
     heads: new Map<Name, HTerm>(),
     pfix: new Map<Of<"Var">, boolean>(),
-    picks: new Map<Name, boolean>(),
+    picks: new Map<Name, number>(),
     brs: new WeakSet<Val>(),
   };
 }
@@ -2145,12 +2145,14 @@ function emit_intr(sc: Scope, k: Name, m: Spine, ty: HTerm | null): Val {
 // Pick
 // ====
 
-// A pick is a match on an enumeration (constructors with no live field,
-// as Bool), as a def's body or in a tail, whose arms are picks or leaves:
-// a variable, a constant, a pick def's call or up to PICK_FUEL cheap word
-// ops (PICK_OPS: one instruction each, no fault, no Nat, no read). Its
-// words are a select per word, an F32 word in a float register; a pick def
-// called on words is inlined so as to know its type there (Bool.pick's A).
+// A pick is a match on a datatype, as a def's body or in a tail, whose arms
+// are picks or leaves: a variable, a constant, a pick def's call or up to
+// PICK_FUEL cheap word ops (PICK_OPS: one instruction each, no fault, no
+// Nat, no read). Below its top match a pick matches enumerations only
+// (constructors with no live field, as Bool), and a leaf's pick def is such
+// a pick all through. Its words are a select per word, an F32 word in a
+// float register; a pick def called on words is inlined so as to know its
+// type there (Bool.pick's A).
 
 const PICK_OPS = new Set(["U32.not", "U32.is_zero", "U32.to_f32",
   "U32.to_nat", "U32.from_nat",
@@ -2170,16 +2172,25 @@ function enum_k(k: Name): number {
     && tld.c.every((c) => ctr_live(c).length === 0) ? tld.c.length : 0;
 }
 
-function pick_tree(t: HTerm, fuel: typeof PICK_FUEL): boolean {
+// The constructors of k's datatype, if a pick may match it at its top:
+// two or more, no word, Array or IO.OP.
+function adt_k(k: Name): number {
+  const f = FL.book.ctrs[k]?.f;
+  const tld = f ? tld_of(f) : undefined;
+  return tld?.$ === "ADT" && tld.c.length > 1 && !WORDS[f] && f !== "Array"
+    && f !== "IO.OP" ? tld.c.length : 0;
+}
+
+function pick_tree(t: HTerm, fuel: typeof PICK_FUEL, top = false): boolean {
   const s = term_strip(t);
   if (s.$ === "Lam") {
-    return pick_tree(term_open(s).b, fuel);
+    return pick_tree(term_open(s).b, fuel, top);
   }
   if (s.$ === "Mat") {
     const { arms, end } = mat_arms(s);
-    return arms.every(([, h]) => pick_tree(h, fuel))
-      && (arms.length >= enum_k(arms[0][0]) || pick_tree(end, fuel))
-      && enum_k(arms[0][0]) > 0;
+    const n = (top ? adt_k : enum_k)(arms[0][0]);
+    return n > 0 && arms.every(([, h]) => pick_tree(h, fuel))
+      && (arms.length >= n || pick_tree(end, fuel));
   }
   if (s.$ === "Var" || term_const(s)) {
     return --fuel.leaves >= 0;
@@ -2191,21 +2202,25 @@ function pick_tree(t: HTerm, fuel: typeof PICK_FUEL): boolean {
     && m.args.every((a) => pick_tree(a, fuel));
 }
 
-function pick_def(k: Name): boolean {
-  return memo(FL.picks, k, () => {
-    FL.picks.set(k, false);
+// k's body is a pick (top: on any datatype at its top match; else on
+// enumerations all through).
+function pick_def(k: Name, top = false): boolean {
+  const n = memo(FL.picks, k, () => {
+    FL.picks.set(k, 0);
     let s = term_strip(fun_of(k).h ?? Bend.Efq());
     while (s.$ === "Lam") {
       s = term_strip(term_open(s).b);
     }
-    return s.$ === "Mat" && pick_tree(s, { ...PICK_FUEL });
+    return s.$ !== "Mat" ? 0 : pick_tree(s, { ...PICK_FUEL }) ? 2
+      : pick_tree(s, { ...PICK_FUEL }, true) ? 1 : 0;
   });
+  return n === 2 || top && n === 1;
 }
 
 // A pick def's call on words is its body inlined, its type's leading
 // erased arguments put in.
 function emit_pick(sc: Scope, m: Spine): Val | null {
-  if (FL.js || m.k === null || m.b || !pick_def(m.k)) {
+  if (FL.js || m.k === null || m.b || !pick_def(m.k, true)) {
     return null;
   }
   let h = fun_of(m.k).h!;
@@ -2263,7 +2278,7 @@ function pick_step(m: Spine): boolean {
 function pick_shape(m: Spine): { ix: Of<"Var"> | null; vs: HTerm[] } | null {
   const ts: HTerm[] = [];
   const vs: HTerm[] = [];
-  if (m.k === null || m.b || !pick_def(m.k)
+  if (m.k === null || m.b || !pick_def(m.k, true)
     || !pick_leaves(fun_of(m.k).h!, m.all, ts, vs)) {
     return null;
   }
@@ -2286,19 +2301,25 @@ function pick_shape(m: Spine): { ix: Of<"Var"> | null; vs: HTerm[] } | null {
     : null;
 }
 
-// The tests and the values of a pick def's body on the arguments xs.
-function pick_leaves(b: HTerm, xs: HTerm[], ts: HTerm[], vs: HTerm[]): boolean {
+// The tests and the values of a pick def's body on the arguments xs; a
+// constructor's arm opens its fields first.
+function pick_leaves(b: HTerm, xs: HTerm[], ts: HTerm[], vs: HTerm[],
+  n = 0): boolean {
   let s = term_strip(b);
+  for (; s.$ === "Lam" && n > 0; n--) {
+    s = term_strip(term_open(s).b);
+  }
   for (; s.$ === "Lam" && xs.length > 0; xs = xs.slice(1)) {
     s = term_strip(s.f(xs[0]));
   }
-  if (s.$ !== "Mat" || xs.length === 0) {
-    return s.$ !== "Mat" && xs.length === 0 && vs.push(s) > 0;
+  if (s.$ !== "Mat" || xs.length === 0 || n > 0) {
+    return s.$ !== "Mat" && xs.length === 0 && n === 0 && vs.push(s) > 0;
   }
   const { arms, end } = mat_arms(s);
   ts.push(xs[0]);
-  return arms.every(([, h]) => pick_leaves(h, xs.slice(1), ts, vs))
-    && (arms.length >= enum_k(arms[0][0]) || pick_leaves(end, xs, ts, vs));
+  return arms.every(([k, h]) => pick_leaves(h, xs.slice(1), ts, vs,
+    FL.book.ctrs[k]?.n ?? 0))
+    && (arms.length >= adt_k(arms[0][0]) || pick_leaves(end, xs, ts, vs));
 }
 
 // t is a loop invariant, or Bool.and/or/not over comparisons with a
