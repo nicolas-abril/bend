@@ -10335,15 +10335,20 @@ function segs_base(segs: Seg[], dev: Set<string>): void {
 // instances make of a closure, a continuation or a def. The classes start as
 // "the same text but for the segments named" and split until the segments
 // named are of one class too. The answer maps each id to its class's first.
+// A round keys a segment by its text's id, the names cut out, and the names'
+// classes: the texts, 9.6M characters in cypher, are read once, not each round.
 function seg_fuse(segs: Seg[]): Map<string, string> {
   const texts = segs.map((s) => [FL.bangs.has(s.def), s.spin, s.pass, s.ret.ks,
     ...seg_take(s), ...s.lines].join("\n").split(/\b(FID_\w+)/));
+  const bases = new Map<string, number>();
+  const base = texts.map((t) => memo(bases, t.filter((_, j) => j % 2 === 0)
+    .join("\0"), () => bases.size));
   let rep = new Map(segs.map((s) => [s.fid, ""]));
   for (let n = 0;;) {
     const ids = new Map<string, string>();
-    const next = new Map(segs.map((s, i) => [s.fid, memo(ids, texts[i].map(
-      (p, j) => j % 2 === 0 ? p : p === s.fid ? "" : rep.get(p) ?? p)
-      .join(""), () => s.fid)]));
+    const next = new Map(segs.map((s, i) => [s.fid, memo(ids, base[i] + "\0"
+      + texts[i].filter((_, j) => j % 2 === 1).map((p) => p === s.fid ? ""
+        : rep.get(p) ?? p).join("\0"), () => s.fid)]));
     if (ids.size === n) {
       return next;
     }
