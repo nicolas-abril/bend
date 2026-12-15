@@ -29,7 +29,7 @@ type Seg = {
   lines: string[];
   params: string[];
   ks: Kind[];
-  frame: { pop: number; at: number[] } | null;
+  frame: { pop: number; at: number[]; of?: Name } | null;
   refs: Set<string>;
   tab: number;
   spin: boolean;
@@ -1185,6 +1185,7 @@ function file_new(book: Bend.Book, js: boolean) {
     passes: new Map<Name, { i: number; key: string } | null>(),
     dsts: new Map<Name, boolean>(),
     bares: new Map<Name, boolean>(),
+    drops: new Map<Name, boolean>(),
   };
 }
 
@@ -2531,7 +2532,7 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
     const rs = val_new(ret.ks.map(() => name_local(sc, o.ps[i].k)), ret);
     sc = seg_open(sc, kn, sc.seg.ret, { pop: depth - top,
       at: held.flatMap(([p, b]) => b.val.ws.map((_, j) =>
-        pos.get(p)! + j - top)) }, held, rs, rest);
+        pos.get(p)! + j - top)), of: c.k! }, held, rs, rest);
     bind_uses(sc, o.ps[i], rs, rest, ty_ann(x.v[i])!);
   });
   if (fork) {
@@ -2560,11 +2561,13 @@ function ctr_hole(sc: Scope, c: Spine, b: HTerm, p: Of<"Var">):
     || fun_of(c.k!).ret !== BOX) {
     return null;
   }
-  // a call that takes what a call of this step gave keeps its frame: frames
-  // build the node once the chain unwinds, in stack order; a hole builds it
-  // among the cells the other call just built and freed (operf-micro sieve's
-  // `n <> again(filter(r))`: 1.5x the cycles)
-  const res = sc.seg.frame ? sc.seg.params.slice(sc.seg.frame.at.length) : [];
+  // a call that takes what a call of this step gave, a call that may drop
+  // nodes, keeps its frame: frames build the node once the chain unwinds, in
+  // stack order; a hole builds it among the cells the other call just built
+  // and freed (operf-micro sieve's `n <> again(filter(r))`: 1.5x the cycles;
+  // nbody's `b <> pairs(against(t))` drops none, and its hole saves 6%)
+  const fr = sc.seg.frame;
+  const res = fr?.of && drops(fr.of) ? sc.seg.params.slice(fr.at.length) : [];
   if (c.xs.some((a) => (a = term_strip(a)).$ === "Var"
     && sc.uses.get(probe_of(a))?.val.ws.some((w) => res.includes(w)))) {
     return null;
@@ -2709,6 +2712,17 @@ function bare_of(k: Name): boolean {
     const st = { n: 0, ok: true, bare: false };
     pa && pass_go(h!, ps, ps[pa.i], [k, pa.i], st);
     return st.bare && !term_any(h!, (y) => y.$ === "Ref" && y.k === k);
+  });
+}
+
+// Whether k may drop a node: it, or a def it calls, gives a hole back as it
+// came (bare_of).
+function drops(k: Name): boolean {
+  return memo(FL.drops, k, () => {
+    FL.drops.set(k, false);
+    const { h } = fun_of(k);
+    return bare_of(k) || h !== null
+      && term_any(h, (y) => y.$ === "Ref" && drops(y.k));
   });
 }
 

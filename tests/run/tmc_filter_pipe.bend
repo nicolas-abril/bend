@@ -1,11 +1,12 @@
 # Two calls that keep their frames under tail recursion modulo context
 # (C lane): a call through a def that may give its hole back untouched (a
 # filter's step, here through a second def too), and a constructor hole
-# whose call takes what another call of the same step gave (a pipeline,
-# `n <> again(filter(r))`). Frames build their nodes once the chain
-# unwinds; the results, run a few times over fresh lists, are unchanged.
-# Beside them a step that always writes a node and a twin that loops (its
-# end gives the hole back) still fill holes.
+# whose call takes what another call of the same step gave, a call that may
+# drop nodes (a pipeline, `n <> again(filter(r))`). Frames build their nodes
+# once the chain unwinds; the results, run a few times over fresh lists, are
+# unchanged. Beside them a step that always writes a node, a twin that loops
+# (its end gives the hole back) and a pipeline through a map (it drops no
+# node) still fill holes.
 import Base
 
 def interval(c: Nat, +i: U32) -> List<&2, U32>:
@@ -80,6 +81,25 @@ def pads(l: List<&2, U32>) -> List<&2, U32>:
     case Con{+a, r}:
       pad(U32.to_nat((a % 3 : U32)), a, pads(r))
 
+# a pipeline through a map: it drops no node, so its hole is filled
+def bumps(l: List<&2, U32>) -> List<&2, U32>:
+  match l:
+    case Nil{}:
+      Nil{}
+    case Con{+a, r}:
+      (a + 1 : U32) <> bumps(r)
+
+def walk(n: Nat, l: List<&2, U32>) -> List<&2, U32>:
+  match n:
+    case 0n:
+      l
+    case 1n+p:
+      match l:
+        case Nil{}:
+          Nil{}
+        case Con{+a, r}:
+          a <> walk(p, bumps(r))
+
 def sum(l: List<&2, U32>, +k: U32, +s: U32) -> String:
   match l:
     case Nil{}:
@@ -113,6 +133,7 @@ def main() -> IO(Unit):
     IO.print(sum(dbl(interval(6n, 1)), 0, 0))
     IO.print(sum(pads(interval(7n, 1)), 0, 0))
     IO.print(sum(filter(1, interval(5n, 1)), 0, 0))
+    IO.print(sum(walk(6n, interval(6n, 1)), 0, 0))
 
 #|25 2791437748
 #|3209113732
@@ -121,3 +142,4 @@ def main() -> IO(Unit):
 #|12 3882819061
 #|7 947656708
 #|0 0
+#|6 31555686
