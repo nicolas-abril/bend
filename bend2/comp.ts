@@ -97,7 +97,10 @@ type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 // terms, its callees' included, is inlined there (HOT): clang would call it;
 // so is a call, in a loop or a def a loop calls, to a spin that loops or
 // calls one (nest_of): clang calls tar's chain walk, at 1.4x the cycles;
-// but not one that would grow its caller, inlined HOT callees included, past
+// but not a spin of over HOT_WIDE words: inlined before its own callees,
+// it calls them out of line, every word through memory (powerwindow's
+// 977-step loop called its 166-word step so, 1.7x the cycles); and not
+// one that would grow its caller, inlined HOT callees included, past
 // HOT_MAX lines, a cap halved while the program so grown passes HOT_ALL
 // (hot_cap); a node past WIDE pads to its size class.
 
@@ -116,6 +119,8 @@ const HOT_SIZE = 1024;
 const HOT_MAX = 16384;
 
 const HOT_ALL = 524288;
+
+const HOT_WIDE = 64;
 
 const USE0 = Bend.Emp<number>();
 
@@ -2099,9 +2104,9 @@ function emit_spin(sc: Scope, ck: Spine): Val {
       && flat_of(y.k) && big(y.k));
   const hot = loop_of(sc.def).length > 0 && loop_of(k).length === 0
     && FL.sites.get(k)! > 1 && memo(FL.bigs, k, () => big(k))
-    || nest_of(k) === 1
+    || nest_of(k) === 1 && !wide(k)
     && (loop_of(sc.def).length > 0 || inner_of().has(sc.def))
-    || FL.sites.get(k) === 1 && copied(sc.def) ? "HOT " : "";
+    || FL.sites.get(k) === 1 && !wide(k) && copied(sc.def) ? "HOT " : "";
   block(sc, `${hot}if (${name}(${["e", o, ...xs].join(", ")}) == 0) {`, () =>
     file_push(sc, "return 0;"));
   bind_dead(sc, sc.rest,
@@ -2160,9 +2165,15 @@ function nest_of(k: Name): number {
 function copied(d: Name): boolean {
   return memo(FL.copies, d, () => {
     FL.copies.set(d, false);
-    return inner_of().has(d) && (nest_of(d) === 1 || FL.sites.get(d) === 1
+    return inner_of().has(d) && !wide(d) && (nest_of(d) === 1
+      || FL.sites.get(d) === 1
       && [...FL.srcs].some(([c, xs]) => xs?.has(d) && copied(c)));
   });
+}
+
+// Whether d takes over HOT_WIDE words: no HOT call copies it.
+function wide(d: Name): boolean {
+  return fun_of(d).lays.flatMap((l) => l.ks).length > HOT_WIDE;
 }
 
 // The defs a loop calls, their callees included ("" once built).
