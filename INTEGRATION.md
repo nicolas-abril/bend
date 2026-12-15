@@ -527,7 +527,7 @@ Every fork PR whose head is in `opt/integration`, by area. Each is a draft on `m
 
 ### Memory, reuse and borrowing
 - [#7](https://github.com/nicolas-abril/bend/pull/7) a spin that meets a shared cell borrows the rest instead of taking it apart.
-- [#8](https://github.com/nicolas-abril/bend/pull/8) a value read from an Array is borrowed or moved; a def may answer a borrowed part of its argument.
+- [#8](https://github.com/nicolas-abril/bend/pull/8) a value read from an Array is borrowed or moved; a def may answer a borrowed part of its argument; a small sum's unpack into words whose arms only put words is a select per word.
 - [#69](https://github.com/nicolas-abril/bend/pull/69) a def that hands a parameter back borrows it (bendlang/bend#2073).
 - [#12](https://github.com/nicolas-abril/bend/pull/12) `term_drop` frees a node whose only box is its last field as it walks.
 - [#16](https://github.com/nicolas-abril/bend/pull/16) a host lane's chain count is kept less KEEP_WORDS, so a free tests its sign.
