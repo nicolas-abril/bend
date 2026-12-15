@@ -99,7 +99,9 @@ type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 // calls one (nest_of): clang calls tar's chain walk, at 1.4x the cycles;
 // but not a spin of over HOT_WIDE words: inlined before its own callees,
 // it calls them out of line, every word through memory (powerwindow's
-// 977-step loop called its 166-word step so, 1.7x the cycles); and not
+// 977-step loop called its 166-word step so, 1.7x the cycles; statemate's
+// 100-word steps ran 1.3x even with all of them inlined, where autopilot's
+// copies of 65 to 81 words ran 0.74x); and not
 // one that would grow its caller, inlined HOT callees included, past
 // HOT_MAX lines, a cap halved while the program so grown passes HOT_ALL
 // (hot_cap); a node past WIDE pads to its size class.
@@ -120,7 +122,7 @@ const HOT_MAX = 16384;
 
 const HOT_ALL = 524288;
 
-const HOT_WIDE = 64;
+const HOT_WIDE = 96;
 
 const USE0 = Bend.Emp<number>();
 
