@@ -3035,7 +3035,7 @@ function eff_plain(k: Name, i: number): boolean {
   const c = tld.i.find((x) => x.endsWith(".c"));
   const go = adt?.$ === "ADT" && adt.c.some((x) => pk_of(x.k) !== null)
     && c !== undefined && !fs.realpathSync(c)
-      .startsWith(fs.realpathSync(import.meta.dirname + "/effs") + "/");
+      .startsWith(fs.realpathSync(Bend.BEND_DIR + "/effs") + "/");
   FL.plain ||= go;
   return go;
 }
