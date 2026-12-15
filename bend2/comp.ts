@@ -9827,7 +9827,9 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
           () => val_arm(u, k)]];
       }
       // An arm that re-forms its node on every path, its box fields used
-      // for nothing else, keeps the node whole.
+      // for nothing else, keeps the node whole; a borrowed node is rebuilt,
+      // as handing it on whole would have its parameter owned, and each
+      // caller keep what it lent (kb's substitute: 1.75x instructions).
       const ctr = FL.book.ctrs[k], ds = ctr ? ctr_tail(ctr) : [];
       const lays = lay_node(k).arms![k];
       const arm = (cond: string, a: HTerm, skip: HTerm[]): typeof lv[0] => {
@@ -9838,8 +9840,8 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
             .length].ks.includes("box"));
         // self, made here, is in c only where arm_self put it: else c
         // passes the test only if every path fails, whatever self is
-        const [b, f] = (free ? memo(FL.dead, c, () => path_pos(c, self))
-          : path_pos(c, self)) ? [c, g] : [a, -1];
+        const [b, f] = u.rs[0] === null && (free ? memo(FL.dead, c, () =>
+          path_pos(c, self)) : path_pos(c, self)) ? [c, g] : [a, -1];
         return [cond, b, (al) => {
           const fs = node_fields(al, sw, f < 0 ? u.rs[0] : u.rs[0] ?? "s", k,
             true).slice(f ? m : lays.length);
