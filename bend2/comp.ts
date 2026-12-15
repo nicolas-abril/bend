@@ -10920,7 +10920,51 @@ function book_passes(): void {
   nv_book();
 }
 
-export function compile_book(book: Bend.Book): string {
+// A checked body spells a word's literal as its constructor over 32 bits,
+// each bit annotated with its type (some 390 objects a literal; a string
+// holds one per character): the passes walk it as the literal it was.
+const LITS = new WeakMap<Bend.Book, Bend.Book>();
+
+function lits_book(book: Bend.Book): Bend.Book {
+  return memo(LITS, book, () => {
+    const go = (t: any): any => {
+      if (!t || typeof t !== "object" || t.$ === "Lit" || t.$ === "Var"
+        || t.$ === "Ref") {
+        return t;
+      }
+      if (Array.isArray(t)) {
+        const out = t.map(go);
+        return out.every((x, i) => x === t[i]) ? t : out;
+      }
+      const v = t.$ === "Ctr" && (t.k === "U32" || t.k === "F32")
+        ? Bend.u32_from_term(t, t.k) : null;
+      if (v !== null) {
+        return Bend.Lit(t.k, v, t.s);
+      }
+      let out = t;
+      for (const j in t) {
+        const y = j === "s" || j === "T" ? t[j] : go(t[j]);
+        if (y !== t[j]) {
+          out = out === t ? { ...t } : out;
+          out[j] = y;
+        }
+      }
+      return out;
+    };
+    const tlds = Object.assign(Object.create(null), book.tlds);
+    for (const k of Object.keys(tlds)) {
+      const d = tlds[k];
+      const e = d.$ === "Def" && d.e ? go(d.e) : null;
+      if (e && e !== d.e) {
+        tlds[k] = { ...d, e, v: Bend.term_higher(e) };
+      }
+    }
+    return { ...book, tlds };
+  });
+}
+
+export function compile_book(book0: Bend.Book): string {
+  const book = lits_book(book0);
   FL = file_new(memo_book(main_pure(book)), false);
   book_passes();
   const us = c_units();
@@ -11023,7 +11067,7 @@ static Term wl_hop(Env e, THR Wl* w) {
     : [img, "#if DEVICE\n#define WL_HOP", ...hops, "#endif"].join("\n\n"), text,
   reqs);
   // keep nothing memoized: clang may run next while this process waits
-  FL = file_new(book, false);
+  FL = file_new(book0, false);
   MEMO_OPS.forEach((k) => delete OPERATIONS[k]);
   MEMO_OPS.length = 0;
   MEMO_C.length = 0;
