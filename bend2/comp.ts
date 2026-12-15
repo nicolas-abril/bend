@@ -2231,8 +2231,9 @@ function sv_refs(k: Name): Set<Name> {
     if (t.$ === "Ref") {
       out.add(t.k);
     }
-    Object.entries(t).forEach(([f, u]) => f !== "s" && (t.$ !== "Ann"
-      || f === "x") && go(u));
+    for (const f in t) {
+      f !== "s" && (t.$ !== "Ann" || f === "x") && go(t[f]);
+    }
   };
   go(e);
   e && SV_REFS.set(e, out);
