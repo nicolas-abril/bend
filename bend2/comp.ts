@@ -160,7 +160,12 @@ type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 // terms, its callees' included, is inlined there (HOT): clang would call it;
 // so is a call, in a loop or a def a loop calls, to a spin that loops or
 // calls one (nest_of): clang calls tar's chain walk, at 1.4x the cycles;
-// but not one that would grow its caller, inlined HOT callees included, past
+// but not a spin of over HOT_WIDE words: inlined before its own callees,
+// it calls them out of line, every word through memory (powerwindow's
+// 977-step loop called its 166-word step so, 1.7x the cycles; statemate's
+// 100-word steps ran 1.3x even with all of them inlined, where autopilot's
+// copies of 65 to 81 words ran 0.74x); and not
+// one that would grow its caller, inlined HOT callees included, past
 // HOT_MAX lines, a cap halved while the program so grown passes HOT_ALL
 // (hot_cap); a node past WIDE pads to its size class. A device
 // that needs more than one part of 2^PART segments splits into calls of them:
@@ -188,6 +193,8 @@ const HOT_SIZE = 1024;
 const HOT_MAX = 16384;
 
 const HOT_ALL = 524288;
+
+const HOT_WIDE = 96;
 
 const BASE_MAX = 8;
 
@@ -6679,14 +6686,14 @@ function emit_spin(sc: Scope, ck: Spine): Val {
       && FL.sites.get(k)! > 1 && memo(FL.bigs, k, () => big(k))
       || ds.length > 1 && new Set(ds).size === ds.length
         && new Set(ds.map((d) => FL.clo_of.get(d)?.src ?? d)).size === 1
-      || nest_of(k) === 1
+      || nest_of(k) === 1 && !wide(k)
       && (loop_of(sc.def).length > 0 || inner_of().has(sc.def))
       || FL.sites.get(k)!
       - [...new Set([k, ...loop_of(k)])].reduce((n, d) =>
         n + (FL.sites.get(d + " " + k) ?? 0), 0) === 1
       && FL.grpof.has(tld_name(sc.seg.def)) ? "HOT "
       // ix_cap leaves these out: clang inlined them before, one site each
-      : FL.sites.get(k) === 1 && copied(sc.def)
+      : FL.sites.get(k) === 1 && !wide(k) && copied(sc.def)
       ? (FL.hot1.add(name), "HOT ") : "";
     // a loop that takes words read off a group is told nothing of where
     // they came from, so clang keeps them in place as it would parameters
@@ -6927,9 +6934,15 @@ function nest_of(k: Name): number {
 function copied(d: Name): boolean {
   return memo(FL.copies, d, () => {
     FL.copies.set(d, false);
-    return inner_of().has(d) && (nest_of(d) === 1 || FL.sites.get(d) === 1
+    return inner_of().has(d) && !wide(d) && (nest_of(d) === 1
+      || FL.sites.get(d) === 1
       && [...FL.srcs].some(([c, xs]) => xs?.has(d) && copied(c)));
   });
+}
+
+// Whether d takes over HOT_WIDE words: no HOT call copies it.
+function wide(d: Name): boolean {
+  return fun_of(d).lays.flatMap((l) => l.ks).length > HOT_WIDE;
 }
 
 // The defs a loop calls, their callees included ("" once built).
