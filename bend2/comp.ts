@@ -3268,13 +3268,12 @@ function clo_book(roots: Name[]): void {
     }
     const c: CloDef = { d: k, env: [], hit: false };
     const e = clo_walk(c, f.h!, 0, tld.T, true);
+    // what the walk built is term_lower(f.h), copied or not: cf_book's,
+    // if the body is still this one
     if (c.hit) {
       f.h = Bend.term_higher(e);
-    } else {
-      // a walk that copied nothing built term_lower(f.h), case by case:
-      // cf_book's, if the body is still this one
-      FL.lows.set(f.h!, e);
     }
+    FL.lows.set(f.h!, e);
     todo.push(...clo_names(e));
   }
 }
