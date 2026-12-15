@@ -3915,6 +3915,24 @@ export function def_inst(book: Book, lhs: LHS, tm: Extract<HTerm, { $: "Ref" }>,
 
 // Valid
 // =====
+
+// k's checked term, checked when first read, against the book as its turn
+// in the order saw it: k and every def after it declared, bodiless.
+function base_lazy(book: Book, k: Name, tld: Def, at: number[], last: Map<Name, number>, decl: Record<Name, TLD>): void {
+  const fin = at[at.length - 1];
+  const set = (e: LTerm | undefined) => Object.defineProperty(tld, "e", { value: e, writable: true, enumerable: true, configurable: true });
+  Object.defineProperty(tld, "e", { enumerable: true, configurable: true, set, get: () => {
+    set(undefined);
+    const view = (i: number): Book => ({ ...book, tlds: new Proxy(book.tlds, { get: (o, j) =>
+      typeof j === "string" && (last.get(j) ?? -1) >= i && decl[j]?.$ === "Def" ? decl[j] : o[j as Name] }) });
+    for (const i of at) {
+      term_check(view(i), { t: Ref(k), n: 0, def: k, qs: [], u: tld.u }, tld.T, None(), Typ(Qua(Lone())), ctx_nil(), 0);
+    }
+    const e = def_check(view(fin), k, tld);
+    set(e);
+    return e;
+  } });
+}
 // book_valid throws the first Err (its first done entries are taken
 // as validated: a harness resumes past a seeded base); an order entry
 // is an event. every def declares (bodiless) up front and defines at
@@ -3947,14 +3965,30 @@ export function book_valid(book: Book, done: number = 0): void {
     last.set(book.order[i], i);
   }
   book.tlds = Object.create(null);
+  const decl: Record<Name, TLD> = Object.create(null);
   for (const k in tlds) {
     const t = tlds[k];
-    book.tlds[k] = last.has(k) && t.$ === "Def" ? { ...t, v: null } : t;
+    book.tlds[k] = decl[k] = last.has(k) && t.$ === "Def" ? { ...t, v: null } : t;
   }
+  // a base entry of a book that is not base alone checks when a reader first
+  // asks for its checked term (base_check), not in order: a build reads the
+  // defs it reaches, and base checks whole on its own
+  const lazy = book.order.slice(done).some((k) => tlds[k].b !== true);
+  const tops = new Map<Name, number[]>();
   for (let i = 0; i < book.order.length; i++) {
     const k   = book.order[i];
     const tld = tlds[k];
     const fin = last.get(k) === i;
+    if (lazy && i >= done && tld.b === true) {
+      if (tld.$ === "Def") {
+        tops.set(k, [...tops.get(k) ?? [], i]);
+        fin && tld.v !== null && base_lazy(book, k, tld, tops.get(k)!, last, decl);
+      }
+      if (fin) {
+        book.tlds[k] = tld;
+      }
+      continue;
+    }
     if (tld.$ === "ADT") {
       if (i >= done) {
         term_check(book, { t: Ref(k), n: 0, def: k, qs: [] }, tld.T, None(), Typ(Qua(Lone())), ctx_nil(), 0);
