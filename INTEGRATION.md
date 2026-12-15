@@ -545,7 +545,7 @@ Every fork PR whose head is in `opt/integration`, by area. Each is a draft on `m
 - [#28](https://github.com/nicolas-abril/bend/pull/28) an arm computes a checked Nat operation or a division once.
 - [#49](https://github.com/nicolas-abril/bend/pull/49) a word funnel compiles to one 64-bit shift.
 - [#74](https://github.com/nicolas-abril/bend/pull/74) a pick, through any pick def, of a scan's next index (the index or the index moved by a constant) or a state machine's next state, on a predictable test, is a branch.
-- [#76](https://github.com/nicolas-abril/bend/pull/76) a match on an enumeration whose arms are words is a select per word (a branch in C when no arm is a literal, an F32 in a float register, records field-wise) or a table of constants, inline or through any pick def.
+- [#76](https://github.com/nicolas-abril/bend/pull/76) a match on an enumeration whose arms are words is a select per word (a branch in C that puts the pick's own word when no arm is a literal, one line as a select, an F32 in a float register, records field-wise) or a table of constants, inline or through any pick def.
 
 ### Arrays and loops
 - [#61](https://github.com/nicolas-abril/bend/pull/61) array loops: index-bound copies without masks, helper bounds, countdown lanes, side-by-side turns, vectorized spins, array runs (replaces #9, #11, #15, #32, #41, #42).
