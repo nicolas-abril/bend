@@ -1184,6 +1184,7 @@ function file_new(book: Bend.Book, js: boolean) {
     dst: false,
     passes: new Map<Name, { i: number; key: string } | null>(),
     dsts: new Map<Name, boolean>(),
+    bares: new Map<Name, boolean>(),
   };
 }
 
@@ -2559,6 +2560,15 @@ function ctr_hole(sc: Scope, c: Spine, b: HTerm, p: Of<"Var">):
     || fun_of(c.k!).ret !== BOX) {
     return null;
   }
+  // a call that takes what a call of this step gave keeps its frame: frames
+  // build the node once the chain unwinds, in stack order; a hole builds it
+  // among the cells the other call just built and freed (operf-micro sieve's
+  // `n <> again(filter(r))`: 1.5x the cycles)
+  const res = sc.seg.frame ? sc.seg.params.slice(sc.seg.frame.at.length) : [];
+  if (c.xs.some((a) => (a = term_strip(a)).$ === "Var"
+    && sc.uses.get(probe_of(a))?.val.ws.some((w) => res.includes(w)))) {
+    return null;
+  }
   const brw = brw_of(c.k!);
   const own = (q: Of<"Var">, d: Bind) => val_owned(d.val).length > 0
     && rest_use(c.xs, q) > 0 && (rest_use([b], q) > 0 || c.xs.some((a, i) =>
@@ -2595,9 +2605,11 @@ function pass_of(k: Name): { i: number; key: string } | null {
 }
 
 // the fields that chain t (applied to as) to p, or null if it does not pass
-// p through; self is the def being read and its parameter's place
+// p through; self is the def being read and its parameter's place; st.bare:
+// a path gives p back as it came (top: not under a node or a call)
 function pass_go(t: HTerm, as: HTerm[], p: Of<"Var">, self: [Name, number],
-  st = { n: 0, ok: true }, last = true): Set<string> | null {
+  st: { n: number; ok: boolean; bare?: boolean } = { n: 0, ok: true },
+  last = true, top = true): Set<string> | null {
   const x = term_strip(t);
   const no = (u: HTerm) => rest_use([u], p) === 0;
   const one = (us: HTerm[]) => us.filter((u) => !no(u)).length === 1
@@ -2612,19 +2624,20 @@ function pass_go(t: HTerm, as: HTerm[], p: Of<"Var">, self: [Name, number],
       return null;
     }
     if (f.$ === "Lam") {
-      return pass_go(f.f(bs[0]), bs.slice(1), p, self, st, last);
+      return pass_go(f.f(bs[0]), bs.slice(1), p, self, st, last, top);
     }
     const { arms, end } = mat_arms(f);
     return !no(bs[0]) ? null : all([...arms.map(([k, h]) =>
       FL.book.ctrs[k] ? pass_go(h, [...Array.from({ length:
         FL.book.ctrs[k].n }, () => probe("f")), ...bs.slice(1)], p, self, st,
-        last) : null), term_strip(end).$ === "Efq" ? new Set<string>()
-      : pass_go(end, bs, p, self, st, last)]);
+        last, top) : null), term_strip(end).$ === "Efq" ? new Set<string>()
+      : pass_go(end, bs, p, self, st, last, top)]);
   }
   if (as.length > 0) {
     return null;
   }
   if (x.$ === "Var") {
+    st.bare ||= top && probe_of(x) === p;
     return probe_of(x) === p ? new Set() : null;
   }
   if (x.$ === "Ctr") {
@@ -2634,14 +2647,14 @@ function pass_go(t: HTerm, as: HTerm[], p: Of<"Var">, self: [Name, number],
       return null;
     }
     const w = ls.slice(0, j).flatMap((l) => l.ks).length;
-    return all([pass_go(fs[j], [], p, self, st, last),
+    return all([pass_go(fs[j], [], p, self, st, last, false),
       new Set([`${x.k}, ${w}`])]);
   }
   if (x.$ === "Let") {
     const o = term_open(x), j = one(x.v);
-    return x.v.every(no) ? pass_go(o.b, [], p, self, st, last)
-      : j < 0 || !no(o.b) ? null : all([pass_go(x.v[j], [], p, self, st, last),
-        pass_go(o.b, [], o.ps[j], self, st, false)]);
+    return x.v.every(no) ? pass_go(o.b, [], p, self, st, last, top)
+      : j < 0 || !no(o.b) ? null : all([pass_go(x.v[j], [], p, self, st, last,
+        top), pass_go(o.b, [], o.ps[j], self, st, false, top)]);
   }
   const j = ck && ck.k !== null && !ck.b ? one(ck.all) : -1;
   const at = j < 0 || ck!.all.length !== fun_of(ck!.k!).n ? null
@@ -2649,8 +2662,9 @@ function pass_go(t: HTerm, as: HTerm[], p: Of<"Var">, self: [Name, number],
   // a self call runs as a loop, so its chain is the last one
   st.n += Number(at?.key === null || !flat_of(ck!.k!));
   st.ok &&= at?.key !== null || last && term_strip(ck!.all[j]).$ === "Var";
+  st.bare ||= top && at?.i === j && at.key !== null && bare_of(ck!.k!);
   return at?.i !== j ? null : all([pass_go(ck!.all[j], [], p, self, st,
-    last), new Set(at.key ? [at.key] : [])]);
+    last, false), new Set(at.key ? [at.key] : [])]);
 }
 
 // A def that passes a parameter through has a native twin (dst_ok) that
@@ -2681,6 +2695,23 @@ function dst_ok(k: Name): boolean {
   });
 }
 
+// A def that does not recur and may give its hole back as it came (a filter's
+// step): a loop through its twin would keep the nodes it does not drop in
+// the cells it read, gaps between them, where frames freed every cell first
+// and built the kept ones back in stack order, packed. Over repeated runs a
+// LIFO heap so ordered stays in address order; the twin's leaves it
+// shuffled (operf-micro sieve: 2.8x the cycles at 9% fewer instructions).
+function bare_of(k: Name): boolean {
+  return memo(FL.bares, k, () => {
+    FL.bares.set(k, false);
+    const pa = pass_of(k), { n, h } = fun_of(k);
+    const ps = Array.from({ length: n }, () => probe("a"));
+    const st = { n: 0, ok: true, bare: false };
+    pa && pass_go(h!, ps, ps[pa.i], [k, pa.i], st);
+    return st.bare && !term_any(h!, (y) => y.$ === "Ref" && y.k === k);
+  });
+}
+
 function live_at(k: Name, i: number): number {
   const doms = tele_unbind(tld_of(k).T).doms.slice(0, i);
   return doms.filter(dom_live).length;
@@ -2694,7 +2725,8 @@ function call_hole(sc: Scope, c: Spine, b: HTerm, p: Of<"Var">):
   const ck = term_spine(b);
   const at = ck.k !== null && !ck.b && !c.b && c.k !== CLO_APPLY
     && sc.seg.ret === BOX && fun_of(c.k!).ret === BOX && !sc.seg.native
-    && rest_use([b], p) === 1 && dst_ok(ck.k) ? pass_of(ck.k) : null;
+    && rest_use([b], p) === 1 && dst_ok(ck.k) && !bare_of(ck.k)
+    ? pass_of(ck.k) : null;
   const a = at && ck.all[at.i] && term_strip(ck.all[at.i]);
   return a?.$ === "Var" && probe_of(a) === p ? ck : null;
 }
