@@ -8484,21 +8484,6 @@ function param_fixed(p: Of<"Var">): boolean {
     }));
 }
 
-// A pick of a value of words (a flat record: no box to keep or drop) picks
-// its words, so neither side is built as a node
-function word_pick(m: Spine): Lay | null {
-  const lay = m.k === "Bool.pick" ? lay_of(m.all[0]) : BOX;
-  return lay.ks.length > 1 && !lay.ks.includes("box") ? lay : null;
-}
-
-function emit_word_pick(sc: Scope, m: Spine, lay: Lay): Val {
-  const [c, a, b] = emit_each(sc, m.args, [fun_of("Bool.pick").lays[0], lay,
-    lay]).map((v, i) => val_own(val_to(sc, v, i ? lay
-    : fun_of("Bool.pick").lays[0])).map((w) => emit_alias(sc, w, "a")));
-  return val_new(lay.ks.map((_, j) => emit_alias(sc,
-    `${c[0]} ? ${a[j]} : ${b[j]}`, "a")), lay);
-}
-
 // The arms of a pick on a node, each past its fields (a default past the
 // node), and the fields each reads, when a select may run them all: no
 // arm reads a field, or each read is a word, either a packed constructor's
@@ -8851,10 +8836,6 @@ function emit_expr(sc: Scope, tm: HTerm, ty0: HTerm | null,
       if (p !== null) {
         return p;
       }
-      const wl = word_pick(m);
-      if (wl) {
-        return emit_word_pick(sc, m, wl);
-      }
       if (flat_call(x)) {
         return inl_q(sc, m) ? emit_inl(sc, m) : emit_spin(sc, m);
       }
@@ -9029,10 +9010,6 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
       const p = emit_pick(sc, c0, pick_step(c0));
       if (p !== null) {
         return emit_put(sc, dst, p);
-      }
-      const wl = word_pick(c0);
-      if (wl) {
-        return emit_put(sc, dst, emit_word_pick(sc, c0, wl));
       }
       const { h, ret } = fun_of(c0.k);
       const kept = sc.seg.def === c0.k ? sc.seg.kept : undefined;
