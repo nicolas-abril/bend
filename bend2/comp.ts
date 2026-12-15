@@ -2305,11 +2305,22 @@ function emit_select(sc: Scope, x: Of<"Mat">, ty: HTerm | null,
     sc.seg.lines.length = at;
     return val_new(ws as string[], lay);
   });
-  const ws = lay.ks.map((_, j) => {
-    const w = (o: Val) => fl[j] ? `f32_unbox(${o.ws[j]})` : o.ws[j];
+  // a word's select is a branch in C: clang makes it a select itself once
+  // inlining shows its operands, but canonicalizes a ternary before, and
+  // missed gsm_dec's I32.asr (on a's sign, ~(~a >> n) or a >> n) as one
+  // ashr: 1.55x the instructions; an F32 keeps a float register's ternary
+  const ws = lay.ks.map((kd, j) => {
+    if (!fl[j]) {
+      const [t] = emit_hold(sc, ["0"], "k", [kd]);
+      file_push(sc, outs.map((o, i) => `${i === 0 ? "" : "} else "}${
+        i < outs.length - 1 ? `if (${lv[i][0]}) ` : ""}{ ${t} = ${o.ws[j]};`)
+        .join(" ") + " }");
+      return t;
+    }
     const e = outs.slice(0, -1).reduceRight((r, o, i) =>
-      `${lv[i][0]} ? ${w(o)} : ${r}`, w(outs.at(-1)!));
-    return fl[j] ? `f32_rewrap(${e})` : `(${e})`;
+      `${lv[i][0]} ? f32_unbox(${o.ws[j]}) : ${r}`,
+      `f32_unbox(${outs.at(-1)!.ws[j]})`);
+    return `f32_rewrap(${e})`;
   });
   emit_put(sc, dst, val_new(ws, lay));
   return true;
