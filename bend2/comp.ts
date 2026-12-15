@@ -5646,9 +5646,10 @@ function arr_q(k: Kind): boolean {
   return k === "box" && fact("type", "Array");
 }
 
+// A returned handle tests the words in order, as a state keeps them.
 function arr_loc(sc: Scope, a: string): string {
   const p = sc.seg.params.indexOf(a);
-  return sc.seg.ks.reduce((s, k, i) => sc.seg.native
+  return sc.seg.ks.reduceRight((s, k, i) => sc.seg.native
     && arr_q(k) && (p < 0 || p === i)
     ? `${a} == h${i} ? q${i} : ${s}` : s, `blk_loc(e.mem, ${a})`);
 }
