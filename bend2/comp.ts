@@ -1493,8 +1493,11 @@ function fuse_of(c: Name, p: Name): Name | null {
     }
     FL.fuses.set(k, k);
     let [hit, lost] = [false, false];
-    const call = (xs: HTerm[]) => Bend.Ann(xs.reduce((f, x) => Bend.App(f, x),
-      Bend.Ref(c)), tc.ret);
+    // the first argument is the producer's result: a bare constructor of a
+    // datatype with parameters needs its type
+    const call = ([x, ...zs]: HTerm[]) => Bend.Ann(zs.reduce((f, z) =>
+      Bend.App(f, z), Bend.App(Bend.Ref(c), Bend.Ann(x, tc.doms[0][2]))),
+    tc.ret);
     // A result that forks (a parallel let forwarded into it, or two calls in
     // its fields) is not fused into an arm that loops on c: c's tail call
     // would run the producer's calls one after the other.
