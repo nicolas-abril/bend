@@ -5545,13 +5545,52 @@ function val_arms(sc: Scope, lay: Lay, sel: string, read: (k: Name) => Val[],
   }
   const out = emit_hold(sc, lay.ks.map(() => "0"), "o", lay.ks);
   const t = emit_alias(sc, sel, "t");
-  emit_chain(sc, arms.map((k, i) => [box ? `term_aux(${t}) == ${cid_mac(k)}`
-    : `${t} == ${i}`, () => {
+  const cs = arms.map((k, i) => box ? `term_aux(${t}) == ${cid_mac(k)}`
+    : `${t} == ${i}`);
+  const at = sc.seg.lines.length;
+  emit_chain(sc, arms.map((k, i) => [cs[i], () => {
     file_push(sc, `${out[0]} = ${i};`);
     vs({ ...sc, spares: [] }, k).flatMap((f) => val_own(f)).forEach((w, n) =>
       file_push(sc, `${out[1 + n]} = ${w};`));
   }]));
+  chain_select(sc, at, cs, out);
   return val_new(out, lay);
+}
+
+// A chain from at whose arms only put words, each read off a name without a
+// load or a call that keeps, is a select per word: clang would sink a load
+// before the chain that only an arm reads into that arm, which then cannot
+// be a select (a mispredicted branch on an unpredictable tag).
+function chain_select(sc: Scope, at: number, cs: string[], out: string[]):
+  void {
+  if (FL.js) {
+    return;
+  }
+  const ls = sc.seg.lines;
+  const tab = "  ".repeat(sc.seg.tab);
+  const sets: Map<string, string>[] = [];
+  for (const l of ls.slice(at).map((l) => l.slice(tab.length))) {
+    const m = /^ {2}(\w+) = ([^=[]*);$/.exec(l);
+    if (/^(\} else (if \(.*\) )?|if \(.*\) )\{$/.test(l)) {
+      sets.push(new Map());
+    } else if (m && out.includes(m[1]) && sets.length > 0
+      && [...m[2].matchAll(/(\w+)\s*\(/g)].every((c) =>
+        c[1] === "term_aux" || c[1] === "term_loc")) {
+      sets.at(-1)!.set(m[1], m[2]);
+    } else if (l !== "}") {
+      return;
+    }
+  }
+  if (sets.length !== cs.length) {
+    return;
+  }
+  const word = (o: string) => sets.reduceRight((e, s, i) => {
+    const w = s.get(o) ?? "0";
+    return i === cs.length - 1 || w === e ? w
+      : `${cs[i]} ? ${/^\w+$/.test(w) ? w : `(${w})`} : ${e}`;
+  }, "0");
+  ls.splice(at, ls.length - at, ...out.flatMap((o) => word(o) === "0" ? []
+    : [`${tab}${o} = ${word(o)};`]));
 }
 
 function val_box(sc: Scope, v: Val): string {
