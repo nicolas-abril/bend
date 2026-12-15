@@ -30,7 +30,7 @@ import * as Safe from "./safe.ts";
 // Constants
 // =========
 
-const VERSION = "2.0.40";
+const VERSION = "2.0.41";
 
 // BUILD tags a fork's bend after its version as semver build metadata:
 // "+win" prints bend <version>+win; upstream leaves it empty
@@ -298,17 +298,17 @@ async function cli_file(args: string[]): Promise<void> {
     cli_fail("--checkup takes no -o: a binary holds one main, so build each"
       + " import alone");
   }
+  const seen = new Map<string, string | null>();
   try {
     if (file.endsWith(".html")) {
       return await cli_bundle(file, outs[0]);
     }
     if (publish) {
-      return await cli_publish(file, named);
+      return await cli_publish(file, named, seen);
     }
     if (checkup) {
       return await cli_checkup(file);
     }
-    const seen = new Map<string, string | null>();
     const book = await book_read(file, undefined, seen);
     if (only || verdict) {
       process.exitCode = cli_verdict(book, verdict);
@@ -342,16 +342,17 @@ async function cli_file(args: string[]): Promise<void> {
       }
     }
     for (const out of outs) {
-      cli_emit(book, out);
+      await cli_emit(book, out);
     }
   } catch (e) {
-    cli_say(2, book_err(e) + "\n");
+    cli_say(2, book_err(e, seen) + "\n");
     process.exitCode = 1;
   }
 }
 
 // cli_checkup checks and runs each import of the file alone (Base read
-// once, seeded into every module that imports it); one that fails fails it.
+// once, seeded into every module whose first import is Base, as the loader
+// would read it); one that fails fails it.
 async function cli_checkup(file: string): Promise<void> {
   const base = await book_read(BASE);
   let bad = false;
@@ -373,7 +374,7 @@ async function cli_checkup(file: string): Promise<void> {
     cli_say(1, "--- " + m[1] + " ---\n");
     let code = 1;
     try {
-      const own = /^(?:[\t\r ]*(?:(?:#|import )[^\n]*)?\n)*[\t ]*import Base\s/
+      const own = /^(?:[\t\r ]*(?:#[^\n]*)?\n)*[\t ]*import Base\s/
         .test(fs.readFileSync(at, "utf8"));
       code = book_run(await book_read(at, own ? base : undefined), [at]);
     } catch (e) {
@@ -409,7 +410,26 @@ function output_conflicts(out: string, ins: Set<string>): boolean {
     || [...ins].some((input) => same_file(at, input))));
 }
 
-function cli_emit(book: Bend.Book, out: string): void {
+// the build step in flight, and the signal that has told bend to stop
+let STEP: child.ChildProcess | undefined;
+let STOP: NodeJS.Signals | undefined;
+
+// step_kill signals the step in flight and all it started: a step leads a
+// process group of its own (clang compiles in a child of the one bend runs).
+function step_kill(sig: NodeJS.Signals): void {
+  try {
+    if (STEP?.pid !== undefined) {
+      process.kill(-STEP.pid, sig);
+    }
+  } catch {}
+}
+
+// A binary builds from a C file in a folder of its own. From the folder's
+// first moment to its last, a signal that would end bend first ends the step
+// in flight (killed at a second signal, or 5 s after the first, if it is
+// still there); then the folder is removed and bend ends by that signal.
+// (SIGKILL reaches no handler: it still leaves the folder and the step.)
+async function cli_emit(book: Bend.Book, out: string): Promise<void> {
   if (out.endsWith(".mjs")) {
     fs.writeFileSync(out, Comp.js_lib(book, true));
   } else if (/\.c?js$/.test(out)) {
@@ -422,14 +442,28 @@ function cli_emit(book: Bend.Book, out: string): void {
       cli_say(2, "BendTT: out of scope, so not in " + out + ":\n" + oos.join(""));
     }
   } else {
+    const text = Comp.compile_book(book);
+    const sigs = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+    const stop = (sig: NodeJS.Signals) => {
+      step_kill(STOP === undefined ? sig : "SIGKILL");
+      if (STOP === undefined) {
+        STOP = sig;
+        setTimeout(() => step_kill("SIGKILL"), 5000).unref();
+      }
+    };
+    sigs.forEach((s) => process.on(s, stop));
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bend-"));
     try {
       const c = path.join(dir, path.basename(out) + ".c");
-      fs.writeFileSync(c, Comp.compile_book(book));
+      fs.writeFileSync(c, text);
       Bun.gc(true);
-      cli_build(out, c);
+      await cli_build(out, c);
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+      sigs.forEach((s) => process.off(s, stop));
+      if (STOP !== undefined) {
+        process.kill(process.pid, STOP);
+      }
     }
   }
 }
@@ -488,7 +522,7 @@ function cc_find(gpu: boolean): string {
 // on Linux it links the X11 (plus libdl, for dlopen before glibc 2.34) and
 // ALSA libraries it includes.
 // The GPU program's build runs without the user's $BENDRTS.
-function cli_build(bin: string, file: string): void {
+async function cli_build(bin: string, file: string): Promise<void> {
   const c     = fs.readFileSync(file, "utf8");
   const mac   = process.platform === "darwin";
   const cuda  = [process.env.CUDA_HOME, process.env.CUDA_PATH,
@@ -513,8 +547,13 @@ function cli_build(bin: string, file: string): void {
   const steps: [string, string[]][] = bangs
     ? [[cc, gpu], [path.resolve(bin), ["+RTS", "--gpu-build"]]] : [[cc, cpu]];
   for (const [cmd, args] of steps) {
-    if (child.spawnSync(cmd, args, { stdio: "inherit",
-      env: { ...process.env, BENDRTS: "" } }).status !== 0) {
+    const run = child.spawn(cmd, args, { stdio: "inherit", detached: true,
+      env: { ...process.env, BENDRTS: "", TMPDIR: path.dirname(file) } });
+    STEP = run;
+    const code = await new Promise((done) =>
+      run.on("close", done).on("error", done));
+    STEP = undefined;
+    if (code !== 0 || STOP !== undefined) {
       throw "Error: " + path.basename(cmd) + " failed to build " + bin;
     }
   }
@@ -670,8 +709,8 @@ async function cli_bundle(page: string, dir: string): Promise<void> {
 // cli_publish checks the file, then posts what the loader read (no TODO
 // left) to the hub with its proof of work, and prints the import line.
 // First it prints the terms and the license the hub will show.
-async function cli_publish(file: string, named?: string): Promise<void> {
-  const seen = new Map<string, string | null>();
+async function cli_publish(file: string, named: string | undefined,
+  seen: Map<string, string | null>): Promise<void> {
   const book = await book_read(file, undefined, seen);
   const files = pkg_files(file, book, seen);
   const entry = Object.keys(files)[0];
@@ -1074,7 +1113,10 @@ async function book_read(file: string, base?: Bend.Book,
 
 // a failed check: bend2's reason, which book_err prints under FAIL
 class Check_Fail {
-  constructor(readonly why: unknown) {}
+  readonly why: unknown;
+  constructor(why: unknown) {
+    this.why = why;
+  }
 }
 
 function book_seed(base: Bend.Book): Bend.Book {
@@ -1109,9 +1151,29 @@ function book_run(book: Bend.Book, argv: string[]): number {
   return 0;
 }
 
-function book_err(e: unknown): string {
+// Base and the entry share a namespace. Their parser spans use different file
+// objects. A file that fails to load still has a null namespace in seen.
+function book_location(err: Bend.Err, seen: Map<string, string | null>): string {
+  const span = err.spn;
+  if (span === undefined) {
+    return "";
+  }
+  const files = [...seen].reverse();
+  const bool = err.bok.tlds.Bool;
+  const base = !!bool?.b && bool.T.s?.file === span.file;
+  const source = files.find(([p, ns]) => ns === span.file.ns && (p === BASE) === base)
+    ?? files.find(([, ns]) => ns === null);
+  if (source === undefined) {
+    return "";
+  }
+  const lines = span.file.str.slice(0, span.beg).split("\n");
+  const column = lines[lines.length - 1].length + 1;
+  return "\n--> " + source[0] + ":" + lines.length + ":" + column;
+}
+
+function book_err(e: unknown, seen: Map<string, string | null> | null = null): string {
   if (e instanceof Check_Fail) {
-    return FAIL + "\n" + book_err(e.why);
+    return FAIL + "\n" + book_err(e.why, seen);
   }
   if (e instanceof AggregateError) {
     return e.errors.map((m) => Bun.inspect(m, { colors: false })).join("\n")
@@ -1123,17 +1185,19 @@ function book_err(e: unknown): string {
       + " literal too large to expand)";
   }
   const err = e as Bend.Err;
-  return err?.$ === "Err" ? Bend.err_show(err) : String(e);
+  return err?.$ === "Err" ? Bend.err_show(err)
+    + (seen === null ? "" : book_location(err, seen)) : String(e);
 }
 
 // Load
 // ====
 
 async function load_js(path: string): Promise<string> {
+  const seen = new Map<string, string | null>();
   try {
-    return Comp.js_lib(await book_read(path), true);
+    return Comp.js_lib(await book_read(path, undefined, seen), true);
   } catch (e) {
-    throw new Error(book_err(e));
+    throw new Error(book_err(e, seen));
   }
 }
 

@@ -11,6 +11,11 @@ import { formatBend } from "../formatter.js";
 // `case` or `def` header, `=>` lambda opener, `;`, `(` or parenthesized `,`
 // to that body's column. [source, formatted]
 const pinned = [
+  ...[0, 1, 2].map((q) => {
+    const source = "def Box.pure(-A: Type, x: A) -> A: x\n\n"
+      + `def main() -> Quant:\n  do Box<Quant>:\n    return &${q}\n`;
+    return [source, source];
+  }),
   ...[0, 1, 2].flatMap((q) => [
     [
       `def main()->Quant:\n    (x=&0;&${q})\n`,
@@ -302,6 +307,7 @@ test("uses tabs when requested and is idempotent", () => {
 test("formats Bend prefix forms without changing infix operators", () => {
   const source = "law use:\n    for + value: U32\n    List< & 2,U32>\n    & item:U32 -> { item==item:U32}\n    \\ {}\n    % proof : {==}";
   assert.equal(formatBend(source), "law use:\n  for +value: U32\n  List<&2, U32>\n  &item: U32 -> {item == item: U32}\n  \\{}\n  % proof : {==}");
+  assert.equal(formatBend("return U32 & U32"), "return U32 & U32");
 });
 
 test("keeps the gap after % that separates modulo from rewrite", () => {
@@ -325,6 +331,13 @@ test("preserves adjacency in natural-number successor patterns", () => {
 test("keeps adjacent parallel binders and template quantities", () => {
   assert.equal(formatBend("+a +b=x y"), "+a +b = x y");
   assert.equal(formatBend("f(~ & 2,~T,[1,2])"), "f(~&2, ~T, [1, 2])");
+});
+
+test("keeps erased parameters glued to their opener", () => {
+  assert.equal(formatBend("type Box<-T: Type> is Type:\n  Box{}"), "type Box<-T: Type> is Type:\n  Box{}");
+  assert.equal(formatBend("def G(-B: @-x: A -> Type) -> Type:\n  A"), "def G(-B: @-x: A -> Type) -> Type:\n  A");
+  assert.equal(formatBend("law L:\n  for f: @+x: F32 -> F32\n  Type"), "law L:\n  for f: @+x: F32 -> F32\n  Type");
+  assert.equal(formatBend("do IO<Unit>:\n  x : U32 <- f()"), "do IO<Unit>:\n  x : U32 <- f()");
 });
 
 test("formats dot operators and keeps continuation operators infix", () => {

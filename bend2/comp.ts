@@ -641,7 +641,7 @@ function ty_holds(A: HTerm | null, p: Name | { tags: string; not: boolean },
   const xs = t.x.map((x, i) => vs[i] ? ty_key(x) : "");
   const ys = w.on.get(t.k);
   const re = !!ys && xs.some((x, i) => x.length > ys[i]);
-  const key = t.k + (!re && xs);
+  const key = JSON.stringify([t.k, re ? null : xs]);
   const at = w.seen.get(key);
   if (tld?.$ !== "ADT" || at !== undefined) {
     w.low = Math.min(w.low, at ?? Infinity);
@@ -718,7 +718,7 @@ function lay_el(A: HTerm | null): Lay {
   const t = ty_wnf(A);
   if (t?.$ !== "ADT") {
     return ty_tag(t, "All Eql Typ Qnt") ? BOX
-      : die("an open Array element type");
+      : die("an open Array element type in " + Bend.name_key(FL.unit!.name));
   }
   const tld = tld_of(t.k);
   return lay_of(tld?.$ === "ADT" && tld.c[0] ? tele_unbind(tld.c[0].T).ret : A);
@@ -1102,23 +1102,25 @@ function flat_of(k: Name): boolean {
 // Io
 // ==
 
-function io_base(book: Bend.Book, t: HTerm): HTerm[] | null {
+function io_base(book: Bend.Book, t: HTerm, mod = false): HTerm | null {
   const io = book.tlds.IO;
   if (io?.$ !== "Def" || !io.b) {
     return null;
   }
-  const [h, xs] = Bend.term_unapply(Bend.term_wnf({ ...book, tlds:
-    Object.assign(Object.create(book.tlds), { IO: { ...io, v: null } }) }, t));
-  return h.$ === "Ref" && h.k === "IO" ? xs : null;
+  book = { ...book, tlds:
+    Object.assign(Object.create(book.tlds), { IO: { ...io, v: null } }) };
+  const ret = mod ? Bend.tele_unbind(book, t).ret : Bend.term_wnf(book, t);
+  return ret.$ === "App"
+    && ret.f.$ === "Ref" && ret.f.k === "IO" ? ret.x : null;
 }
 
 export function io_type(book: Bend.Book): HTerm | null {
   const main = book.tlds.main;
-  const xs = main?.$ === "Def" ? io_base(book, main.T) : null;
-  if (xs && def_foreign(main)) {
+  const type = main?.$ === "Def" ? io_base(book, main.T) : null;
+  if (type && def_foreign(main)) {
     die("main must be a filled def: a foreign main cannot anchor IO");
   }
-  return xs?.length === 1 ? xs[0] : null;
+  return type;
 }
 
 export function io_run(book: Bend.Book, args: string[]): number {
@@ -1273,23 +1275,23 @@ function fact_when(kind: string, k: string, f: () => void): void {
   }
 }
 
-function facts_hot(def: Name, B: HTerm | null, force: boolean,
+function facts_hot(def: Name, B: HTerm, force: boolean,
   local = false): void {
-  const key = [def, force, local, B && ty_key(B)].join(" ");
+  const key = [def, force, local, ty_key(B)].join(" ");
   if (FL.heat.has(key)) {
     return;
   }
   FL.heat.add(key);
-  const w = ty_wnf(B);
-  if (w?.$ === "Lam") {
+  const w = ty_wnf(B)!;
+  if (w.$ === "Lam") {
     return facts_hot(def, w.f(DUMMY), force, local);
   }
-  if (w?.$ !== "ADT") {
+  if (w.$ !== "ADT") {
     if (!force) {
       return;
     }
     const hot = (x: HTerm) => facts_hot(def, x, true, local);
-    const m = w?.$ === "App" && term_spine(w);
+    const m = w.$ === "App" && term_spine(w);
     const fam = m && done_live(m.tld) && term_strip(Bend.term_unapply(
       m.all.reduce((b, x) => Bend.term_apply(b, x), m.tld.v!))[0]);
     if (m && fam && fam.$ === "Mat") {
@@ -1299,17 +1301,17 @@ function facts_hot(def: Name, B: HTerm | null, force: boolean,
       }
       return;
     }
-    if (w?.$ === "Mat") {
+    if (w.$ === "Mat") {
       return term_kids(w).forEach(hot);
     }
-    const dom = w?.$ === "Var" && !local
+    const dom = w.$ === "Var" && !local
       && tele_unbind(tld_of(def).T).doms[w.i];
     if (dom && dom[1] === w.k && !dom_live(dom)) {
       fact_add("arg", arg_key(def, w.i));
     } else if (ty_tag(w, "All Var App")) {
       fact_add("open");
     } else if (!ty_tag(w, "Typ Qnt Qua Min Eql Rfl Lit Ctr Efq Ref")) {
-      die(`a type the C facts cannot read (${w?.$ ?? "no type"})`);
+      die(`a type the C facts cannot read (${w.$})`);
     }
     return;
   }
@@ -1933,7 +1935,7 @@ function anf(t: HTerm, ty: HTerm | null = null): HTerm {
         return go(o.b, top, T);
       }
       case "Lam": {
-        const all = T && Bend.tele_open(FL.book, T);
+        const all = T && ty_all(T);
         if (all?.q.$ !== "None") {
           return s;
         }
@@ -2267,10 +2269,13 @@ function emit_unfold(sc: Scope, m: Spine): HTerm | null {
     return null;
   }
   const fs = emit_fold_args(sc, m);
-  const doms = tele_unbind(m.tld!.T).doms;
-  const lets = fs.map((a, i) => !m.live[i] || term_const(a)
-    || term_strip(a).$ === "Var" ? null
-    : { p: probe("a"), v: Bend.Ann(a, doms[i][2]) });
+  let T = m.tld!.T;
+  const lets = fs.map((a, i) => {
+    const f = ty_all(T);
+    T = f.B(a);
+    return !m.live[i] || term_const(a) || term_strip(a).$ === "Var" ? null
+      : { p: probe("a"), v: Bend.Ann(a, f.A) };
+  });
   const bad = (y: HTerm): boolean => y.$ === "Lam" || mat_head(y)
     || lets.some((l) => l?.p === y && term_any(l.v, bad));
   let xs = fs.map((a, i) => lets[i]?.p ?? a);
@@ -2533,7 +2538,7 @@ function row_val(sc: Scope, s: HTerm, ty: HTerm | null): Cell | null {
     const k = ty === null ? FL.book.ctrs[c.k].f : ty_adt(ty)?.k;
     const u = k === "U32" || k === "F32" ? Bend.u32_from_term(c, k) : null;
     return u !== null ? k === "F32" ? Bend.f32_from_bits(u) : u
-      : k === "Nat" ? nat_peel(c)[1] : k === "Bool" ? c.k === "True" : null;
+      : k === "Nat" ? nat_peel(c)[1] : null;
   }
   const m = term_spine(s);
   const js = m.t.$ === "Ref" ? intr_of(m.t.k)?.JS : undefined;
@@ -3049,9 +3054,6 @@ function js_match(sc: Scope, x: HTerm, ty: HTerm | null, args: string[]): void {
 }
 
 function js_def(k: Name, def: Bend.Def): void {
-  if (intr_of(k)) {
-    return;
-  }
   const sc = scope_new();
   sc.seg.def = k;
   FL.unit!.segs.push(sc.seg);
@@ -3091,22 +3093,22 @@ function js_def(k: Name, def: Bend.Def): void {
   file_push(sc, "");
 }
 
-// Across a host edge a Nat comes in as a number nat_in checks; text gets
-// U+FFFD for non-scalars.
+// Across a host edge nat_in checks a Nat, a U32 is masked; text gets U+FFFD
+// for non-scalars.
 function host(A: HTerm | null, x: string, out: boolean): string {
   const k = ty_adt(A)?.k;
   return k === "Char" || k === "String" ? `str_${out ? "out" : "in"}(${x})`
-    : k === "Nat" && !out ? `nat_in(${x})`
-    : k === "F32" && !out ? `Math.fround(${x})` : x;
+    : out ? x : k === "Nat" ? `nat_in(${x})`
+    : k === "F32" ? `Math.fround(${x})` : k === "U32" ? `${x} >>> 0` : x;
 }
 
-// A module (the .bend loader, -o <out>.mjs) roots and exports each callable
-// def by book name: "lib:value" differs from a root "lib.value".
+// A module (the .bend loader, -o <out>.mjs) exports its own callable defs.
 export function js_lib(book: Bend.Book, mod = false): string {
   FL = file_new(book, true);
   const outs = !mod ? null : [...new Set(FL.book.order)].filter((k) => {
     const t = tld_of(k);
-    return done_live(t) && !t.b && t.x === 0 && io_base(FL.book, t.T) === null;
+    return done_live(t) && !t.b && t.x === 0 && !k.includes(":")
+      && !io_base(FL.book, t.T, true);
   });
   file_book(outs ?? ["main"]);
   (outs ?? ["main"]).forEach(unit_need);
@@ -3136,9 +3138,7 @@ export function js_lib(book: Bend.Book, mod = false): string {
     ...entries, ...[...FL.tabs].map(([r, i]) => `const TAB_${i} = [${r}];`)].join("\n")
     + lib;
   // a module's host outlives its book
-  if (mod) {
-    FL = null!;
-  }
+  if (mod) FL = null!;
   return js;
 }
 
@@ -3692,7 +3692,8 @@ INLINE u64 nat_chk(Env e, u64 n) {
 }
 
 INLINE u64 nat_mul(Env e, u64 a, u64 b) {
-  return nat_chk(e, b != 0 && a > NAT_IMM / b ? NAT_IMM + 1 : a * b);
+  return nat_chk(e, (a | b) >> 32 && b && a > NAT_IMM / b
+    ? NAT_IMM + 1 : a * b);
 }
 
 INLINE u64 map_msb_u(u64 n, u32 x) {
@@ -3872,10 +3873,9 @@ OUTLINE Term rfc_wrap(Env e, Term t, u32 cnt) {
 }
 
 INLINE Term rfc_seal(Env e, Term t) {
-  if (term_tag(t) != TAG_CTR || term_rfc(t)) {
-    return t;
-  }
-  return rfc_wrap(e, t, 1);
+  u64 g = term_tag(t);
+  return !term_rfc(t) && (g == TAG_CTR
+    || BLK_SHR && (g == TAG_ARR || g == TAG_BUF)) ? rfc_wrap(e, t, 1) : t;
 }
 
 INLINE void rfc_bump(Env e, u64 r, u32 k) {
@@ -3899,13 +3899,10 @@ INLINE Term term_keep(Env e, Term t, u32 k) {
 // A redirect cell holds its target's loc over a 24-bit count, which only
 // atomic adds on the low word change: the loc bits never do. The host reads
 // the cell in one relaxed 64-bit load; the device's plain load may tear into
-// two halves, both holding the same loc. A shared node's fields never change
-// either, so ctr_take copies them before it acquires.
+// two halves with the same loc. Shared fields stay fixed, so ctr_take
+// copies them before acquiring.
 INLINE u64 term_peek(DEV u64* H, Term t) {
-  if (term_rfc(t)) {
-    return w64_load(&H[term_loc(t)]) >> 24;
-  }
-  return term_loc(t);
+  return term_rfc(t) ? w64_load(&H[term_loc(t)]) >> 24 : term_loc(t);
 }
 
 // Base's Map.bit on the key in place: a char is a presence bit, 32 code bits
@@ -5947,16 +5944,12 @@ int main(int argc, char** argv) {
       }
       i += 1;
     } else if (!strcmp(a, "--gpu")) {
-      double n   = strtod(v, &end);
-      u64    mul = !strcmp(end, "GB") ? 1ull << 30
-        : !strcmp(end, "MB") ? 1ull << 20 : 0;
-      mem = (u64)(n * (double)mul);
-      if (!strcmp(v, "off")) {
-        gpu = 0;
-      } else if (!strcmp(v, "on")
-        || (mem >= 16384 && end == v + strspn(v, "0123456789."))) {
-        gpu = 1;
-      } else {
+      double n = strtod(v, &end);
+      n  *= !strcmp(end, "GB") ? 1 << 30 : !strcmp(end, "MB") ? 1 << 20 : 0;
+      mem = n >= 16384 && n < 0x1p64 && end == v + strspn(v, "0123456789.")
+        ? n : 0;
+      gpu = strcmp(v, "off") != 0;
+      if (gpu && strcmp(v, "on") && !mem) {
         err_fail("expected on, off or a size like 4GB after --gpu");
       }
       i += 1;
@@ -6167,10 +6160,11 @@ function cli(argv) {
       process.exit(0);
     } else {
       const re = a === "--threads" ? /^0*[1-9]\d*$/ : a === "--gpu"
-        ? /^(on|off|(\d*(?:\.\d*)?)([GM])B)$/ : undefined;
+        ? /^(on|off|([\d.]*)([GM])B)$/ : undefined;
       const m  = re?.exec(argv[++i]);
       if (!m || m[3]
-        && !(m[2] * 2 ** (m[3] === "G" ? 30 : 20) >= 16384)) {
+        && !((m[2] *= 2 ** (m[3] === "G" ? 30 : 20)) >= 16384
+          && m[2] < 2 ** 64)) {
         io_errs("bend: " + (re === undefined ? "unknown runtime option " + a
           : a === "--gpu" ? "expected on, off or a size like 4GB after --gpu"
           : "expected a thread count of 1 or more after --threads"));
@@ -6229,6 +6223,9 @@ function io_out(fd, data) {
 let io_held = null;
 
 function io_std(data) {
+  if (data.length === 0) {
+    return;
+  }
   io_held ??= !require("tty").isatty(1) && [];
   if (!io_held) {
     return io_out(1, data);
