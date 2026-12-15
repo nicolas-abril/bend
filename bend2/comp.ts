@@ -8375,7 +8375,7 @@ function pick_step(m: Spine): boolean {
 function pick_shape(m: Spine): { ix: Of<"Var"> | null; vs: HTerm[] } | null {
   const ts: HTerm[] = [];
   const vs: HTerm[] = [];
-  if (m.k === null || m.b || !pick_def(m.k)
+  if (m.k === null || m.b || !pick_def(m.k, true)
     || !pick_leaves(fun_of(m.k).h!, m.all, ts, vs)) {
     return null;
   }
@@ -8428,19 +8428,25 @@ function br_tests(k: Name): Set<Of<"Var">> {
   });
 }
 
-// The tests and the values of a pick def's body on the arguments xs.
-function pick_leaves(b: HTerm, xs: HTerm[], ts: HTerm[], vs: HTerm[]): boolean {
+// The tests and the values of a pick def's body on the arguments xs; a
+// constructor's arm opens its fields first.
+function pick_leaves(b: HTerm, xs: HTerm[], ts: HTerm[], vs: HTerm[],
+  n = 0): boolean {
   let s = term_strip(b);
+  for (; s.$ === "Lam" && n > 0; n--) {
+    s = term_strip(term_open(s).b);
+  }
   for (; s.$ === "Lam" && xs.length > 0; xs = xs.slice(1)) {
     s = term_strip(s.f(xs[0]));
   }
-  if (s.$ !== "Mat" || xs.length === 0) {
-    return s.$ !== "Mat" && xs.length === 0 && vs.push(s) > 0;
+  if (s.$ !== "Mat" || xs.length === 0 || n > 0) {
+    return s.$ !== "Mat" && xs.length === 0 && n === 0 && vs.push(s) > 0;
   }
   const { arms, end } = mat_arms(s);
   ts.push(xs[0]);
-  return arms.every(([, h]) => pick_leaves(h, xs.slice(1), ts, vs))
-    && (arms.length >= enum_k(arms[0][0]) || pick_leaves(end, xs, ts, vs));
+  return arms.every(([k, h]) => pick_leaves(h, xs.slice(1), ts, vs,
+    FL.book.ctrs[k]?.n ?? 0))
+    && (arms.length >= adt_k(arms[0][0]) || pick_leaves(end, xs, ts, vs));
 }
 
 // t is a loop invariant, or Bool.and/or/not over comparisons with a
