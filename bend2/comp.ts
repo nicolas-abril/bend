@@ -8631,7 +8631,10 @@ function emit_select(sc: Scope, x: Of<"Mat">, ty: HTerm | null,
   }
   const fl = (dst && FL.floats.get(dst)) ?? ty_floats(T, lay);
   const rest = args.slice(1).map((v) => pick_hold(sc, v));
-  const outs = lv.map(([, h, fs]) => {
+  // which words each arm puts as literals, directly or through a name it
+  // binds to one
+  const lits: boolean[][] = [];
+  const outs = lv.map(([, h, fs], i) => {
     const o = val_new(emit_hold(sc, lay.ks.map(() => "0"), "k", lay.ks), lay);
     const al = { ...sc, uses: new Map(sc.uses), spares: [], hole: undefined,
       then: undefined, zr: sc.seg.params };
@@ -8644,13 +8647,32 @@ function emit_select(sc: Scope, x: Of<"Mat">, ty: HTerm | null,
     const xs = sc.seg.lines.slice(at + o.ws.length);
     const ws = o.ws.map((w, j) => new RegExp(`^\\s*${w} = (.*);$`)
       .exec(xs[j] ?? "")?.[1]);
+    const put = (w: string) => xs.map((x) => new RegExp(`^\\s*(?:\\w+ )?${w}`
+      + ` = (\\w+);$`).exec(x)?.[1]).findLast((v) => v !== undefined);
+    const lit = (v: string | undefined, n: number): boolean => v !== undefined
+      && (/^\d+u?l*$/.test(v) || n > 0 && lit(put(v), n - 1));
+    lits[i] = o.ws.map((w) => lit(w, 2));
     if (xs.length !== o.ws.length || ws.some((w) => !/^\w+$/.test(w ?? ""))) {
       return o;
     }
     sc.seg.lines.length = at;
     return val_new(ws as string[], lay);
   });
-  const ws = lay.ks.map((_, j) => {
+  // a word's select of no literal is a branch in C: clang makes it a select
+  // itself once inlining shows its operands, but canonicalizes a ternary
+  // before, and missed gsm_dec's I32.asr (on a's sign, ~(~a >> n) or a >> n)
+  // as one ashr: 1.55x the instructions. A literal arm keeps the ternary,
+  // which clang folds to arithmetic (lift's stim, b | l | t | d of picks
+  // between a word and 0, ran 1.04x the instructions as branches), and so
+  // does an F32 (a float register)
+  const ws = lay.ks.map((kd, j) => {
+    if (!fl[j] && !lits.some((l) => l[j])) {
+      const [t] = emit_hold(sc, ["0"], "k", [kd]);
+      file_push(sc, outs.map((o, i) => `${i === 0 ? "" : "} else "}${
+        i < outs.length - 1 ? `if (${lv[i][0]}) ` : ""}{ ${t} = ${o.ws[j]};`)
+        .join(" ") + " }");
+      return t;
+    }
     const w = (o: Val) => fl[j] ? `f32_unbox(${o.ws[j]})` : o.ws[j];
     const e = outs.slice(0, -1).reduceRight((r, o, i) =>
       `${lv[i][0]} ? ${w(o)} : ${r}`, w(outs.at(-1)!));
