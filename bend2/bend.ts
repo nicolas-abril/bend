@@ -315,7 +315,7 @@ export type Env = List<HTerm | ((s?: Span) => HTerm)>;
 export type Ctr  = { k: Name; n: number; T: HTerm; f: Name }
 export type Ctrs = Array<Ctr>;
 export type ADT  = { $: "ADT"; n: number; g: number; T: HTerm; c: Ctrs; b?: Bool; };
-export type Def  = { $: "Def"; n: number; x: number; T: HTerm; v: HTerm | null; e?: LTerm; b?: Bool; u?: Bool; i?: string[]; m?: string; l?: Bool; w?: LTerm; };
+export type Def  = { $: "Def"; n: number; x: number; T: HTerm; v: HTerm | null; e?: LTerm; b?: Bool; u?: Bool; i?: string[]; m?: string; l?: Bool; w?: Def; };
 export type TLD  = ADT | Def;
 export type Book = { tlds: Record<Name, TLD>; ctrs: Record<Name, Ctr>; order: Name[]; hols: number; tmps: Record<Name, Map<string, Name>>; };
 
@@ -2585,8 +2585,8 @@ export function parse_def(p: Parse, u: Bool): void {
     }
   } else {
     const vars = tele.map((cell): PVar => ({ $: "PVar", k: cell[1], i: cell[2], q: Lone(), s: cell[4] }));
-    def.w = term_lower(term_higher(body_flatten(parse_body(p), vars, () => p.frs++)));
-    def.v = term_higher(def.w);
+    def.v = term_higher(term_lower(term_higher(body_flatten(parse_body(p), vars, () => p.frs++))));
+    def.w = def;
   }
   book.order.push(k);
 }
@@ -3200,7 +3200,9 @@ function def_hgt(book: Book, k: Name): number {
   let h = HGT.get(k);
   if (h === undefined) {
     HGT.set(k, h = 0);
-    const st: unknown[] = [(book.tlds[k] as Def | undefined)?.w];
+    // w, the def as parsed, has its body before its turn declares it here
+    const w = (book.tlds[k] as Def | undefined)?.w;
+    const st: unknown[] = [w && term_lower(w.v as HTerm)];
     const seen = new Set<unknown>();
     while (st.length > 0) {
       const o = st.pop();
@@ -3283,10 +3285,10 @@ function compare_go(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: 
   if (lhs.$ === "Var" && rhs.$ === "Var" && cell_class(lhs) === cell_class(rhs)) {
     return true;
   }
-  if (book !== RIGID && MISS < MISSES) {
+  if (book !== RIGID && MISS < MISSES && (lazy_call(book, lhs) !== null || lazy_call(book, rhs) !== null)) {
     const row = TRIED.get(lhs) ?? new Set<HTerm>();
     TRIED.set(lhs, row);
-    if (!row.has(rhs) && row.add(rhs) && (lazy_call(book, lhs) !== null || lazy_call(book, rhs) !== null)) {
+    if (!row.has(rhs) && row.add(rhs)) {
       if (lazy_eq(book, lhs, rhs, dep, { n: 4096 })) {
         MISS = 0;
         return true;
