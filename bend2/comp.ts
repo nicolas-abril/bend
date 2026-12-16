@@ -166,8 +166,9 @@ type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 // 100-word steps ran 1.3x even with all of them inlined, where autopilot's
 // copies of 65 to 81 words ran 0.74x); and not
 // one that would grow its caller, inlined HOT callees included, past
-// HOT_MAX lines, a cap halved while the program so grown passes HOT_ALL
-// (hot_cap); a node past WIDE pads to its size class. A device
+// HOT_MAX lines, nor one into or out of a body of over HOT_OWN, nor one of
+// a loop grown past HOT_LOOP (hot_cap); a node past WIDE pads to its size
+// class. A device
 // that needs more than one part of 2^PART segments splits into calls of them:
 // Metal is superlinear in one switch, and a call costs with its callee's size.
 // 8 runs fastest; a bigger part compiles slower and gains nothing.
@@ -192,7 +193,9 @@ const HOT_SIZE = 1024;
 
 const HOT_MAX = 16384;
 
-const HOT_ALL = 524288;
+const HOT_OWN = 2048;
+
+const HOT_LOOP = 4096;
 
 const HOT_WIDE = 96;
 
@@ -6727,37 +6730,41 @@ function emit_spin(sc: Scope, ck: Spine): Val {
 // A HOT call has clang inline its spin with the spin's own HOT calls, so
 // nested sites multiply: kostya/json's number parser grew to 47M lines,
 // past clang's memory. Each segment keeps its HOT calls, in order, while
-// its lines with theirs inlined stay within a cap (a cycle inlines none):
-// HOT_MAX, halved while the program's segments with theirs inlined pass
-// HOT_ALL lines. Copies add up across segments too: bend2-tar-demo's tar
-// grew to 986K lines on the integration (15 copies of a 4,236-line spin),
-// and clang took 175 s and 3.8 GB; at 4,096 it is 466K, as fast. A call HOT
-// by the one-site rule (copied) adds no copy and counts nothing: counted,
-// on the integration they halved tar's cap until deflate's match loop lost
-// its HOT calls (create 1.14x the time).
+// its lines with theirs inlined stay within HOT_MAX (a cycle inlines none).
+// Next to a big enough callee a call costs nothing, so two kinds stay calls:
+// - A spin whose own body passes HOT_OWN lines, copied or given copies:
+//   clang takes far more than its share on one. With the three-lane CRC
+//   (4,137 lines of straight code) copied, bend2-libs' pgunzip took clang
+//   191 s and 5.8 GB, and 30 s with only its small loops inlined in it,
+//   against 2.5 s.
+// - A loop grown past HOT_LOOP lines: it is called once a run, and its
+//   registers fare worse in the caller's frame (inflate's loop, 10,337
+//   lines: tar -tzf 1.11x the time inlined).
+// The bounds are each segment's own: one for the whole program slowed tar's
+// loops when an unrelated part grew. A call HOT by the one-site rule
+// (copied) adds no copy and counts nothing: counted, it cost deflate's match
+// loop its HOT calls (tar create 1.14x the time).
 function hot_cap(segs: Seg[]): void {
   const by = new Map(segs.map((s) => [s.fid, s]));
-  const text = new Map(segs.map((s) => [s.fid, s.lines]));
-  for (let max = HOT_MAX; ; max >>= 1) {
-    const size = new Map<string, number>();
-    const grow = (s: Seg): number => memo(size, s.fid, () => {
-      size.set(s.fid, Infinity);
-      let n = 0;
-      s.lines = text.get(s.fid)!.map((x) => {
-        const c = /^\s*HOT if \((\w+)\(/.exec(x)?.[1];
-        const k = c === undefined || FL.hot1.has(c) ? 0
-          : by.has(c) ? grow(by.get(c)!) : 0;
-        const keep = n + k <= max;
-        n += x.split("\n").length + (keep ? k : 0);
-        return keep ? x : x.replace("HOT ", "");
-      });
-      return n;
+  const own = new Map(segs.map((s) => [s.fid, s.lines.reduce((n, x) =>
+    n + x.split("\n").length, 0)]));
+  const size = new Map<string, number>();
+  const grow = (s: Seg): number => memo(size, s.fid, () => {
+    size.set(s.fid, Infinity);
+    let n = 0;
+    s.lines = s.lines.map((x) => {
+      const c = /^\s*HOT if \((\w+)\(/.exec(x)?.[1];
+      const k = c === undefined || FL.hot1.has(c) ? 0
+        : by.has(c) ? grow(by.get(c)!) : 0;
+      const keep = n + k <= HOT_MAX && (c === undefined
+        || Math.max(own.get(s.fid)!, own.get(c) ?? 0) <= HOT_OWN
+        && (k <= HOT_LOOP || loop_of(by.get(c)!.def).length === 0));
+      n += x.split("\n").length + (keep ? k : 0);
+      return keep ? x : x.replace("HOT ", "");
     });
-    const all = segs.reduce((n, s) => n + grow(s), 0);
-    if (all <= HOT_ALL || max === 0) {
-      return;
-    }
-  }
+    return n;
+  });
+  segs.forEach(grow);
 }
 
 // A spin walking Strings by cursor. A String parameter qualifies when the
