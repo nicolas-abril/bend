@@ -1,43 +1,51 @@
 # opt/integration vs main
 
-[`opt/integration`](https://github.com/nicolas-abril/bend/tree/opt/integration) (`ead28a9b`) is bendlang/bend `main` (`7b935ffd`) plus the optimisation drafts listed under [Changes](#changes). Measured on 2026-12-14 on the cluster's M4 Mac minis with hyperfine, both builds of each benchmark on the same machine. Every output is identical to main's.
+[`opt/integration`](https://github.com/nicolas-abril/bend/tree/opt/integration) (`e5873c28`) is bendlang/bend `main` (`21512514`) plus the optimisation drafts listed under [Changes](#changes). Both commits are pinned: later commits on either branch are not measured here. Measured on 2026-12-16 on the cluster's M4 Mac minis with hyperfine, both builds of each benchmark on the same machine. Every output is identical to main's.
 
 | | integration / main |
 |---|---:|
-| Benchmark collection, 231 programs, 1 thread | 0.58× (180 faster, 1 slower) |
-| Parallel ports, 99 programs, 10 threads | 0.64× (88 faster, none slower) |
-| Perf gate, 1 thread / 16 threads / GPU | 0.81× / 0.80× / 0.85× |
-| Perf gate peak memory, 1 thread / 16 threads / GPU | 0.995× / 1.08× / 1.03× |
-| Checker benches | 1.02× |
+| Benchmark collection, 325 programs, 1 thread | 0.61× (249 faster, 3 slower) |
+| Parallel ports, 99 programs, 10 threads | 0.64× (90 faster, none slower) |
+| Perf gate, 1 thread / 16 threads / GPU | 0.81× / 0.81× / 0.85× |
+| Perf gate peak memory, 1 thread / 16 threads / GPU | 0.995× / 1.09× / 1.03× |
+| Checker benches | 1.06× |
 | tar on Silesia (create, list, extract) | 0.72× |
-| CardDemo batch chain | 0.73× |
-| Compile time (emit + clang), collection | 1.48× |
+| CardDemo batch chain | 0.72× |
+| Compile time (emit + clang), collection | 1.45× |
 
 Ratios are integration time over main time (below 1 is faster); summary rows are geometric means of per-benchmark median ratios. Faster/slower means beyond ±3%.
 
 ## Benchmark collection
 
-The 262 programs of [bend-benchmarks](https://github.com/nicolas-abril/bend-benchmarks) (`aef96296`). Averages leave out two groups, which are still in the tables:
-- † set apart (31): programs where #21 computes the benchmark's repeated loop once (all of awfy, 9 of koka-extra, the 5 binarytrees ports) and perceus rbtree-ck(-unsafe), whose trees nothing reads. Their ratios (0.001–0.05×) say nothing general.
-- § (10, kept in the averages; the last row leaves them out): osprey fib, tak, coins and pascal (sequential and parallel), respelled/pascal and parallel-ml/fib, which integration computes at compile time (#66) or memoizes (#68).
+The 356 programs of [bend-benchmarks](https://github.com/nicolas-abril/bend-benchmarks) (`ba2da983`). Averages leave out two groups, which are still in the tables:
+- † set apart (31): programs where #21 computes the benchmark's repeated loop once (all of awfy, 9 of koka-extra, the 5 binarytrees ports) and perceus rbtree-ck(-unsafe), whose trees nothing reads. Their ratios (0.001–0.34×) say nothing general. None of tacle and operf-micro is here: each was also run with three times its work, and on both builds its instructions tripled (nine times in the quadratic flat_map_fold), so no build computes the loop once.
+- § (10, kept in the averages; the last row leaves them out): osprey fib, tak, coins and pascal (sequential and parallel), respelled/pascal and parallel-ml/fib, which integration computes at compile time (#66) or memoizes (#68). The rule: integration's run is start-up only (under 2 ms, and under a tenth of main's). No program of tacle or operf-micro meets it.
 
 | suite | programs | † | run, 1 thread | run, 10 threads (ports) | compile | emit | clang | peak RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| bend-runtime | 17 | 0 | 0.806 | - | 1.450 | 1.552 | 1.404 | 0.998 |
-| osprey | 40 | 2 | 0.364 | 0.471 | 1.423 | 1.551 | 1.362 | 1.034 |
-| perceus | 7 | 2 | 0.529 | - | 1.489 | 1.680 | 1.389 | 0.683 |
-| koka-extra | 17 | 10 | 0.807 | - | 1.386 | 1.622 | 1.285 | 0.913 |
+| bend-runtime | 17 | 0 | 0.812 | - | 1.480 | 1.661 | 1.397 | 0.995 |
+| osprey | 40 | 2 | 0.364 | 0.470 | 1.441 | 1.610 | 1.360 | 1.033 |
+| perceus | 7 | 2 | 0.532 | - | 1.506 | 1.749 | 1.383 | 0.683 |
+| koka-extra | 17 | 10 | 0.806 | - | 1.402 | 1.677 | 1.285 | 0.915 |
 | awfy | 15 | 15 | - | - | - | - | - | - |
-| kostya | 6 | 0 | 0.659 | - | 1.788 | 1.878 | 1.789 | 0.960 |
-| clbg | 10 | 1 | 0.781 | - | 1.483 | 1.719 | 1.373 | 0.909 |
-| parallel-ml | 81 | 1 | 0.669 | 0.670 | 1.476 | 1.875 | 1.325 | 1.003 |
-| polybench | 30 | 0 | 0.581 | - | 1.581 | 1.767 | 1.494 | 1.003 |
-| respelled | 10 | 0 | 0.605 | - | 1.393 | 1.564 | 1.314 | 0.993 |
-| closures | 14 | 0 | 0.279 | - | 1.414 | 1.676 | 1.312 | 1.009 |
-| calx | 10 | 0 | 0.813 | 0.976 | 1.549 | 1.802 | 1.452 | 0.945 |
-| scimark | 5 | 0 | 0.755 | - | 1.620 | 1.872 | 1.483 | 1.029 |
-| all | 262 | 31 | 0.579 | 0.640 | 1.482 | 1.732 | 1.378 | 0.989 |
-| all without § | 241 | 20 | 0.678 | 0.712 | 1.483 | 1.736 | 1.377 | 0.985 |
+| kostya | 6 | 0 | 0.657 | - | 1.775 | 1.904 | 1.743 | 0.964 |
+| clbg | 10 | 1 | 0.783 | - | 1.500 | 1.780 | 1.372 | 0.912 |
+| parallel-ml | 81 | 1 | 0.649 | 0.664 | 1.485 | 1.935 | 1.313 | 1.002 |
+| polybench | 30 | 0 | 0.580 | - | 1.600 | 1.825 | 1.495 | 1.003 |
+| respelled | 10 | 0 | 0.602 | - | 1.412 | 1.633 | 1.309 | 0.997 |
+| closures | 14 | 0 | 0.278 | - | 1.428 | 1.732 | 1.308 | 1.010 |
+| calx | 10 | 0 | 0.816 | 0.977 | 1.558 | 1.884 | 1.431 | 0.944 |
+| scimark | 5 | 0 | 0.756 | - | 1.576 | 1.931 | 1.382 | 1.029 |
+| tacle | 57 | 0 | 0.682 | - | 1.317 | 1.986 | 1.021 | 0.925 |
+| operf-micro | 37 | 0 | 0.803 | - | 1.364 | 1.671 | 1.258 | 0.975 |
+| all | 356 | 31 | 0.614 | 0.635 | 1.447 | 1.813 | 1.287 | 0.976 |
+| all without § | 335 | 20 | 0.687 | 0.706 | 1.446 | 1.817 | 1.285 | 0.973 |
+
+Slower than main at one thread by over 3%: tacle/st (1.039), tacle/jfdctint (1.035), calx/text (1.034). In a 16-position placement sweep their medians are 1.040, 1.035 and 1.037. operf-micro/lens is 1.030 in the table and 1.032 in the sweep. None passes 5%. Other losses:
+- Perf gate: histogram on the GPU, 1.10 (1.09 on three more nodes): about 6 points come from #6 and 2 from #84. tree-bitonic at 16 threads, 1.06, is 1.03 in the sweep (0.99 to 1.05 over the positions).
+- Checker benches, 1.01 to 1.09: #80's lazily parsed Base adds 5 to 7 points on defs_12800 and generics_3200 and about 2 on proofs_3200, #70 about 4 on compute_1600, #4 about 2 on generics_3200.
+- Emit: #85 walks the body of every Base def, which undoes #80: gameoflife's emit is 1.27 before #85 and 1.62 after. #76 adds 0.4 to kmeans's (2.16).
+- clang on tar: 1.91, of which 0.36 is #53's change of 2026-12-16 to the growth cap.
 
 Per program (× is the run-time ratio; "runs" = timed runs per side of the 1-thread cell; compile = emit + clang medians; RSS = peak at one thread):
 
@@ -45,79 +53,79 @@ Per program (× is the run-time ratio; "runs" = timed runs per side of the 1-thr
 
 | program | run 1T main | run 1T int | × | runs | compile main | compile int | × | RSS main | RSS int | node |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bfs | 3.48 s ± 1.8 ms | 3.45 s ± 1.2 ms | 0.991 | 6 | 251 ms | 361 ms | 1.440 | 1.6 MB | 1.6 MB | 28 |
-| editdist | 2.44 s ± 333 µs | 1.89 s ± 769 µs | 0.775 | 6 | 284 ms | 384 ms | 1.348 | 1.6 MB | 1.7 MB | 51 |
-| gameoflife | 7.29 s ± 50.3 ms | 5.39 s ± 8.7 ms | 0.739 | 6 | 254 ms | 393 ms | 1.549 | 1.7 MB | 1.7 MB | 29 |
-| hashmap | 2.19 s ± 3.6 ms | 948 ms ± 10.6 ms | 0.432 | 6 | 251 ms | 361 ms | 1.440 | 2.0 MB | 1.9 MB | 37 |
-| histogram | 1.49 s ± 3.9 ms | 1.15 s ± 1.5 ms | 0.770 | 6 | 330 ms | 508 ms | 1.539 | 67.8 MB | 67.8 MB | 30 |
-| kmeans | 3.89 s ± 18.3 ms | 3.93 s ± 7.7 ms | 1.009 | 6 | 295 ms | 427 ms | 1.450 | 9.3 MB | 7.9 MB | 2a |
-| lexer | 2.05 s ± 32.4 ms | 1.60 s ± 2.9 ms | 0.777 | 6 | 253 ms | 388 ms | 1.535 | 1.6 MB | 1.7 MB | 53 |
-| mandelbrot | 4.44 s ± 27.1 ms | 2.54 s ± 1.2 ms | 0.573 | 6 | 269 ms | 392 ms | 1.461 | 1.8 MB | 1.8 MB | 2b |
-| merkle | 4.17 s ± 21.4 ms | 4.16 s ± 765 µs | 1.000 | 6 | 289 ms | 394 ms | 1.365 | 130 MB | 130 MB | 2c |
-| nbody | 4.97 s ± 479 µs | 4.80 s ± 847 µs | 0.967 | 6 | 309 ms | 423 ms | 1.369 | 1.8 MB | 1.8 MB | 4e |
-| queens | 5.06 s ± 23.4 ms | 3.70 s ± 6.3 ms | 0.731 | 6 | 268 ms | 372 ms | 1.386 | 1.6 MB | 1.6 MB | 22 |
-| raytrace | 4.16 s ± 5.6 ms | 4.16 s ± 2.8 ms | 1.000 | 6 | 293 ms | 405 ms | 1.384 | 1.7 MB | 1.7 MB | 2d |
-| symreg | 2.74 s ± 3.2 ms | 1.81 s ± 7.5 ms | 0.660 | 6 | 268 ms | 385 ms | 1.439 | 1.7 MB | 1.7 MB | 55 |
-| terrain | 2.05 s ± 4.6 ms | 2.00 s ± 3.1 ms | 0.974 | 6 | 272 ms | 415 ms | 1.525 | 1.7 MB | 1.7 MB | 4f |
-| tree-bitonic | 4.87 s ± 22.4 ms | 4.92 s ± 89.3 ms | 1.002 | 6 | 251 ms | 354 ms | 1.408 | 132 MB | 132 MB | 5c |
-| tree-matmul | 1.96 s ± 11.7 ms | 1.39 s ± 7.2 ms | 0.708 | 6 | 302 ms | 430 ms | 1.422 | 2.4 MB | 2.4 MB | 2e |
-| tree-radix | 3.57 s ± 20.2 ms | 3.36 s ± 11.9 ms | 0.943 | 6 | 260 ms | 422 ms | 1.622 | 651 MB | 651 MB | 58 |
+| bfs | 3.49 s ± 3.0 ms | 3.45 s ± 2.0 ms | 0.990 | 6 | 252 ms | 366 ms | 1.449 | 1.6 MB | 1.7 MB | 4c |
+| editdist | 2.40 s ± 4.9 ms | 1.89 s ± 232 µs | 0.786 | 6 | 284 ms | 393 ms | 1.382 | 1.6 MB | 1.7 MB | 0d |
+| gameoflife | 7.19 s ± 3.8 ms | 5.31 s ± 3.4 ms | 0.738 | 6 | 255 ms | 408 ms | 1.603 | 1.7 MB | 1.7 MB | 0b |
+| hashmap | 2.20 s ± 13.6 ms | 947 ms ± 7.5 ms | 0.430 | 6 | 251 ms | 370 ms | 1.471 | 2.0 MB | 1.9 MB | 1b |
+| histogram | 1.53 s ± 1.7 ms | 1.22 s ± 551 µs | 0.801 | 6 | 335 ms | 519 ms | 1.549 | 67.8 MB | 67.8 MB | 49 |
+| kmeans | 3.91 s ± 17.0 ms | 4.00 s ± 8.4 ms | 1.023 | 6 | 295 ms | 475 ms | 1.608 | 9.3 MB | 8.0 MB | 3b |
+| lexer | 2.07 s ± 27.5 ms | 1.63 s ± 2.8 ms | 0.791 | 6 | 255 ms | 399 ms | 1.568 | 1.6 MB | 1.7 MB | 54 |
+| mandelbrot | 4.43 s ± 3.1 ms | 2.54 s ± 1.2 ms | 0.573 | 6 | 271 ms | 409 ms | 1.511 | 1.8 MB | 1.8 MB | 41 |
+| merkle | 4.16 s ± 336 µs | 4.16 s ± 839 µs | 1.000 | 6 | 290 ms | 401 ms | 1.381 | 130 MB | 130 MB | 32 |
+| nbody | 4.82 s ± 633 µs | 4.81 s ± 958 µs | 0.998 | 6 | 311 ms | 435 ms | 1.401 | 1.8 MB | 1.8 MB | 1e |
+| queens | 5.09 s ± 4.2 ms | 3.71 s ± 5.0 ms | 0.729 | 6 | 271 ms | 377 ms | 1.391 | 1.7 MB | 1.6 MB | 19 |
+| raytrace | 4.17 s ± 6.9 ms | 4.25 s ± 4.2 ms | 1.021 | 6 | 294 ms | 410 ms | 1.394 | 1.7 MB | 1.7 MB | 3c |
+| symreg | 2.73 s ± 673 µs | 1.78 s ± 7.8 ms | 0.650 | 6 | 269 ms | 393 ms | 1.460 | 1.7 MB | 1.7 MB | 12 |
+| terrain | 2.07 s ± 5.9 ms | 2.02 s ± 3.6 ms | 0.978 | 6 | 272 ms | 422 ms | 1.553 | 1.7 MB | 1.7 MB | 3f |
+| tree-bitonic | 4.83 s ± 4.4 ms | 4.83 s ± 9.3 ms | 1.000 | 6 | 253 ms | 360 ms | 1.423 | 132 MB | 132 MB | 1d |
+| tree-matmul | 2.00 s ± 8.3 ms | 1.41 s ± 3.2 ms | 0.707 | 6 | 302 ms | 434 ms | 1.441 | 2.4 MB | 2.4 MB | 15 |
+| tree-radix | 3.56 s ± 5.4 ms | 3.34 s ± 12.1 ms | 0.939 | 6 | 261 ms | 421 ms | 1.614 | 651 MB | 651 MB | 2b |
 
 
 Perf gate cells (`gates/perf.ts`: its build and flags; COMPILER is `bend main.bend -o main`, which for these benches also builds the Metal lane, so it is not the collection's emit + clang). Times are mean ± σ, × is the ratio of medians.
 
 | bench | compiler main | compiler int | × | SEQ-CPU main | SEQ-CPU int | × | PAR-CPU main | PAR-CPU int | × | PAR-GPU main | PAR-GPU int | × |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bfs | 587 ms ± 7.2 ms | 629 ms ± 6.7 ms | 1.075 | 3.47 s ± 787 µs | 3.44 s ± 1.3 ms | 0.991 | 488 ms ± 2.0 ms | 476 ms ± 782 µs | 0.975 | 960 ms ± 26.3 ms | 924 ms ± 33.5 ms | 0.985 |
-| editdist | 613 ms ± 2.1 ms | 642 ms ± 5.4 ms | 1.046 | 2.40 s ± 12.2 ms | 1.89 s ± 108 µs | 0.786 | 436 ms ± 921 µs | 277 ms ± 572 µs | 0.634 | 508 ms ± 10.2 ms | 502 ms ± 11.6 ms | 0.989 |
-| gameoflife | 600 ms ± 1.9 ms | 659 ms ± 3.6 ms | 1.098 | 7.18 s ± 21.8 ms | 5.28 s ± 17.9 ms | 0.736 | 1.16 s ± 1.1 ms | 896 ms ± 551 µs | 0.774 | 80.6 ms ± 3.8 ms | 79.4 ms ± 1.3 ms | 0.997 |
-| hashmap | 621 ms ± 9.1 ms | 632 ms ± 6.2 ms | 1.023 | 2.18 s ± 4.8 ms | 951 ms ± 10.7 ms | 0.437 | 355 ms ± 1.8 ms | 160 ms ± 478 µs | 0.450 | 1.20 s ± 18.0 ms | 589 ms ± 16.3 ms | 0.491 |
-| histogram | 1.05 s ± 8.0 ms | 789 ms ± 7.2 ms | 0.756 | 1.48 s ± 6.1 ms | 1.14 s ± 1.0 ms | 0.771 | 320 ms ± 856 µs | 280 ms ± 1.5 ms | 0.875 | 1.36 s ± 879 µs | 1.46 s ± 2.4 ms | 1.068 |
-| kmeans | 796 ms ± 4.4 ms | 702 ms ± 5.7 ms | 0.882 | 3.85 s ± 28.0 ms | 3.89 s ± 10.1 ms | 1.010 | 788 ms ± 14.3 ms | 774 ms ± 2.9 ms | 0.991 | 647 ms ± 5.7 ms | 652 ms ± 3.0 ms | 1.008 |
-| lexer | 630 ms ± 8.1 ms | 662 ms ± 6.0 ms | 1.052 | 2.02 s ± 31.5 ms | 1.59 s ± 3.7 ms | 0.790 | 347 ms ± 2.3 ms | 264 ms ± 783 µs | 0.763 | 2.60 s ± 25.8 ms | 595 ms ± 6.4 ms | 0.229 |
-| mandelbrot | 653 ms ± 4.1 ms | 668 ms ± 2.3 ms | 1.023 | 4.43 s ± 511 µs | 2.54 s ± 11.3 ms | 0.573 | 659 ms ± 1.9 ms | 381 ms ± 634 µs | 0.579 | 60.7 ms ± 2.4 ms | 58.3 ms ± 656 µs | 0.965 |
-| merkle | 673 ms ± 5.7 ms | 664 ms ± 5.4 ms | 0.987 | 4.16 s ± 3.0 ms | 4.16 s ± 794 µs | 1.000 | 753 ms ± 1.2 ms | 747 ms ± 1.3 ms | 0.993 | 72.3 ms ± 3.0 ms | 71.8 ms ± 706 µs | 1.000 |
-| nbody | 575 ms ± 5.6 ms | 698 ms ± 8.7 ms | 1.208 | 4.97 s ± 662 µs | 4.81 s ± 1.1 ms | 0.967 | 720 ms ± 5.0 ms | 703 ms ± 705 µs | 0.979 | 56.9 ms ± 2.0 ms | 56.8 ms ± 882 µs | 1.004 |
-| queens | 631 ms ± 1.7 ms | 644 ms ± 7.3 ms | 1.020 | 5.03 s ± 33.7 ms | 3.69 s ± 6.8 ms | 0.733 | 784 ms ± 1.9 ms | 546 ms ± 925 µs | 0.696 | 2.53 s ± 31.8 ms | 1.96 s ± 38.8 ms | 0.776 |
-| raytrace | 678 ms ± 2.8 ms | 679 ms ± 5.3 ms | 1.001 | 4.17 s ± 13.1 ms | 4.17 s ± 4.1 ms | 1.000 | 699 ms ± 1.7 ms | 696 ms ± 1.6 ms | 0.996 | 277 ms ± 8.7 ms | 278 ms ± 5.5 ms | 1.002 |
-| symreg | 739 ms ± 2.6 ms | 661 ms ± 4.2 ms | 0.894 | 2.73 s ± 1.2 ms | 1.77 s ± 14.1 ms | 0.648 | 448 ms ± 1.3 ms | 292 ms ± 2.5 ms | 0.654 | 605 ms ± 11.7 ms | 592 ms ± 9.1 ms | 0.980 |
-| terrain | 629 ms ± 10.8 ms | 689 ms ± 6.5 ms | 1.095 | 2.00 s ± 12.4 ms | 1.96 s ± 2.6 ms | 0.979 | 329 ms ± 1.0 ms | 320 ms ± 2.0 ms | 0.970 | 293 ms ± 28.4 ms | 300 ms ± 31.2 ms | 1.025 |
-| tree-bitonic | 672 ms ± 6.4 ms | 623 ms ± 5.0 ms | 0.931 | 4.80 s ± 36.3 ms | 4.81 s ± 9.7 ms | 1.001 | 1.14 s ± 34.1 ms | 1.19 s ± 21.1 ms | 1.037 | 1.73 s ± 115 ms | 1.75 s ± 76.2 ms | 1.028 |
-| tree-matmul | 1.04 s ± 5.1 ms | 718 ms ± 6.3 ms | 0.687 | 1.97 s ± 8.1 ms | 1.40 s ± 6.1 ms | 0.707 | 379 ms ± 1.5 ms | 273 ms ± 1.4 ms | 0.722 | 886 ms ± 20.0 ms | 772 ms ± 18.9 ms | 0.881 |
-| tree-radix | 716 ms ± 10.3 ms | 699 ms ± 4.8 ms | 0.979 | 3.57 s ± 8.3 ms | 3.35 s ± 15.6 ms | 0.939 | 639 ms ± 2.5 ms | 589 ms ± 952 µs | 0.922 | 1.15 s ± 9.9 ms | 930 ms ± 15.4 ms | 0.815 |
-| geomean | | | 0.977 | | | 0.807 | | | 0.804 | | | 0.852 |
+| bfs | 583 ms ± 6.3 ms | 633 ms ± 5.5 ms | 1.087 | 3.47 s ± 997 µs | 3.44 s ± 922 µs | 0.991 | 487 ms ± 1.3 ms | 477 ms ± 1.2 ms | 0.977 | 918 ms ± 29.6 ms | 885 ms ± 34.7 ms | 0.992 |
+| editdist | 627 ms ± 5.4 ms | 651 ms ± 3.7 ms | 1.034 | 2.38 s ± 3.5 ms | 1.89 s ± 137 µs | 0.793 | 436 ms ± 1.4 ms | 277 ms ± 811 µs | 0.635 | 505 ms ± 23.0 ms | 497 ms ± 23.6 ms | 0.983 |
+| gameoflife | 596 ms ± 3.2 ms | 672 ms ± 3.7 ms | 1.130 | 7.20 s ± 50.0 ms | 5.21 s ± 6.2 ms | 0.727 | 1.17 s ± 12.2 ms | 896 ms ± 1.1 ms | 0.771 | 81.0 ms ± 3.8 ms | 79.1 ms ± 1.1 ms | 0.990 |
+| hashmap | 623 ms ± 16.5 ms | 648 ms ± 10.4 ms | 1.052 | 2.18 s ± 6.1 ms | 949 ms ± 10.3 ms | 0.434 | 354 ms ± 1.6 ms | 161 ms ± 1.8 ms | 0.452 | 1.21 s ± 30.8 ms | 596 ms ± 22.8 ms | 0.498 |
+| histogram | 1.04 s ± 14.8 ms | 790 ms ± 5.5 ms | 0.761 | 1.47 s ± 3.7 ms | 1.19 s ± 4.5 ms | 0.807 | 312 ms ± 2.5 ms | 279 ms ± 3.0 ms | 0.899 | 1.37 s ± 3.7 ms | 1.50 s ± 4.0 ms | 1.096 |
+| kmeans | 790 ms ± 6.2 ms | 752 ms ± 4.6 ms | 0.952 | 3.87 s ± 26.8 ms | 3.95 s ± 10.3 ms | 1.022 | 781 ms ± 4.0 ms | 777 ms ± 4.0 ms | 0.995 | 644 ms ± 4.4 ms | 651 ms ± 5.5 ms | 1.007 |
+| lexer | 633 ms ± 10.8 ms | 670 ms ± 8.2 ms | 1.056 | 1.99 s ± 45.6 ms | 1.56 s ± 3.6 ms | 0.787 | 348 ms ± 2.3 ms | 265 ms ± 3.5 ms | 0.760 | 2.65 s ± 44.0 ms | 604 ms ± 8.2 ms | 0.229 |
+| mandelbrot | 649 ms ± 3.1 ms | 677 ms ± 5.4 ms | 1.040 | 4.43 s ± 515 µs | 2.54 s ± 2.8 ms | 0.573 | 659 ms ± 1.6 ms | 381 ms ± 726 µs | 0.578 | 62.2 ms ± 2.2 ms | 59.5 ms ± 715 µs | 0.963 |
+| merkle | 677 ms ± 4.3 ms | 669 ms ± 4.0 ms | 0.990 | 4.19 s ± 33.5 ms | 4.16 s ± 582 µs | 0.998 | 752 ms ± 1.5 ms | 747 ms ± 1.7 ms | 0.993 | 73.5 ms ± 2.4 ms | 73.0 ms ± 815 µs | 0.999 |
+| nbody | 677 ms ± 6.7 ms | 705 ms ± 8.8 ms | 1.035 | 4.83 s ± 31.0 ms | 4.81 s ± 1.9 ms | 0.998 | 709 ms ± 1.5 ms | 704 ms ± 1.0 ms | 0.991 | 57.2 ms ± 1.8 ms | 57.0 ms ± 946 µs | 0.997 |
+| queens | 528 ms ± 5.7 ms | 647 ms ± 4.1 ms | 1.226 | 5.05 s ± 44.3 ms | 3.70 s ± 5.8 ms | 0.732 | 786 ms ± 6.7 ms | 546 ms ± 1.4 ms | 0.696 | 2.54 s ± 50.0 ms | 1.96 s ± 24.7 ms | 0.774 |
+| raytrace | 677 ms ± 6.8 ms | 678 ms ± 5.5 ms | 1.000 | 4.16 s ± 3.0 ms | 4.25 s ± 781 µs | 1.021 | 702 ms ± 4.0 ms | 709 ms ± 1.7 ms | 1.012 | 275 ms ± 6.1 ms | 278 ms ± 7.9 ms | 1.013 |
+| symreg | 746 ms ± 10.1 ms | 673 ms ± 11.6 ms | 0.899 | 2.73 s ± 2.2 ms | 1.76 s ± 16.5 ms | 0.644 | 448 ms ± 1.1 ms | 291 ms ± 2.9 ms | 0.649 | 599 ms ± 4.3 ms | 592 ms ± 3.4 ms | 0.991 |
+| terrain | 622 ms ± 8.2 ms | 689 ms ± 4.3 ms | 1.104 | 2.00 s ± 11.0 ms | 1.96 s ± 1.7 ms | 0.979 | 330 ms ± 774 µs | 319 ms ± 645 µs | 0.968 | 290 ms ± 31.7 ms | 295 ms ± 34.5 ms | 1.024 |
+| tree-bitonic | 677 ms ± 15.1 ms | 634 ms ± 15.7 ms | 0.930 | 4.83 s ± 31.5 ms | 4.83 s ± 18.0 ms | 0.998 | 1.14 s ± 32.0 ms | 1.21 s ± 34.0 ms | 1.057 | 1.69 s ± 82.7 ms | 1.72 s ± 103 ms | 0.997 |
+| tree-matmul | 1.05 s ± 7.0 ms | 717 ms ± 6.2 ms | 0.685 | 1.96 s ± 14.1 ms | 1.41 s ± 43.9 ms | 0.707 | 380 ms ± 1.9 ms | 274 ms ± 1.5 ms | 0.719 | 854 ms ± 60.1 ms | 774 ms ± 14.2 ms | 0.877 |
+| tree-radix | 716 ms ± 6.4 ms | 692 ms ± 4.7 ms | 0.967 | 3.56 s ± 4.8 ms | 3.35 s ± 7.4 ms | 0.941 | 641 ms ± 4.0 ms | 591 ms ± 1.7 ms | 0.924 | 1.15 s ± 8.1 ms | 937 ms ± 6.1 ms | 0.815 |
+| geomean | | | 0.988 | | | 0.812 | | | 0.807 | | | 0.852 |
 
 | bench | SEQ-CPU main | SEQ-CPU int | × | PAR-CPU main | PAR-CPU int | × | PAR-GPU main | PAR-GPU int | × | output (both) | nodes |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
-| bfs | 1.6 MB | 1.7 MB | 1.019 | 2.3 MB | 2.6 MB | 1.134 | 14.4 MB | 14.6 MB | 1.011 | 651176970 | 14,15,32 |
-| editdist | 1.6 MB | 1.7 MB | 1.010 | 2.7 MB | 3.0 MB | 1.103 | 14.8 MB | 15.0 MB | 1.016 | 2229810577 | 04,1b,1c |
-| gameoflife | 1.7 MB | 1.7 MB | 1.009 | 2.2 MB | 2.5 MB | 1.119 | 14.8 MB | 14.9 MB | 1.002 | 2016151040 | 1d,1e,1f |
-| hashmap | 2.0 MB | 1.9 MB | 0.953 | 8.6 MB | 6.9 MB | 0.803 | 14.5 MB | 14.6 MB | 1.003 | 1307803744 | 20,21,22 |
-| histogram | 67.8 MB | 67.8 MB | 1.000 | 75.0 MB | 75.4 MB | 1.005 | 81.0 MB | 81.9 MB | 1.011 | 122845198 | 23,24,25 |
-| kmeans | 9.3 MB | 7.9 MB | 0.855 | 11.0 MB | 10.5 MB | 0.956 | 14.7 MB | 16.7 MB | 1.136 | 1616398086 | 26,27,28 |
-| lexer | 1.6 MB | 1.7 MB | 1.029 | 2.6 MB | 3.4 MB | 1.335 | 14.6 MB | 15.2 MB | 1.043 | 2401049475 | 29,2a,2b |
-| mandelbrot | 1.8 MB | 1.8 MB | 1.000 | 2.5 MB | 3.1 MB | 1.247 | 14.6 MB | 14.7 MB | 1.012 | 3101455856 | 2c,2d,2e |
-| merkle | 130 MB | 130 MB | 1.000 | 130 MB | 131 MB | 1.004 | 14.7 MB | 14.8 MB | 1.009 | 3104235417 | 2f,30,31 |
-| nbody | 1.7 MB | 1.8 MB | 1.009 | 2.2 MB | 2.9 MB | 1.285 | 14.7 MB | 14.8 MB | 1.011 | 3516450380 | 32,33,34 |
-| queens | 1.6 MB | 1.6 MB | 1.010 | 2.2 MB | 2.7 MB | 1.241 | 14.6 MB | 14.5 MB | 0.994 | 2063750025 | 35,36,37 |
-| raytrace | 1.7 MB | 1.7 MB | 1.009 | 2.2 MB | 2.5 MB | 1.141 | 14.7 MB | 14.7 MB | 1.000 | 1924309504 | 38,39,3a |
-| symreg | 1.6 MB | 1.7 MB | 1.010 | 2.6 MB | 2.9 MB | 1.107 | 14.7 MB | 15.1 MB | 1.024 | 2383953211 | 3b,3c,3d |
-| terrain | 1.7 MB | 1.7 MB | 1.000 | 3.0 MB | 3.2 MB | 1.085 | 14.6 MB | 14.8 MB | 1.014 | 2572468224 | 3e,3f,40 |
-| tree-bitonic | 132 MB | 132 MB | 1.000 | 142 MB | 141 MB | 0.993 | 14.6 MB | 15.0 MB | 1.028 | 3787129428 | 41,42,43 |
-| tree-matmul | 2.4 MB | 2.4 MB | 1.007 | 14.6 MB | 14.8 MB | 1.007 | 14.9 MB | 15.9 MB | 1.070 | 3797651056 | 44,45,46 |
-| tree-radix | 651 MB | 651 MB | 1.000 | 657 MB | 658 MB | 1.001 | 14.7 MB | 15.5 MB | 1.058 | 1998173798 | 47,48,49 |
-| geomean | | | 0.995 | | | 1.084 | | | 1.025 | | |
+| bfs | 1.6 MB | 1.7 MB | 1.029 | 2.3 MB | 2.7 MB | 1.141 | 14.5 MB | 14.7 MB | 1.013 | 651176970 | 15,16,18 |
+| editdist | 1.6 MB | 1.7 MB | 1.010 | 2.7 MB | 3.0 MB | 1.121 | 14.4 MB | 14.6 MB | 1.014 | 2229810577 | 19,0e,1b |
+| gameoflife | 1.7 MB | 1.7 MB | 1.000 | 2.2 MB | 2.6 MB | 1.147 | 14.4 MB | 14.5 MB | 1.004 | 2016151040 | 1c,1d,1e |
+| hashmap | 2.0 MB | 1.9 MB | 0.961 | 8.6 MB | 6.9 MB | 0.803 | 14.3 MB | 14.5 MB | 1.008 | 1307803744 | 1f,20,21 |
+| histogram | 67.8 MB | 67.8 MB | 1.000 | 74.8 MB | 75.1 MB | 1.004 | 80.9 MB | 81.7 MB | 1.011 | 122845198 | 22,23,24 |
+| kmeans | 9.3 MB | 7.9 MB | 0.857 | 11.1 MB | 10.5 MB | 0.938 | 14.7 MB | 16.8 MB | 1.139 | 1616398086 | 25,26,27 |
+| lexer | 1.6 MB | 1.7 MB | 1.048 | 2.6 MB | 3.4 MB | 1.313 | 14.6 MB | 15.2 MB | 1.045 | 2401049475 | 28,29,2a |
+| mandelbrot | 1.8 MB | 1.8 MB | 1.009 | 2.5 MB | 3.0 MB | 1.234 | 14.6 MB | 14.9 MB | 1.021 | 3101455856 | 2b,2c,2d |
+| merkle | 130 MB | 130 MB | 1.000 | 130 MB | 131 MB | 1.004 | 14.7 MB | 14.8 MB | 1.005 | 3104235417 | 2e,2f,30 |
+| nbody | 1.7 MB | 1.8 MB | 1.018 | 2.3 MB | 2.8 MB | 1.223 | 14.7 MB | 14.7 MB | 1.001 | 3516450380 | 31,32,33 |
+| queens | 1.6 MB | 1.6 MB | 1.000 | 2.2 MB | 2.8 MB | 1.264 | 14.7 MB | 14.7 MB | 1.002 | 2063750025 | 34,35,36 |
+| raytrace | 1.6 MB | 1.7 MB | 1.010 | 2.2 MB | 2.5 MB | 1.141 | 14.6 MB | 14.6 MB | 1.002 | 1924309504 | 37,38,39 |
+| symreg | 1.6 MB | 1.7 MB | 1.010 | 2.6 MB | 2.9 MB | 1.120 | 14.7 MB | 15.2 MB | 1.035 | 2383953211 | 3a,3b,3c |
+| terrain | 1.7 MB | 1.7 MB | 0.991 | 3.0 MB | 3.3 MB | 1.106 | 14.4 MB | 14.8 MB | 1.023 | 2572468224 | 3d,3e,3f |
+| tree-bitonic | 132 MB | 132 MB | 1.000 | 142 MB | 142 MB | 0.995 | 14.7 MB | 15.2 MB | 1.035 | 3787129428 | 40,41,42 |
+| tree-matmul | 2.4 MB | 2.4 MB | 0.994 | 14.5 MB | 15.3 MB | 1.052 | 14.8 MB | 15.8 MB | 1.067 | 3797651056 | 43,45,46 |
+| tree-radix | 651 MB | 651 MB | 1.000 | 656 MB | 657 MB | 1.001 | 14.7 MB | 15.5 MB | 1.053 | 1998173798 | 47,48,49 |
+| geomean | | | 0.995 | | | 1.087 | | | 1.028 | | |
 
 Checker benches (`bench/checker`):
 
 | bench | main | int | × | runs/side | node |
 |---|---:|---:|---:|---:|---|
-| compute_1600 | 492 ms ± 4.5 ms | 518 ms ± 5.3 ms | 1.050 | 6 | cluster-0d |
-| defs_12800 | 283 ms ± 4.8 ms | 285 ms ± 3.9 ms | 1.010 | 12 | cluster-0e |
-| generics_3200 | 368 ms ± 2.7 ms | 378 ms ± 2.7 ms | 1.028 | 8 | cluster-0f |
-| proofs_3200 | 760 ms ± 31.3 ms | 772 ms ± 31.5 ms | 1.017 | 6 | cluster-12 |
-| trees_400 | 596 ms ± 1.5 ms | 602 ms ± 2.4 ms | 1.010 | 6 | cluster-13 |
-| geomean | | | 1.023 | | |
+| compute_1600 | 493 ms ± 4.6 ms | 522 ms ± 6.5 ms | 1.062 | 6 | cluster-0e |
+| defs_12800 | 283 ms ± 4.5 ms | 305 ms ± 2.9 ms | 1.079 | 10 | cluster-0f |
+| generics_3200 | 366 ms ± 2.9 ms | 399 ms ± 3.1 ms | 1.091 | 8 | cluster-12 |
+| proofs_3200 | 745 ms ± 22.8 ms | 794 ms ± 23.0 ms | 1.068 | 6 | cluster-13 |
+| trees_400 | 593 ms ± 5.5 ms | 604 ms ± 4.3 ms | 1.014 | 6 | cluster-14 |
+| geomean | | | 1.062 | | |
 
 </details>
 
@@ -125,46 +133,46 @@ Checker benches (`bench/checker`):
 
 | program | run 1T main | run 1T int | × | runs | run 10T main | run 10T int | × | compile main | compile int | × | RSS main | RSS int | node |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| ackermann/bend/ackermann | 24.9 ms ± 2.3 ms | 16.3 ms ± 25 µs | 0.617 | 90 |  |  |  | 216 ms | 312 ms | 1.445 | 1.6 MB | 1.7 MB | 46 |
-| binarytrees/bend-par/binarytrees † | 63.2 ms ± 806 µs | 1.0 ms ± 23 µs | 0.016 | 48 | 186 ms ± 2.5 ms | 1.1 ms ± 37 µs | 0.006 | 231 ms | 331 ms | 1.431 | 1.6 MB | 1.6 MB | 4d |
-| binarytrees/bend/binarytrees † | 65.4 ms ± 1.2 ms | 1.0 ms ± 25 µs | 0.016 | 46 |  |  |  | 227 ms | 322 ms | 1.418 | 1.6 MB | 1.6 MB | 8a |
-| coins/bend-par/coins § | 32.6 ms ± 245 µs | 1.1 ms ± 28 µs | 0.032 | 80 | 8.2 ms ± 242 µs | 1.5 ms ± 37 µs | 0.189 | 222 ms | 325 ms | 1.462 | 1.5 MB | 2.0 MB | 4e |
-| coins/bend/coins § | 34.4 ms ± 15.3 ms | 1.0 ms ± 22 µs | 0.031 | 80 |  |  |  | 219 ms | 309 ms | 1.412 | 1.5 MB | 1.6 MB | 47 |
-| collatz/bend-par/collatz | 20.6 ms ± 59 µs | 11.4 ms ± 33 µs | 0.556 | 92 | 5.2 ms ± 216 µs | 3.6 ms ± 59 µs | 0.689 | 229 ms | 346 ms | 1.512 | 1.5 MB | 1.6 MB | 4f |
-| collatz/bend/collatz | 20.8 ms ± 70 µs | 11.9 ms ± 64 µs | 0.573 | 94 |  |  |  | 225 ms | 302 ms | 1.344 | 1.5 MB | 1.6 MB | 71 |
-| coprime/bend-par/coprime | 57.9 ms ± 69 µs | 57.8 ms ± 65 µs | 0.998 | 52 | 20.6 ms ± 729 µs | 15.2 ms ± 362 µs | 0.751 | 226 ms | 342 ms | 1.514 | 1.5 MB | 1.6 MB | 50 |
-| coprime/bend/coprime | 57.7 ms ± 67 µs | 58.0 ms ± 58 µs | 1.005 | 52 |  |  |  | 219 ms | 303 ms | 1.386 | 1.5 MB | 1.6 MB | 4b |
-| digitsum/bend-par/digitsum | 12.3 ms ± 130 µs | 5.0 ms ± 21 µs | 0.406 | 128 | 4.0 ms ± 824 µs | 2.3 ms ± 56 µs | 0.591 | 225 ms | 339 ms | 1.508 | 1.5 MB | 1.6 MB | 51 |
-| digitsum/bend/digitsum | 12.7 ms ± 166 µs | 4.5 ms ± 39 µs | 0.357 | 130 |  |  |  | 220 ms | 294 ms | 1.338 | 1.5 MB | 1.6 MB | 48 |
-| exprtree/bend/exprtree | 6.8 ms ± 32 µs | 6.2 ms ± 22 µs | 0.923 | 154 |  |  |  | 246 ms | 352 ms | 1.431 | 1.8 MB | 1.6 MB | 48 |
-| factorial/bend-par/factorial | 497 ms ± 285 µs | 495 ms ± 217 µs | 0.997 | 8 | 147 ms ± 1.1 ms | 89.1 ms ± 876 µs | 0.605 | 228 ms | 342 ms | 1.498 | 1.5 MB | 1.6 MB | 52 |
-| factorial/bend/factorial | 492 ms ± 111 µs | 491 ms ± 104 µs | 0.999 | 8 |  |  |  | 223 ms | 301 ms | 1.353 | 1.5 MB | 1.6 MB | 40 |
-| fib/bend-par/fib § | 27.1 ms ± 383 µs | 1.0 ms ± 20 µs | 0.037 | 88 | 5.8 ms ± 73 µs | 1.4 ms ± 59 µs | 0.235 | 217 ms | 317 ms | 1.459 | 1.5 MB | 1.6 MB | 53 |
-| fib/bend/fib § | 24.2 ms ± 426 µs | 1.0 ms ± 21 µs | 0.042 | 94 |  |  |  | 218 ms | 317 ms | 1.459 | 1.5 MB | 1.6 MB | 6d |
-| gcdsum/bend-par/gcdsum | 69.9 ms ± 56 µs | 69.7 ms ± 57 µs | 0.997 | 44 | 23.8 ms ± 1.4 ms | 15.4 ms ± 231 µs | 0.659 | 223 ms | 329 ms | 1.477 | 1.5 MB | 1.6 MB | 54 |
-| gcdsum/bend/gcdsum | 70.2 ms ± 54 µs | 69.4 ms ± 52 µs | 0.988 | 44 |  |  |  | 215 ms | 292 ms | 1.356 | 1.5 MB | 1.6 MB | 49 |
-| hanoi/bend/hanoi | 42.7 ms ± 485 µs | 18.1 ms ± 295 µs | 0.425 | 68 |  |  |  | 216 ms | 320 ms | 1.485 | 1.5 MB | 1.6 MB | 21 |
-| isqrt/bend-par/isqrt | 14.2 ms ± 41 µs | 8.0 ms ± 20 µs | 0.567 | 126 | 6.1 ms ± 106 µs | 3.2 ms ± 43 µs | 0.534 | 225 ms | 332 ms | 1.476 | 1.5 MB | 1.6 MB | 55 |
-| isqrt/bend/isqrt | 13.2 ms ± 40 µs | 8.0 ms ± 25 µs | 0.605 | 130 |  |  |  | 219 ms | 294 ms | 1.341 | 1.5 MB | 1.6 MB | 27 |
-| josephus/bend/josephus | 29.0 ms ± 39 µs | 29.0 ms ± 41 µs | 1.000 | 82 |  |  |  | 215 ms | 292 ms | 1.359 | 1.5 MB | 1.6 MB | 4a |
-| listops/bend/listops-array | 1.0 ms ± 28 µs | 1.0 ms ± 20 µs | 0.990 | 300 |  |  |  | 227 ms | 325 ms | 1.437 | 1.6 MB | 1.6 MB | 6e |
-| listops/bend/listops | 1.1 ms ± 21 µs | 1.1 ms ± 27 µs | 0.984 | 300 |  |  |  | 231 ms | 327 ms | 1.418 | 1.6 MB | 1.6 MB | 39 |
-| mutual/bend-par/mutual | 2.7 ms ± 45 µs | 2.7 ms ± 53 µs | 0.999 | 222 | 1.9 ms ± 40 µs | 1.8 ms ± 33 µs | 0.923 | 228 ms | 339 ms | 1.485 | 1.5 MB | 1.6 MB | 56 |
-| mutual/bend/mutual | 2.6 ms ± 47 µs | 2.6 ms ± 49 µs | 0.995 | 232 |  |  |  | 221 ms | 318 ms | 1.439 | 1.5 MB | 1.6 MB | 36 |
-| nestedloop/bend-par/nestedloop | 37.1 ms ± 35 µs | 36.9 ms ± 31 µs | 0.995 | 74 | 12.4 ms ± 959 µs | 7.6 ms ± 249 µs | 0.628 | 230 ms | 349 ms | 1.519 | 1.5 MB | 1.6 MB | 57 |
-| nestedloop/bend/nestedloop | 37.1 ms ± 43 µs | 33.2 ms ± 53 µs | 0.895 | 72 |  |  |  | 235 ms | 314 ms | 1.336 | 1.5 MB | 1.6 MB | 12 |
-| pascal/bend-par/pascal § | 131 ms ± 1.2 ms | 1.0 ms ± 18 µs | 0.008 | 24 | 23.5 ms ± 184 µs | 1.4 ms ± 65 µs | 0.059 | 222 ms | 332 ms | 1.495 | 1.5 MB | 1.6 MB | 58 |
-| pascal/bend/pascal § | 105 ms ± 4.9 ms | 1.0 ms ± 25 µs | 0.010 | 30 |  |  |  | 219 ms | 321 ms | 1.462 | 1.5 MB | 1.6 MB | 4b |
-| powmod/bend-par/powmod | 813 ms ± 128 µs | 817 ms ± 124 µs | 1.005 | 6 | 237 ms ± 622 µs | 139 ms ± 968 µs | 0.587 | 247 ms | 374 ms | 1.512 | 1.5 MB | 1.5 MB | 5c |
-| powmod/bend/powmod | 813 ms ± 124 µs | 817 ms ± 196 µs | 1.005 | 6 |  |  |  | 241 ms | 332 ms | 1.378 | 1.5 MB | 1.6 MB | 1c |
-| primes/bend-par/primes | 5.5 ms ± 32 µs | 4.9 ms ± 24 µs | 0.893 | 212 | 3.0 ms ± 77 µs | 2.5 ms ± 66 µs | 0.852 | 228 ms | 347 ms | 1.522 | 1.5 MB | 1.6 MB | 6d |
-| primes/bend/primes | 5.4 ms ± 31 µs | 4.9 ms ± 33 µs | 0.897 | 210 |  |  |  | 222 ms | 302 ms | 1.359 | 1.5 MB | 1.6 MB | 7b |
-| tak/bend-par/tak § | 38.3 ms ± 346 µs | 1.0 ms ± 27 µs | 0.027 | 74 | 8.9 ms ± 384 µs | 1.4 ms ± 51 µs | 0.156 | 220 ms | 311 ms | 1.414 | 1.5 MB | 1.9 MB | 6e |
-| tak/bend/tak § | 40.7 ms ± 361 µs | 1.0 ms ± 27 µs | 0.025 | 68 |  |  |  | 220 ms | 311 ms | 1.413 | 1.5 MB | 1.9 MB | 4c |
-| textstats/bend-par/textstats | 3.6 ms ± 97 µs | 1.2 ms ± 17 µs | 0.323 | 212 | 1.9 ms ± 33 µs | 1.4 ms ± 46 µs | 0.755 | 245 ms | 330 ms | 1.346 | 1.5 MB | 1.6 MB | 71 |
-| textstats/bend/textstats | 3.5 ms ± 85 µs | 1.2 ms ± 22 µs | 0.335 | 214 |  |  |  | 241 ms | 300 ms | 1.246 | 1.5 MB | 1.6 MB | 33 |
-| wordfreq/bend-par/wordfreq | 1.2 ms ± 26 µs | 1.2 ms ± 24 µs | 0.972 | 278 | 1.4 ms ± 43 µs | 1.4 ms ± 47 µs | 1.028 | 243 ms | 335 ms | 1.379 | 1.5 MB | 1.6 MB | 72 |
-| wordfreq/bend/wordfreq | 1.2 ms ± 27 µs | 1.2 ms ± 29 µs | 1.002 | 270 |  |  |  | 225 ms | 306 ms | 1.359 | 1.5 MB | 1.6 MB | 83 |
+| ackermann/bend/ackermann | 25.8 ms ± 1.8 ms | 16.3 ms ± 101 µs | 0.615 | 80 |  |  |  | 217 ms | 316 ms | 1.455 | 1.6 MB | 1.7 MB | 26 |
+| binarytrees/bend-par/binarytrees † | 62.2 ms ± 882 µs | 1.0 ms ± 25 µs | 0.017 | 48 | 184 ms ± 4.1 ms | 1.1 ms ± 43 µs | 0.006 | 233 ms | 340 ms | 1.461 | 1.6 MB | 1.6 MB | 4e |
+| binarytrees/bend/binarytrees † | 65.2 ms ± 1.1 ms | 1.0 ms ± 17 µs | 0.016 | 46 |  |  |  | 227 ms | 328 ms | 1.442 | 1.6 MB | 1.6 MB | 34 |
+| coins/bend-par/coins § | 32.6 ms ± 128 µs | 1.1 ms ± 27 µs | 0.032 | 80 | 8.2 ms ± 255 µs | 1.5 ms ± 38 µs | 0.190 | 223 ms | 331 ms | 1.483 | 1.5 MB | 2.0 MB | 4f |
+| coins/bend/coins § | 33.4 ms ± 391 µs | 1.0 ms ± 18 µs | 0.031 | 80 |  |  |  | 220 ms | 315 ms | 1.429 | 1.5 MB | 1.6 MB | 4f |
+| collatz/bend-par/collatz | 20.5 ms ± 64 µs | 11.4 ms ± 29 µs | 0.556 | 96 | 5.2 ms ± 122 µs | 3.6 ms ± 67 µs | 0.691 | 231 ms | 351 ms | 1.522 | 1.5 MB | 1.6 MB | 50 |
+| collatz/bend/collatz | 20.8 ms ± 61 µs | 11.9 ms ± 71 µs | 0.572 | 94 |  |  |  | 226 ms | 307 ms | 1.357 | 1.5 MB | 1.6 MB | 47 |
+| coprime/bend-par/coprime | 58.0 ms ± 65 µs | 57.9 ms ± 51 µs | 0.998 | 52 | 20.6 ms ± 680 µs | 15.2 ms ± 249 µs | 0.749 | 227 ms | 348 ms | 1.532 | 1.5 MB | 1.6 MB | 51 |
+| coprime/bend/coprime | 57.7 ms ± 69 µs | 58.0 ms ± 95 µs | 1.006 | 52 |  |  |  | 221 ms | 306 ms | 1.383 | 1.5 MB | 1.6 MB | 37 |
+| digitsum/bend-par/digitsum | 12.3 ms ± 167 µs | 5.0 ms ± 25 µs | 0.406 | 128 | 3.9 ms ± 114 µs | 2.4 ms ± 57 µs | 0.592 | 226 ms | 345 ms | 1.525 | 1.5 MB | 1.6 MB | 52 |
+| digitsum/bend/digitsum | 13.1 ms ± 144 µs | 4.6 ms ± 60 µs | 0.351 | 126 |  |  |  | 223 ms | 300 ms | 1.348 | 1.5 MB | 1.6 MB | 3c |
+| exprtree/bend/exprtree | 6.8 ms ± 34 µs | 6.2 ms ± 26 µs | 0.923 | 142 |  |  |  | 249 ms | 361 ms | 1.449 | 1.8 MB | 1.6 MB | 25 |
+| factorial/bend-par/factorial | 497 ms ± 195 µs | 496 ms ± 413 µs | 0.997 | 8 | 148 ms ± 1.1 ms | 88.9 ms ± 1.2 ms | 0.598 | 229 ms | 349 ms | 1.528 | 1.5 MB | 1.6 MB | 53 |
+| factorial/bend/factorial | 492 ms ± 130 µs | 491 ms ± 63 µs | 0.998 | 8 |  |  |  | 222 ms | 307 ms | 1.386 | 1.5 MB | 1.6 MB | 0d |
+| fib/bend-par/fib § | 27.2 ms ± 478 µs | 1.0 ms ± 24 µs | 0.037 | 90 | 5.8 ms ± 75 µs | 1.4 ms ± 62 µs | 0.235 | 217 ms | 321 ms | 1.476 | 1.5 MB | 1.6 MB | 54 |
+| fib/bend/fib § | 24.3 ms ± 429 µs | 1.0 ms ± 25 µs | 0.042 | 94 |  |  |  | 219 ms | 319 ms | 1.458 | 1.5 MB | 1.6 MB | 54 |
+| gcdsum/bend-par/gcdsum | 70.0 ms ± 113 µs | 69.7 ms ± 55 µs | 0.996 | 44 | 23.7 ms ± 1.3 ms | 15.4 ms ± 229 µs | 0.660 | 225 ms | 336 ms | 1.495 | 1.5 MB | 1.6 MB | 55 |
+| gcdsum/bend/gcdsum | 70.3 ms ± 91 µs | 69.4 ms ± 50 µs | 0.987 | 44 |  |  |  | 218 ms | 296 ms | 1.363 | 1.5 MB | 1.6 MB | 3e |
+| hanoi/bend/hanoi | 42.2 ms ± 373 µs | 18.0 ms ± 309 µs | 0.425 | 70 |  |  |  | 218 ms | 325 ms | 1.490 | 1.5 MB | 1.6 MB | 1c |
+| isqrt/bend-par/isqrt | 14.2 ms ± 38 µs | 8.0 ms ± 24 µs | 0.568 | 126 | 6.1 ms ± 114 µs | 3.2 ms ± 46 µs | 0.536 | 224 ms | 341 ms | 1.525 | 1.5 MB | 1.6 MB | 56 |
+| isqrt/bend/isqrt | 13.2 ms ± 45 µs | 8.0 ms ± 22 µs | 0.605 | 130 |  |  |  | 218 ms | 300 ms | 1.375 | 1.5 MB | 1.6 MB | 05 |
+| josephus/bend/josephus | 29.0 ms ± 36 µs | 29.0 ms ± 36 µs | 1.000 | 84 |  |  |  | 217 ms | 298 ms | 1.376 | 1.5 MB | 1.6 MB | 0f |
+| listops/bend/listops-array | 1.0 ms ± 26 µs | 1.0 ms ± 27 µs | 0.997 | 300 |  |  |  | 229 ms | 332 ms | 1.451 | 1.5 MB | 1.6 MB | 04 |
+| listops/bend/listops | 1.1 ms ± 33 µs | 1.0 ms ± 25 µs | 0.981 | 300 |  |  |  | 230 ms | 333 ms | 1.447 | 1.6 MB | 1.6 MB | 15 |
+| mutual/bend-par/mutual | 2.7 ms ± 53 µs | 2.6 ms ± 49 µs | 0.999 | 224 | 1.9 ms ± 41 µs | 1.8 ms ± 32 µs | 0.926 | 229 ms | 345 ms | 1.505 | 1.5 MB | 1.6 MB | 57 |
+| mutual/bend/mutual | 2.6 ms ± 50 µs | 2.6 ms ± 45 µs | 0.997 | 230 |  |  |  | 223 ms | 324 ms | 1.452 | 1.5 MB | 1.6 MB | 02 |
+| nestedloop/bend-par/nestedloop | 37.1 ms ± 45 µs | 36.9 ms ± 40 µs | 0.995 | 72 | 12.5 ms ± 983 µs | 7.6 ms ± 70 µs | 0.625 | 231 ms | 356 ms | 1.543 | 1.5 MB | 1.6 MB | 58 |
+| nestedloop/bend/nestedloop | 37.1 ms ± 47 µs | 33.3 ms ± 39 µs | 0.898 | 74 |  |  |  | 236 ms | 321 ms | 1.364 | 1.5 MB | 1.6 MB | 0e |
+| pascal/bend-par/pascal § | 131 ms ± 1.6 ms | 1.0 ms ± 20 µs | 0.008 | 24 | 23.5 ms ± 137 µs | 1.3 ms ± 60 µs | 0.057 | 224 ms | 337 ms | 1.507 | 1.5 MB | 1.6 MB | 5c |
+| pascal/bend/pascal § | 106 ms ± 1.2 ms | 1.0 ms ± 17 µs | 0.010 | 28 |  |  |  | 220 ms | 328 ms | 1.487 | 1.5 MB | 1.6 MB | 2f |
+| powmod/bend-par/powmod | 813 ms ± 153 µs | 817 ms ± 130 µs | 1.005 | 6 | 237 ms ± 602 µs | 138 ms ± 715 µs | 0.584 | 248 ms | 382 ms | 1.539 | 1.5 MB | 1.6 MB | 0f |
+| powmod/bend/powmod | 813 ms ± 255 µs | 817 ms ± 158 µs | 1.006 | 6 |  |  |  | 241 ms | 340 ms | 1.410 | 1.5 MB | 1.6 MB | 3f |
+| primes/bend-par/primes | 5.5 ms ± 33 µs | 4.9 ms ± 23 µs | 0.892 | 208 | 3.0 ms ± 75 µs | 2.5 ms ± 65 µs | 0.855 | 230 ms | 351 ms | 1.527 | 1.5 MB | 1.6 MB | 2d |
+| primes/bend/primes | 5.5 ms ± 33 µs | 4.9 ms ± 40 µs | 0.899 | 204 |  |  |  | 223 ms | 309 ms | 1.389 | 1.5 MB | 1.6 MB | 36 |
+| tak/bend-par/tak § | 38.0 ms ± 150 µs | 1.0 ms ± 18 µs | 0.026 | 74 | 8.8 ms ± 362 µs | 1.4 ms ± 59 µs | 0.154 | 221 ms | 316 ms | 1.429 | 1.5 MB | 1.9 MB | 1e |
+| tak/bend/tak § | 42.3 ms ± 968 µs | 1.0 ms ± 25 µs | 0.024 | 70 |  |  |  | 222 ms | 318 ms | 1.429 | 1.5 MB | 1.9 MB | 40 |
+| textstats/bend-par/textstats | 3.6 ms ± 91 µs | 1.2 ms ± 29 µs | 0.322 | 206 | 1.9 ms ± 39 µs | 1.4 ms ± 42 µs | 0.750 | 248 ms | 336 ms | 1.355 | 1.5 MB | 1.6 MB | 3b |
+| textstats/bend/textstats | 3.4 ms ± 85 µs | 1.2 ms ± 23 µs | 0.335 | 234 |  |  |  | 241 ms | 304 ms | 1.264 | 1.5 MB | 1.6 MB | 21 |
+| wordfreq/bend-par/wordfreq | 1.2 ms ± 27 µs | 1.2 ms ± 27 µs | 0.977 | 278 | 1.4 ms ± 43 µs | 1.4 ms ± 49 µs | 1.022 | 245 ms | 340 ms | 1.391 | 1.5 MB | 1.6 MB | 33 |
+| wordfreq/bend/wordfreq | 1.2 ms ± 31 µs | 1.2 ms ± 19 µs | 0.995 | 276 |  |  |  | 225 ms | 309 ms | 1.372 | 1.5 MB | 1.6 MB | 27 |
 
 </details>
 
@@ -172,13 +180,13 @@ Checker benches (`bench/checker`):
 
 | program | run 1T main | run 1T int | × | runs | compile main | compile int | × | RSS main | RSS int | node |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| cfold | 43.4 ms ± 383 µs | 22.8 ms ± 191 µs | 0.526 | 68 | 269 ms | 363 ms | 1.350 | 33.5 MB | 33.6 MB | 4d |
-| deriv | 588 ms ± 5.0 ms | 375 ms ± 4.2 ms | 0.636 | 6 | 5.04 s | 9.73 s | 1.931 | 384 MB | 273 MB | 4e |
-| nqueens | 886 ms ± 3.5 ms | 716 ms ± 3.2 ms | 0.809 | 6 | 247 ms | 383 ms | 1.553 | 94.9 MB | 78.2 MB | 4f |
-| rbtree-ck-unsafe ‡ | 2.35 s ± 3.7 ms | 432 ms ± 1.6 ms | 0.184 | 6 | 326 ms | 382 ms | 1.171 | 2581 MB | 130 MB | 46 |
-| rbtree-ck ‡ | 3.32 s ± 7.1 ms | 421 ms ± 2.0 ms | 0.127 | 6 | 399 ms | 420 ms | 1.053 | 3677 MB | 130 MB | 3d |
-| rbtree-unsafe | 640 ms ± 3.7 ms | 432 ms ± 3.2 ms | 0.674 | 6 | 275 ms | 376 ms | 1.367 | 258 MB | 130 MB | 50 |
-| rbtree | 1.85 s ± 6.6 ms | 425 ms ± 4.4 ms | 0.228 | 6 | 314 ms | 416 ms | 1.323 | 258 MB | 130 MB | 51 |
+| cfold | 43.1 ms ± 430 µs | 23.0 ms ± 249 µs | 0.536 | 68 | 271 ms | 370 ms | 1.367 | 33.5 MB | 33.6 MB | 12 |
+| deriv | 599 ms ± 2.7 ms | 382 ms ± 2.8 ms | 0.638 | 6 | 5.06 s | 9.80 s | 1.936 | 384 MB | 273 MB | 29 |
+| nqueens | 913 ms ± 4.5 ms | 733 ms ± 3.2 ms | 0.803 | 6 | 247 ms | 388 ms | 1.566 | 94.9 MB | 78.2 MB | 30 |
+| rbtree-ck-unsafe † | 2.34 s ± 3.9 ms | 429 ms ± 4.4 ms | 0.183 | 6 | 328 ms | 387 ms | 1.179 | 2581 MB | 130 MB | 26 |
+| rbtree-ck † | 3.41 s ± 10.8 ms | 431 ms ± 2.3 ms | 0.127 | 6 | 399 ms | 425 ms | 1.063 | 3677 MB | 130 MB | 34 |
+| rbtree-unsafe | 655 ms ± 6.2 ms | 437 ms ± 2.9 ms | 0.668 | 6 | 276 ms | 385 ms | 1.392 | 258 MB | 130 MB | 2d |
+| rbtree | 1.86 s ± 1.7 ms | 435 ms ± 3.2 ms | 0.233 | 6 | 314 ms | 421 ms | 1.341 | 258 MB | 130 MB | 18 |
 
 </details>
 
@@ -186,23 +194,23 @@ Checker benches (`bench/checker`):
 
 | program | run 1T main | run 1T int | × | runs | compile main | compile int | × | RSS main | RSS int | node |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| binarytrees-fbip † | 2.86 s ± 2.9 ms | 86.6 ms ± 223 µs | 0.030 | 6 | 275 ms | 424 ms | 1.543 | 65.5 MB | 65.7 MB | 7d |
-| finger-tree-fip | 426 ms ± 9.8 ms | 325 ms ± 8.6 ms | 0.759 | 8 | 282 ms | 384 ms | 1.359 | 3.1 MB | 3.1 MB | 3c |
-| finger-tree | 397 ms ± 7.4 ms | 303 ms ± 5.8 ms | 0.762 | 8 | 280 ms | 375 ms | 1.338 | 3.1 MB | 3.1 MB | 3d |
-| hamming | 346 ms ± 2.7 ms | 347 ms ± 2.4 ms | 1.001 | 10 | 230 ms | 316 ms | 1.376 | 1.5 MB | 1.5 MB | 86 |
-| lookup † | 501 ms ± 45.7 ms | 5.2 ms ± 58 µs | 0.010 | 8 | 234 ms | 342 ms | 1.462 | 32.1 MB | 16.8 MB | 81 |
-| msort-fip † | 1.85 s ± 19.7 ms | 9.8 ms ± 25 µs | 0.005 | 6 | 319 ms | 444 ms | 1.394 | 7.6 MB | 5.7 MB | 7c |
-| msort † | 2.85 s ± 11.3 ms | 10.5 ms ± 222 µs | 0.004 | 6 | 296 ms | 435 ms | 1.469 | 8.6 MB | 6.0 MB | 3e |
-| pyth | 524 ms ± 465 µs | 526 ms ± 120 µs | 1.003 | 6 | 239 ms | 330 ms | 1.381 | 1.5 MB | 1.6 MB | 4c |
-| qsort-fip † | 1.81 s ± 14.3 ms | 15.5 ms ± 23 µs | 0.009 | 6 | 279 ms | 410 ms | 1.466 | 7.6 MB | 5.8 MB | 85 |
-| qsort † | 2.52 s ± 16.0 ms | 10.9 ms ± 309 µs | 0.004 | 6 | 258 ms | 378 ms | 1.465 | 8.4 MB | 7.7 MB | 52 |
-| rbtree-clrs † | 1.44 s ± 462 µs | 15.6 ms ± 1.1 ms | 0.011 | 6 | 285 ms | 431 ms | 1.512 | 7.7 MB | 4.6 MB | 3f |
-| rbtree-del | 1.11 s ± 4.1 ms | 540 ms ± 2.2 ms | 0.488 | 6 | 374 ms | 482 ms | 1.289 | 194 MB | 97.7 MB | 40 |
-| rbtree-fip † | 1.06 s ± 938 µs | 11.6 ms ± 302 µs | 0.011 | 6 | 270 ms | 386 ms | 1.431 | 7.7 MB | 4.6 MB | 87 |
-| sfib | 579 ms ± 1.7 ms | 575 ms ± 2.4 ms | 0.995 | 6 | 235 ms | 320 ms | 1.363 | 1.5 MB | 1.6 MB | 41 |
-| splay | 384 ms ± 5.4 ms | 304 ms ± 5.6 ms | 0.793 | 8 | 281 ms | 455 ms | 1.619 | 45.8 MB | 45.9 MB | 79 |
-| tmap-std † | 515 ms ± 14.5 ms | 2.3 ms ± 27 µs | 0.004 | 6 | 253 ms | 356 ms | 1.411 | 7.6 MB | 7.7 MB | 2b |
-| tmap † | 1.27 s ± 1.8 ms | 3.5 ms ± 49 µs | 0.003 | 6 | 257 ms | 377 ms | 1.463 | 9.2 MB | 8.5 MB | 42 |
+| binarytrees-fbip † | 2.86 s ± 4.8 ms | 86.6 ms ± 92 µs | 0.030 | 6 | 276 ms | 429 ms | 1.556 | 65.5 MB | 65.7 MB | 21 |
+| finger-tree-fip | 446 ms ± 6.9 ms | 335 ms ± 5.1 ms | 0.750 | 8 | 289 ms | 395 ms | 1.367 | 3.1 MB | 3.1 MB | 56 |
+| finger-tree | 413 ms ± 6.2 ms | 316 ms ± 4.8 ms | 0.768 | 8 | 283 ms | 381 ms | 1.348 | 3.1 MB | 3.1 MB | 3b |
+| hamming | 344 ms ± 3.1 ms | 344 ms ± 1.7 ms | 1.002 | 10 | 230 ms | 323 ms | 1.405 | 1.5 MB | 1.6 MB | 28 |
+| lookup † | 507 ms ± 41.4 ms | 5.1 ms ± 50 µs | 0.010 | 6 | 234 ms | 346 ms | 1.481 | 32.0 MB | 16.8 MB | 09 |
+| msort-fip † | 1.85 s ± 13.1 ms | 10.0 ms ± 184 µs | 0.005 | 6 | 322 ms | 453 ms | 1.409 | 7.6 MB | 5.7 MB | 25 |
+| msort † | 2.86 s ± 19.9 ms | 10.5 ms ± 237 µs | 0.004 | 6 | 297 ms | 442 ms | 1.487 | 8.6 MB | 6.0 MB | 27 |
+| pyth | 534 ms ± 4.3 ms | 535 ms ± 2.5 ms | 1.000 | 6 | 241 ms | 341 ms | 1.414 | 1.5 MB | 1.6 MB | 46 |
+| qsort-fip † | 1.81 s ± 16.7 ms | 15.1 ms ± 203 µs | 0.008 | 6 | 281 ms | 416 ms | 1.480 | 7.6 MB | 5.8 MB | 3e |
+| qsort † | 2.53 s ± 25.8 ms | 10.9 ms ± 328 µs | 0.004 | 6 | 260 ms | 388 ms | 1.489 | 8.4 MB | 7.7 MB | 36 |
+| rbtree-clrs † | 1.45 s ± 1.7 ms | 15.5 ms ± 1.1 ms | 0.011 | 6 | 288 ms | 436 ms | 1.516 | 7.7 MB | 4.6 MB | 37 |
+| rbtree-del | 1.12 s ± 1.7 ms | 544 ms ± 5.3 ms | 0.484 | 6 | 377 ms | 487 ms | 1.293 | 194 MB | 97.7 MB | 05 |
+| rbtree-fip † | 1.06 s ± 341 µs | 11.5 ms ± 353 µs | 0.011 | 6 | 271 ms | 389 ms | 1.435 | 7.7 MB | 4.6 MB | 35 |
+| sfib | 581 ms ± 3.6 ms | 578 ms ± 1.5 ms | 0.998 | 6 | 235 ms | 325 ms | 1.382 | 1.5 MB | 1.6 MB | 34 |
+| splay | 386 ms ± 12.2 ms | 303 ms ± 7.1 ms | 0.792 | 8 | 283 ms | 460 ms | 1.625 | 45.9 MB | 45.9 MB | 2e |
+| tmap-std † | 519 ms ± 11.5 ms | 2.3 ms ± 59 µs | 0.004 | 6 | 255 ms | 365 ms | 1.431 | 7.7 MB | 7.7 MB | 3d |
+| tmap † | 1.29 s ± 4.9 ms | 3.5 ms ± 41 µs | 0.003 | 6 | 260 ms | 386 ms | 1.486 | 9.2 MB | 8.5 MB | 3c |
 
 </details>
 
@@ -210,21 +218,21 @@ Checker benches (`bench/checker`):
 
 | program | run 1T main | run 1T int | × | runs | compile main | compile int | × | RSS main | RSS int | node |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bounce † | 350 ms ± 2.4 ms | 1.1 ms ± 36 µs | 0.003 | 10 | 255 ms | 370 ms | 1.452 | 1.5 MB | 1.6 MB | 23 |
-| cd † | 716 ms ± 3.3 ms | 22.0 ms ± 261 µs | 0.031 | 6 | 566 ms | 644 ms | 1.137 | 1.8 MB | 1.7 MB | 33 |
-| deltablue † | 807 ms ± 10.4 ms | 18.3 ms ± 224 µs | 0.023 | 6 | 585 ms | 816 ms | 1.394 | 8.7 MB | 8.7 MB | 24 |
-| havlak † | 755 ms ± 5.5 ms | 33.0 ms ± 311 µs | 0.044 | 6 | 631 ms | 859 ms | 1.361 | 5.8 MB | 5.5 MB | 3d |
-| json/list † | 867 ms ± 13.7 ms | 1.3 ms ± 40 µs | 0.001 | 6 | 1.58 s | 1.93 s | 1.223 | 3.4 MB | 2.1 MB | 72 |
-| json † | 242 ms ± 38.1 ms | 105 ms ± 739 µs | 0.463 | 14 | 1.48 s | 1.49 s | 1.008 | 4.5 MB | 3.5 MB | 25 |
-| list † | 695 ms ± 3.9 ms | 1.1 ms ± 24 µs | 0.002 | 6 | 269 ms | 404 ms | 1.501 | 1.5 MB | 1.6 MB | 48 |
-| mandelbrot † | 839 ms ± 212 µs | 18.2 ms ± 44 µs | 0.022 | 6 | 239 ms | 333 ms | 1.395 | 1.5 MB | 1.6 MB | 36 |
-| nbody † | 831 ms ± 3.2 ms | 22.3 ms ± 84 µs | 0.027 | 6 | 299 ms | 379 ms | 1.269 | 1.6 MB | 1.5 MB | 26 |
-| permute † | 775 ms ± 4.7 ms | 1.1 ms ± 21 µs | 0.001 | 6 | 249 ms | 353 ms | 1.416 | 1.5 MB | 1.6 MB | 6e |
-| queens † | 434 ms ± 13.7 ms | 1.1 ms ± 36 µs | 0.002 | 8 | 257 ms | 331 ms | 1.291 | 1.6 MB | 1.5 MB | 71 |
-| richards † | 620 ms ± 3.0 ms | 1.4 ms ± 27 µs | 0.002 | 6 | 383 ms | 610 ms | 1.591 | 1.6 MB | 1.7 MB | 39 |
-| sieve † | 832 ms ± 3.9 ms | 1.1 ms ± 32 µs | 0.001 | 6 | 247 ms | 354 ms | 1.431 | 1.6 MB | 1.6 MB | 27 |
-| storage † | 732 ms ± 11.4 ms | 1.2 ms ± 25 µs | 0.002 | 6 | 258 ms | 359 ms | 1.394 | 1.7 MB | 1.7 MB | 12 |
-| towers † | 628 ms ± 6.6 ms | 1.1 ms ± 37 µs | 0.002 | 6 | 261 ms | 389 ms | 1.487 | 1.5 MB | 1.6 MB | 27 |
+| bounce † | 354 ms ± 4.4 ms | 1.1 ms ± 33 µs | 0.003 | 10 | 256 ms | 376 ms | 1.469 | 1.5 MB | 1.6 MB | 19 |
+| cd † | 736 ms ± 3.9 ms | 22.4 ms ± 53 µs | 0.030 | 6 | 571 ms | 658 ms | 1.151 | 1.8 MB | 1.7 MB | 4f |
+| deltablue † | 809 ms ± 15.6 ms | 19.4 ms ± 164 µs | 0.024 | 6 | 586 ms | 802 ms | 1.369 | 8.7 MB | 8.7 MB | 52 |
+| havlak † | 791 ms ± 22.8 ms | 34.4 ms ± 381 µs | 0.044 | 6 | 638 ms | 875 ms | 1.372 | 5.8 MB | 5.5 MB | 2f |
+| json/list † | 875 ms ± 6.8 ms | 1.3 ms ± 41 µs | 0.002 | 6 | 1.56 s | 1.89 s | 1.211 | 3.4 MB | 2.1 MB | 39 |
+| json † | 240 ms ± 51.6 ms | 80.5 ms ± 15.4 ms | 0.338 | 14 | 1.48 s | 1.53 s | 1.033 | 4.5 MB | 3.5 MB | 3a |
+| list † | 694 ms ± 2.1 ms | 1.1 ms ± 36 µs | 0.002 | 6 | 271 ms | 412 ms | 1.521 | 1.5 MB | 1.6 MB | 20 |
+| mandelbrot † | 840 ms ± 574 µs | 18.2 ms ± 34 µs | 0.022 | 6 | 242 ms | 338 ms | 1.400 | 1.5 MB | 1.6 MB | 5c |
+| nbody † | 863 ms ± 2.4 ms | 23.2 ms ± 18 µs | 0.027 | 6 | 300 ms | 388 ms | 1.292 | 1.6 MB | 1.5 MB | 55 |
+| permute † | 766 ms ± 2.3 ms | 1.1 ms ± 34 µs | 0.001 | 6 | 253 ms | 360 ms | 1.423 | 1.5 MB | 1.6 MB | 2d |
+| queens † | 451 ms ± 8.6 ms | 1.1 ms ± 28 µs | 0.002 | 8 | 259 ms | 339 ms | 1.310 | 1.6 MB | 1.6 MB | 51 |
+| richards † | 652 ms ± 2.5 ms | 1.4 ms ± 42 µs | 0.002 | 6 | 383 ms | 597 ms | 1.558 | 1.7 MB | 1.7 MB | 45 |
+| sieve † | 869 ms ± 7.9 ms | 1.1 ms ± 30 µs | 0.001 | 6 | 248 ms | 363 ms | 1.466 | 1.6 MB | 1.6 MB | 3b |
+| storage † | 755 ms ± 14.8 ms | 1.2 ms ± 36 µs | 0.002 | 6 | 259 ms | 371 ms | 1.432 | 1.7 MB | 1.7 MB | 4b |
+| towers † | 638 ms ± 3.9 ms | 1.1 ms ± 47 µs | 0.002 | 6 | 263 ms | 399 ms | 1.513 | 1.5 MB | 1.6 MB | 50 |
 
 </details>
 
@@ -232,12 +240,12 @@ Checker benches (`bench/checker`):
 
 | program | run 1T main | run 1T int | × | runs | compile main | compile int | × | RSS main | RSS int | node |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| base64 | 810 ms ± 2.4 ms | 708 ms ± 3.3 ms | 0.873 | 6 | 467 ms | 755 ms | 1.616 | 5.2 MB | 5.2 MB | 43 |
-| bf | 4.29 s ± 32.3 ms | 3.71 s ± 14.3 ms | 0.864 | 6 | 301 ms | 465 ms | 1.543 | 1.6 MB | 1.6 MB | 43 |
-| json/list | 692 ms ± 3.4 ms | 554 ms ± 2.1 ms | 0.800 | 6 | 1.25 s | 4.75 s | 3.817 | 1380 MB | 1060 MB | 45 |
-| json | 102 ms ± 1.5 ms | 88.5 ms ± 692 µs | 0.872 | 30 | 773 ms | 1.11 s | 1.435 | 258 MB | 258 MB | 44 |
-| matmul | 1.93 s ± 357 µs | 379 ms ± 12.4 ms | 0.194 | 6 | 278 ms | 464 ms | 1.665 | 49.7 MB | 49.8 MB | 91 |
-| primes | 855 ms ± 2.2 ms | 682 ms ± 4.1 ms | 0.799 | 6 | 404 ms | 580 ms | 1.437 | 114 MB | 114 MB | 45 |
+| base64 | 818 ms ± 1.7 ms | 719 ms ± 583 µs | 0.878 | 6 | 474 ms | 771 ms | 1.625 | 5.2 MB | 5.2 MB | 02 |
+| bf | 4.35 s ± 32.6 ms | 3.75 s ± 10.9 ms | 0.865 | 6 | 305 ms | 473 ms | 1.550 | 1.5 MB | 1.6 MB | 24 |
+| json/list | 684 ms ± 4.8 ms | 546 ms ± 2.9 ms | 0.797 | 6 | 1.24 s | 4.27 s | 3.438 | 1380 MB | 1060 MB | 3a |
+| json | 103 ms ± 879 µs | 89.2 ms ± 702 µs | 0.863 | 30 | 777 ms | 1.15 s | 1.480 | 258 MB | 258 MB | 0e |
+| matmul | 1.93 s ± 1.2 ms | 376 ms ± 1.5 ms | 0.195 | 6 | 280 ms | 471 ms | 1.684 | 49.7 MB | 49.8 MB | 29 |
+| primes | 870 ms ± 6.1 ms | 691 ms ± 8.1 ms | 0.793 | 6 | 406 ms | 589 ms | 1.449 | 114 MB | 114 MB | 40 |
 
 </details>
 
@@ -245,16 +253,16 @@ Checker benches (`bench/checker`):
 
 | program | run 1T main | run 1T int | × | runs | compile main | compile int | × | RSS main | RSS int | node |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| binary-trees † | 1.91 s ± 8.9 ms | 14.4 ms ± 185 µs | 0.008 | 6 | 279 ms | 435 ms | 1.559 | 65.6 MB | 33.7 MB | 49 |
-| fannkuch-redux | 2.08 s ± 10.9 ms | 2.01 s ± 5.4 ms | 0.970 | 6 | 296 ms | 419 ms | 1.418 | 1.6 MB | 1.6 MB | 33 |
-| fasta | 1.19 s ± 15.1 ms | 1.13 s ± 9.7 ms | 0.949 | 6 | 310 ms | 482 ms | 1.555 | 1.6 MB | 1.6 MB | 82 |
-| k-nucleotide | 1.11 s ± 6.7 ms | 453 ms ± 9.3 ms | 0.410 | 6 | 407 ms | 647 ms | 1.588 | 72.4 MB | 27.8 MB | 34 |
-| mandelbrot | 1.07 s ± 3.9 ms | 1.06 s ± 139 µs | 0.995 | 6 | 258 ms | 371 ms | 1.436 | 1.5 MB | 1.6 MB | 57 |
-| n-body | 551 ms ± 1.3 ms | 200 ms ± 1.5 ms | 0.362 | 6 | 289 ms | 393 ms | 1.359 | 1.6 MB | 1.6 MB | 35 |
-| pidigits | 3.50 s ± 12.9 ms | 3.49 s ± 6.6 ms | 0.999 | 6 | 348 ms | 589 ms | 1.695 | 3.9 MB | 3.9 MB | 36 |
-| regex-redux | 1.37 s ± 2.0 ms | 1.15 s ± 2.7 ms | 0.840 | 6 | 471 ms | 754 ms | 1.602 | 81.6 MB | 81.8 MB | 25 |
-| reverse-complement | 559 ms ± 1.5 ms | 549 ms ± 1.3 ms | 0.981 | 6 | 384 ms | 538 ms | 1.401 | 450 MB | 450 MB | 8d |
-| spectral-norm | 747 ms ± 255 µs | 720 ms ± 232 µs | 0.964 | 6 | 298 ms | 398 ms | 1.334 | 1.6 MB | 1.7 MB | 50 |
+| binary-trees † | 1.93 s ± 12.2 ms | 14.7 ms ± 342 µs | 0.008 | 6 | 281 ms | 445 ms | 1.583 | 65.6 MB | 33.7 MB | 53 |
+| fannkuch-redux | 2.15 s ± 8.9 ms | 2.08 s ± 3.4 ms | 0.969 | 6 | 296 ms | 425 ms | 1.435 | 1.6 MB | 1.6 MB | 18 |
+| fasta | 1.20 s ± 18.4 ms | 1.15 s ± 3.7 ms | 0.957 | 6 | 313 ms | 489 ms | 1.562 | 1.6 MB | 1.6 MB | 4f |
+| k-nucleotide | 1.13 s ± 8.8 ms | 468 ms ± 6.9 ms | 0.417 | 6 | 412 ms | 657 ms | 1.596 | 72.5 MB | 27.8 MB | 52 |
+| mandelbrot | 1.07 s ± 1.4 ms | 1.06 s ± 440 µs | 0.995 | 6 | 258 ms | 378 ms | 1.466 | 1.5 MB | 1.6 MB | 26 |
+| n-body | 584 ms ± 3.0 ms | 211 ms ± 1.7 ms | 0.359 | 6 | 297 ms | 415 ms | 1.396 | 1.6 MB | 1.6 MB | 57 |
+| pidigits | 3.60 s ± 12.5 ms | 3.59 s ± 4.5 ms | 0.998 | 6 | 351 ms | 604 ms | 1.722 | 3.9 MB | 3.9 MB | 5c |
+| regex-redux | 1.37 s ± 1.8 ms | 1.16 s ± 4.1 ms | 0.848 | 6 | 473 ms | 760 ms | 1.606 | 81.6 MB | 81.8 MB | 2f |
+| reverse-complement | 556 ms ± 1.7 ms | 547 ms ± 1.7 ms | 0.984 | 6 | 384 ms | 547 ms | 1.424 | 450 MB | 450 MB | 22 |
+| spectral-norm | 753 ms ± 5.5 ms | 723 ms ± 4.3 ms | 0.961 | 6 | 302 ms | 404 ms | 1.338 | 1.6 MB | 1.7 MB | 4a |
 
 </details>
 
@@ -262,87 +270,87 @@ Checker benches (`bench/checker`):
 
 | program | run 1T main | run 1T int | × | runs | run 10T main | run 10T int | × | compile main | compile int | × | RSS main | RSS int | node |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bfs-delayed | 1.03 s ± 4.0 ms | 827 ms ± 6.7 ms | 0.802 | 6 | 629 ms ± 3.7 ms | 267 ms ± 633 µs | 0.425 | 693 ms | 967 ms | 1.396 | 814 MB | 814 MB | 73 |
-| bfs-det-dedup | 1.35 s ± 4.1 ms | 1.04 s ± 5.8 ms | 0.768 | 6 | 948 ms ± 11.4 ms | 343 ms ± 1.7 ms | 0.364 | 1.11 s | 1.42 s | 1.280 | 1106 MB | 1106 MB | 74 |
-| bfs-det-priority | 1.69 s ± 14.0 ms | 1.03 s ± 3.3 ms | 0.609 | 6 | 1.28 s ± 1.2 ms | 312 ms ± 1.2 ms | 0.243 | 794 ms | 1.06 s | 1.338 | 830 MB | 830 MB | 75 |
-| bfs-tree-entangled-fixed | 909 ms ± 7.4 ms | 610 ms ± 2.1 ms | 0.670 | 6 | 732 ms ± 9.9 ms | 265 ms ± 1.6 ms | 0.363 | 811 ms | 1.12 s | 1.376 | 473 MB | 473 MB | 76 |
-| bfs | 1.11 s ± 2.7 ms | 864 ms ± 2.2 ms | 0.778 | 6 | 707 ms ± 3.2 ms | 284 ms ± 2.9 ms | 0.401 | 773 ms | 1.03 s | 1.329 | 814 MB | 814 MB | 77 |
-| bignum-add-opt | 393 ms ± 2.8 ms | 279 ms ± 1.9 ms | 0.712 | 8 | 169 ms ± 739 µs | 151 ms ± 485 µs | 0.894 | 382 ms | 561 ms | 1.468 | 1538 MB | 1538 MB | 78 |
-| bignum-add | 399 ms ± 3.4 ms | 285 ms ± 2.0 ms | 0.714 | 8 | 176 ms ± 1.1 ms | 155 ms ± 766 µs | 0.878 | 379 ms | 566 ms | 1.493 | 1538 MB | 1538 MB | 79 |
-| centrality | 1.33 s ± 3.9 ms | 971 ms ± 10.0 ms | 0.731 | 6 | 918 ms ± 2.2 ms | 334 ms ± 2.1 ms | 0.364 | 1.03 s | 1.35 s | 1.304 | 616 MB | 616 MB | 7a |
-| collect | 957 ms ± 2.7 ms | 469 ms ± 2.5 ms | 0.489 | 6 | 173 ms ± 1.2 ms | 96.8 ms ± 315 µs | 0.560 | 607 ms | 879 ms | 1.449 | 258 MB | 258 MB | 7b |
-| dedup-entangled-fixed | 569 ms ± 2.6 ms | 425 ms ± 4.8 ms | 0.747 | 6 | 207 ms ± 5.7 ms | 159 ms ± 3.4 ms | 0.770 | 458 ms | 649 ms | 1.418 | 1282 MB | 1282 MB | 7c |
-| dedup-entangled | 551 ms ± 2.3 ms | 410 ms ± 1.7 ms | 0.744 | 6 | 201 ms ± 570 µs | 152 ms ± 468 µs | 0.759 | 442 ms | 629 ms | 1.421 | 1154 MB | 1154 MB | 7d |
-| dedup | 1.47 s ± 4.5 ms | 1.24 s ± 2.5 ms | 0.847 | 6 | 292 ms ± 2.2 ms | 255 ms ± 1.3 ms | 0.875 | 700 ms | 989 ms | 1.411 | 1159 MB | 1159 MB | 7e |
-| delaunay-animation | 1.63 s ± 2.9 ms | 1.15 s ± 707 µs | 0.707 | 6 | 386 ms ± 9.8 ms | 261 ms ± 15.4 ms | 0.672 | 2.22 s | 2.77 s | 1.247 | 181 MB | 180 MB | 7f |
-| delaunay | 2.74 s ± 5.9 ms | 2.03 s ± 8.6 ms | 0.740 | 6 | 848 ms ± 30.1 ms | 609 ms ± 29.7 ms | 0.715 | 1.32 s | 1.66 s | 1.250 | 91.2 MB | 91.2 MB | 33 |
-| dense-matmul | 536 ms ± 3.2 ms | 310 ms ± 2.2 ms | 0.578 | 6 | 97.3 ms ± 280 µs | 60.3 ms ± 322 µs | 0.620 | 347 ms | 505 ms | 1.454 | 17.6 MB | 17.7 MB | 81 |
-| fib § | 659 ms ± 14.5 ms | 1.1 ms ± 55 µs | 0.002 | 6 | 117 ms ± 1.2 ms | 1.4 ms ± 70 µs | 0.012 | 250 ms | 392 ms | 1.566 | 1.5 MB | 1.7 MB | 82 |
-| flatten | 1.00 s ± 2.6 ms | 639 ms ± 508 µs | 0.639 | 6 | 193 ms ± 1.4 ms | 133 ms ± 946 µs | 0.685 | 587 ms | 856 ms | 1.458 | 706 MB | 706 MB | 83 |
-| graphio | 448 ms ± 2.7 ms | 291 ms ± 1.4 ms | 0.648 | 8 | 132 ms ± 441 µs | 103 ms ± 302 µs | 0.777 | 797 ms | 1.08 s | 1.349 | 654 MB | 654 MB | 84 |
-| grep-old | 328 ms ± 2.4 ms | 185 ms ± 301 µs | 0.566 | 10 | 71.4 ms ± 561 µs | 45.4 ms ± 419 µs | 0.634 | 640 ms | 898 ms | 1.404 | 331 MB | 331 MB | 34 |
-| grep | 337 ms ± 1.7 ms | 200 ms ± 998 µs | 0.595 | 10 | 70.1 ms ± 423 µs | 48.3 ms ± 315 µs | 0.690 | 509 ms | 709 ms | 1.391 | 355 MB | 355 MB | 86 |
-| high-frag | 640 ms ± 2.7 ms | 611 ms ± 3.9 ms | 0.954 | 6 | 172 ms ± 528 µs | 169 ms ± 785 µs | 0.985 | 263 ms | 402 ms | 1.531 | 1527 MB | 1528 MB | 87 |
-| integrate-opt | 503 ms ± 107 µs | 503 ms ± 173 µs | 1.000 | 6 | 75.6 ms ± 428 µs | 75.0 ms ± 201 µs | 0.992 | 254 ms | 369 ms | 1.452 | 1.5 MB | 1.6 MB | 88 |
-| integrate | 503 ms ± 184 µs | 503 ms ± 132 µs | 1.000 | 6 | 75.7 ms ± 421 µs | 75.1 ms ± 360 µs | 0.992 | 262 ms | 403 ms | 1.537 | 1.5 MB | 1.6 MB | 89 |
-| interval-tree-old | 603 ms ± 3.9 ms | 479 ms ± 3.8 ms | 0.796 | 6 | 123 ms ± 1.2 ms | 89.9 ms ± 1.3 ms | 0.728 | 592 ms | 789 ms | 1.333 | 103 MB | 72.1 MB | 8a |
-| interval-tree | 437 ms ± 3.5 ms | 287 ms ± 4.4 ms | 0.658 | 8 | 80.6 ms ± 314 µs | 53.4 ms ± 219 µs | 0.663 | 537 ms | 773 ms | 1.439 | 20.9 MB | 20.6 MB | 8b |
-| linearrec-opt | 639 ms ± 797 µs | 389 ms ± 885 µs | 0.609 | 6 | 194 ms ± 666 µs | 165 ms ± 823 µs | 0.849 | 343 ms | 528 ms | 1.537 | 1538 MB | 1538 MB | 8c |
-| linearrec | 639 ms ± 631 µs | 389 ms ± 667 µs | 0.608 | 6 | 194 ms ± 949 µs | 165 ms ± 651 µs | 0.852 | 343 ms | 525 ms | 1.530 | 1538 MB | 1538 MB | 8d |
-| linefit-opt | 493 ms ± 2.2 ms | 408 ms ± 1.8 ms | 0.827 | 8 | 197 ms ± 1.8 ms | 170 ms ± 2.2 ms | 0.861 | 289 ms | 433 ms | 1.496 | 2050 MB | 2050 MB | 8e |
-| linefit | 486 ms ± 2.9 ms | 398 ms ± 1.2 ms | 0.820 | 8 | 197 ms ± 2.1 ms | 169 ms ± 2.7 ms | 0.849 | 289 ms | 434 ms | 1.502 | 2050 MB | 2050 MB | 8f |
-| low-d-decomp | 833 ms ± 2.8 ms | 650 ms ± 1.4 ms | 0.781 | 6 | 281 ms ± 1.2 ms | 242 ms ± 1.0 ms | 0.863 | 1.10 s | 1.45 s | 1.321 | 640 MB | 640 MB | 90 |
-| lu | 986 ms ± 3.6 ms | 854 ms ± 6.5 ms | 0.867 | 6 | 305 ms ± 2.4 ms | 246 ms ± 5.9 ms | 0.814 | 387 ms | 567 ms | 1.466 | 17.6 MB | 17.6 MB | 91 |
-| max-indep-set | 1.09 s ± 2.9 ms | 842 ms ± 3.4 ms | 0.776 | 6 | 348 ms ± 2.5 ms | 283 ms ± 3.4 ms | 0.813 | 1.24 s | 1.61 s | 1.295 | 614 MB | 614 MB | 05 |
-| mcss-opt | 622 ms ± 498 µs | 612 ms ± 225 µs | 0.984 | 6 | 89.2 ms ± 525 µs | 86.7 ms ± 311 µs | 0.972 | 293 ms | 433 ms | 1.476 | 514 MB | 514 MB | 06 |
-| mcss | 621 ms ± 355 µs | 615 ms ± 508 µs | 0.991 | 6 | 89.5 ms ± 450 µs | 87.1 ms ± 503 µs | 0.972 | 270 ms | 393 ms | 1.455 | 514 MB | 514 MB | 07 |
-| msort-int32 | 1.74 s ± 4.6 ms | 1.07 s ± 219 µs | 0.613 | 6 | 294 ms ± 1.1 ms | 184 ms ± 1.1 ms | 0.626 | 391 ms | 583 ms | 1.490 | 386 MB | 386 MB | 09 |
-| msort-strings | 1.28 s ± 4.6 ms | 812 ms ± 2.1 ms | 0.636 | 6 | 347 ms ± 2.7 ms | 248 ms ± 493 µs | 0.714 | 445 ms | 627 ms | 1.410 | 306 MB | 306 MB | 0a |
-| msort | 1.76 s ± 2.6 ms | 1.07 s ± 258 µs | 0.605 | 6 | 294 ms ± 1.1 ms | 184 ms ± 541 µs | 0.627 | 392 ms | 570 ms | 1.453 | 386 MB | 386 MB | 0b |
-| nearest-nbrs | 499 ms ± 3.0 ms | 449 ms ± 5.0 ms | 0.896 | 8 | 134 ms ± 1.8 ms | 109 ms ± 1.4 ms | 0.812 | 594 ms | 808 ms | 1.359 | 50.1 MB | 48.2 MB | 6d |
-| nqueens-simple | 1.11 s ± 4.6 ms | 1.08 s ± 1.8 ms | 0.966 | 6 | 180 ms ± 1.4 ms | 169 ms ± 1.0 ms | 0.939 | 259 ms | 416 ms | 1.604 | 1.5 MB | 1.6 MB | 0c |
-| nqueens | 1.12 s ± 4.1 ms | 1.06 s ± 1.1 ms | 0.947 | 6 | 189 ms ± 1.4 ms | 173 ms ± 1.7 ms | 0.909 | 264 ms | 408 ms | 1.543 | 1.5 MB | 1.6 MB | 0d |
-| ocaml-binarytrees5 † | 1.77 s ± 6.0 ms | 20.8 ms ± 114 µs | 0.012 | 6 | 535 ms ± 5.5 ms | 18.3 ms ± 447 µs | 0.034 | 290 ms | 458 ms | 1.578 | 65.6 MB | 33.6 MB | 0e |
-| ocaml-game-of-life-pure | 1.08 s ± 1.8 ms | 210 ms ± 1.4 ms | 0.194 | 6 | 211 ms ± 375 µs | 52.0 ms ± 278 µs | 0.247 | 301 ms | 493 ms | 1.637 | 9.6 MB | 9.7 MB | 0f |
-| ocaml-game-of-life | 1.21 s ± 947 µs | 198 ms ± 1.2 ms | 0.163 | 6 | 239 ms ± 5.1 ms | 44.5 ms ± 158 µs | 0.188 | 301 ms | 493 ms | 1.640 | 9.6 MB | 9.6 MB | 21 |
-| ocaml-lu-decomp | 1.45 s ± 3.1 ms | 759 ms ± 3.6 ms | 0.523 | 6 | 379 ms ± 392 µs | 205 ms ± 344 µs | 0.540 | 311 ms | 481 ms | 1.544 | 33.6 MB | 49.6 MB | 35 |
-| ocaml-mandelbrot | 1.95 s ± 382 µs | 1.85 s ± 284 µs | 0.951 | 6 | 354 ms ± 526 µs | 340 ms ± 2.6 ms | 0.961 | 282 ms | 445 ms | 1.579 | 33.6 MB | 33.6 MB | 12 |
-| ocaml-nbody-imm | 1.51 s ± 350 µs | 686 ms ± 168 µs | 0.456 | 6 | 207 ms ± 658 µs | 126 ms ± 357 µs | 0.607 | 324 ms | 479 ms | 1.480 | 1.6 MB | 1.6 MB | 13 |
-| ocaml-nbody-packed | 1.53 s ± 133 µs | 780 ms ± 338 µs | 0.511 | 6 | 306 ms ± 1.9 ms | 176 ms ± 1.5 ms | 0.576 | 316 ms | 543 ms | 1.719 | 1.6 MB | 1.6 MB | 1b |
-| ocaml-nbody | 1.54 s ± 1.2 ms | 682 ms ± 533 µs | 0.442 | 6 | 270 ms ± 1.5 ms | 140 ms ± 304 µs | 0.521 | 372 ms | 606 ms | 1.631 | 1.6 MB | 1.6 MB | 14 |
-| palindrome | 657 ms ± 173 ms | 218 ms ± 2.4 ms | 0.372 | 6 | 90.6 ms ± 1.0 ms | 40.5 ms ± 171 µs | 0.447 | 610 ms | 822 ms | 1.348 | 17.7 MB | 17.7 MB | 40 |
-| parens | 140 ms ± 795 µs | 130 ms ± 411 µs | 0.926 | 22 | 46.3 ms ± 282 µs | 43.8 ms ± 353 µs | 0.945 | 275 ms | 405 ms | 1.473 | 514 MB | 514 MB | 45 |
-| primes-blocked | 424 ms ± 1.4 ms | 335 ms ± 2.7 ms | 0.791 | 8 | 146 ms ± 882 µs | 121 ms ± 607 µs | 0.826 | 410 ms | 619 ms | 1.510 | 1090 MB | 1090 MB | 15 |
-| primes-segmented | 557 ms ± 1.8 ms | 550 ms ± 1.8 ms | 0.987 | 6 | 124 ms ± 489 µs | 123 ms ± 698 µs | 0.997 | 346 ms | 528 ms | 1.527 | 141 MB | 141 MB | 16 |
-| primes-simple-bool | 903 ms ± 5.9 ms | 861 ms ± 6.8 ms | 0.954 | 6 | 911 ms ± 6.9 ms | 285 ms ± 7.9 ms | 0.312 | 402 ms | 625 ms | 1.554 | 546 MB | 546 MB | 1f |
-| primes | 926 ms ± 4.4 ms | 870 ms ± 10.4 ms | 0.934 | 6 | 924 ms ± 9.2 ms | 291 ms ± 3.4 ms | 0.317 | 401 ms | 624 ms | 1.555 | 546 MB | 546 MB | 36 |
-| pure-msort-int32 | 801 ms ± 2.8 ms | 496 ms ± 494 µs | 0.619 | 6 | 135 ms ± 996 µs | 90.8 ms ± 537 µs | 0.673 | 383 ms | 568 ms | 1.484 | 194 MB | 194 MB | 19 |
-| pure-msort-strings | 1.30 s ± 9.2 ms | 799 ms ± 2.5 ms | 0.615 | 6 | 341 ms ± 2.3 ms | 246 ms ± 1.1 ms | 0.723 | 448 ms | 630 ms | 1.404 | 306 MB | 306 MB | 0d |
-| pure-msort | 798 ms ± 1.0 ms | 496 ms ± 502 µs | 0.622 | 6 | 135 ms ± 590 µs | 90.3 ms ± 547 µs | 0.670 | 398 ms | 588 ms | 1.477 | 194 MB | 194 MB | 0e |
-| pure-nn | 437 ms ± 3.8 ms | 379 ms ± 2.8 ms | 0.871 | 8 | 177 ms ± 2.2 ms | 141 ms ± 1.0 ms | 0.795 | 577 ms | 782 ms | 1.355 | 66.2 MB | 58.2 MB | 3f |
-| pure-quickhull | 730 ms ± 1.7 ms | 612 ms ± 3.7 ms | 0.839 | 6 | 166 ms ± 1.5 ms | 143 ms ± 556 µs | 0.858 | 476 ms | 754 ms | 1.586 | 734 MB | 734 MB | 2e |
-| pure-skyline | 871 ms ± 11.8 ms | 683 ms ± 8.5 ms | 0.789 | 6 | 200 ms ± 1.9 ms | 179 ms ± 2.5 ms | 0.898 | 753 ms | 1.10 s | 1.463 | 250 MB | 250 MB | 1b |
-| quickhull | 738 ms ± 2.8 ms | 617 ms ± 2.5 ms | 0.837 | 6 | 168 ms ± 1.4 ms | 144 ms ± 521 µs | 0.859 | 457 ms | 696 ms | 1.522 | 734 MB | 734 MB | 34 |
-| random | 216 ms ± 1.3 ms | 199 ms ± 456 µs | 0.926 | 14 | 154 ms ± 960 µs | 152 ms ± 520 µs | 0.992 | 286 ms | 457 ms | 1.594 | 1026 MB | 1026 MB | 1c |
-| range-tree | 2.17 s ± 5.0 ms | 1.99 s ± 5.4 ms | 0.917 | 6 | 692 ms ± 3.9 ms | 592 ms ± 3.5 ms | 0.857 | 740 ms | 1.43 s | 1.932 | 1330 MB | 1331 MB | 1c |
-| raytracer | 934 ms ± 2.5 ms | 724 ms ± 6.7 ms | 0.774 | 6 | 161 ms ± 863 µs | 126 ms ± 1.5 ms | 0.784 | 421 ms | 620 ms | 1.471 | 5.7 MB | 5.7 MB | 0f |
-| reverb | 708 ms ± 3.4 ms | 544 ms ± 1.3 ms | 0.768 | 6 | 229 ms ± 1.7 ms | 195 ms ± 2.4 ms | 0.847 | 477 ms | 768 ms | 1.609 | 781 MB | 781 MB | 31 |
-| samplesort | 857 ms ± 6.0 ms | 759 ms ± 4.8 ms | 0.886 | 6 | 139 ms ± 1.1 ms | 122 ms ± 992 µs | 0.878 | 621 ms | 850 ms | 1.367 | 162 MB | 162 MB | 15 |
-| seam-carve-index | 733 ms ± 65.9 ms | 679 ms ± 2.3 ms | 0.960 | 6 | 400 ms ± 1.4 ms | 367 ms ± 1.7 ms | 0.920 | 394 ms | 641 ms | 1.627 | 33.6 MB | 33.7 MB | 1d |
-| seam-carve | 886 ms ± 1.5 ms | 829 ms ± 1.8 ms | 0.934 | 6 | 288 ms ± 1.5 ms | 250 ms ± 3.9 ms | 0.869 | 391 ms | 622 ms | 1.592 | 25.6 MB | 25.7 MB | 3a |
-| shuf | 507 ms ± 2.1 ms | 437 ms ± 1.6 ms | 0.863 | 6 | 263 ms ± 2.2 ms | 214 ms ± 1.2 ms | 0.813 | 658 ms | 906 ms | 1.378 | 678 MB | 678 MB | 3c |
-| skyline | 869 ms ± 13.5 ms | 666 ms ± 5.7 ms | 0.769 | 6 | 203 ms ± 2.1 ms | 180 ms ± 2.3 ms | 0.887 | 757 ms | 1.10 s | 1.455 | 250 MB | 250 MB | 1e |
-| sparse-mxv-opt | 450 ms ± 5.0 ms | 326 ms ± 3.8 ms | 0.724 | 8 | 178 ms ± 1.4 ms | 153 ms ± 1.3 ms | 0.856 | 321 ms | 459 ms | 1.427 | 2066 MB | 2066 MB | 24 |
-| sparse-mxv | 452 ms ± 5.5 ms | 330 ms ± 4.4 ms | 0.730 | 8 | 178 ms ± 1.3 ms | 156 ms ± 793 µs | 0.882 | 324 ms | 461 ms | 1.425 | 2066 MB | 2066 MB | 2a |
-| subset-sum | 591 ms ± 4.3 ms | 517 ms ± 3.2 ms | 0.874 | 6 | 303 ms ± 3.6 ms | 279 ms ± 785 µs | 0.924 | 351 ms | 545 ms | 1.552 | 2050 MB | 2050 MB | 1f |
-| suffix-array | 1.10 s ± 4.0 ms | 790 ms ± 833 µs | 0.716 | 6 | 215 ms ± 641 µs | 161 ms ± 515 µs | 0.750 | 611 ms | 881 ms | 1.442 | 514 MB | 514 MB | 20 |
-| tape-delay | 521 ms ± 1.1 ms | 466 ms ± 1.0 ms | 0.895 | 6 | 318 ms ± 974 µs | 297 ms ± 599 µs | 0.932 | 386 ms | 614 ms | 1.590 | 1027 MB | 1027 MB | 21 |
-| tinykaboom | 706 ms ± 1.8 ms | 702 ms ± 3.0 ms | 0.995 | 6 | 116 ms ± 1.6 ms | 115 ms ± 1.6 ms | 0.984 | 323 ms | 552 ms | 1.705 | 2.1 MB | 2.2 MB | 2d |
-| to-gif | 1.26 s ± 6.8 ms | 909 ms ± 9.2 ms | 0.721 | 6 | 668 ms ± 15.3 ms | 556 ms ± 6.3 ms | 0.828 | 541 ms | 915 ms | 1.691 | 130 MB | 130 MB | 56 |
-| tokens | 287 ms ± 2.0 ms | 244 ms ± 1.5 ms | 0.852 | 12 | 129 ms ± 850 µs | 106 ms ± 290 µs | 0.815 | 334 ms | 511 ms | 1.529 | 578 MB | 578 MB | 13 |
-| triangle-count | 457 ms ± 2.3 ms | 413 ms ± 4.3 ms | 0.906 | 8 | 159 ms ± 2.2 ms | 143 ms ± 715 µs | 0.909 | 373 ms | 552 ms | 1.477 | 138 MB | 138 MB | 28 |
-| wc-opt | 199 ms ± 1.5 ms | 127 ms ± 885 µs | 0.639 | 16 | 55.6 ms ± 289 µs | 42.1 ms ± 308 µs | 0.758 | 284 ms | 436 ms | 1.535 | 514 MB | 514 MB | 22 |
-| wc | 200 ms ± 1.2 ms | 128 ms ± 1.2 ms | 0.636 | 16 | 56.0 ms ± 359 µs | 42.4 ms ± 329 µs | 0.757 | 284 ms | 436 ms | 1.534 | 514 MB | 514 MB | 46 |
+| bfs-delayed | 1.04 s ± 2.4 ms | 834 ms ± 2.5 ms | 0.799 | 6 | 629 ms ± 3.4 ms | 273 ms ± 2.5 ms | 0.433 | 697 ms | 973 ms | 1.396 | 814 MB | 814 MB | 5c |
+| bfs-det-dedup | 1.35 s ± 2.6 ms | 1.04 s ± 4.4 ms | 0.771 | 6 | 944 ms ± 3.3 ms | 348 ms ± 1.3 ms | 0.368 | 1.11 s | 1.41 s | 1.267 | 1106 MB | 1106 MB | 23 |
+| bfs-det-priority | 1.69 s ± 5.0 ms | 1.03 s ± 1.5 ms | 0.609 | 6 | 1.29 s ± 3.4 ms | 312 ms ± 752 µs | 0.243 | 797 ms | 1.06 s | 1.334 | 830 MB | 830 MB | 12 |
+| bfs-tree-entangled-fixed | 910 ms ± 6.7 ms | 612 ms ± 4.8 ms | 0.674 | 6 | 737 ms ± 4.3 ms | 265 ms ± 1.2 ms | 0.360 | 812 ms | 1.11 s | 1.367 | 473 MB | 473 MB | 20 |
+| bfs | 1.12 s ± 2.1 ms | 869 ms ± 3.6 ms | 0.777 | 6 | 709 ms ± 4.0 ms | 284 ms ± 937 µs | 0.400 | 769 ms | 1.02 s | 1.324 | 814 MB | 814 MB | 45 |
+| bignum-add-opt | 396 ms ± 3.7 ms | 281 ms ± 2.1 ms | 0.707 | 8 | 170 ms ± 1.1 ms | 152 ms ± 422 µs | 0.891 | 384 ms | 569 ms | 1.484 | 1538 MB | 1538 MB | 34 |
+| bignum-add | 394 ms ± 3.8 ms | 280 ms ± 1.5 ms | 0.711 | 8 | 175 ms ± 657 µs | 152 ms ± 359 µs | 0.872 | 381 ms | 576 ms | 1.512 | 1538 MB | 1538 MB | 30 |
+| centrality | 1.33 s ± 3.4 ms | 966 ms ± 3.4 ms | 0.727 | 6 | 923 ms ± 4.3 ms | 334 ms ± 2.7 ms | 0.364 | 1.03 s | 1.35 s | 1.307 | 616 MB | 616 MB | 3f |
+| collect | 982 ms ± 14.3 ms | 471 ms ± 3.9 ms | 0.482 | 6 | 174 ms ± 527 µs | 96.7 ms ± 378 µs | 0.555 | 611 ms | 882 ms | 1.444 | 258 MB | 258 MB | 29 |
+| dedup-entangled-fixed | 570 ms ± 2.5 ms | 420 ms ± 2.2 ms | 0.737 | 6 | 207 ms ± 5.4 ms | 158 ms ± 3.8 ms | 0.768 | 460 ms | 654 ms | 1.421 | 1282 MB | 1282 MB | 39 |
+| dedup-entangled | 552 ms ± 1.5 ms | 411 ms ± 1.8 ms | 0.743 | 6 | 198 ms ± 6.6 ms | 153 ms ± 557 µs | 0.763 | 444 ms | 634 ms | 1.428 | 1154 MB | 1154 MB | 16 |
+| dedup | 1.46 s ± 3.0 ms | 1.23 s ± 1.4 ms | 0.845 | 6 | 288 ms ± 1.3 ms | 253 ms ± 760 µs | 0.877 | 700 ms | 994 ms | 1.421 | 1159 MB | 1159 MB | 1b |
+| delaunay-animation | 1.61 s ± 3.3 ms | 1.14 s ± 896 µs | 0.706 | 6 | 379 ms ± 1.5 ms | 249 ms ± 2.5 ms | 0.659 | 2.22 s | 2.75 s | 1.237 | 181 MB | 180 MB | 14 |
+| delaunay | 2.73 s ± 10.1 ms | 1.98 s ± 37.4 ms | 0.720 | 6 | 841 ms ± 23.3 ms | 587 ms ± 26.3 ms | 0.695 | 1.33 s | 1.66 s | 1.253 | 91.2 MB | 91.2 MB | 2c |
+| dense-matmul | 541 ms ± 4.1 ms | 330 ms ± 16.3 ms | 0.610 | 6 | 97.3 ms ± 384 µs | 62.3 ms ± 1.2 ms | 0.640 | 348 ms | 515 ms | 1.481 | 17.6 MB | 17.7 MB | 3c |
+| fib § | 669 ms ± 9.1 ms | 1.1 ms ± 29 µs | 0.002 | 6 | 118 ms ± 1.1 ms | 1.4 ms ± 54 µs | 0.012 | 253 ms | 395 ms | 1.560 | 1.5 MB | 1.6 MB | 32 |
+| flatten | 1.02 s ± 3.3 ms | 639 ms ± 931 µs | 0.627 | 6 | 193 ms ± 788 µs | 132 ms ± 312 µs | 0.684 | 591 ms | 865 ms | 1.463 | 706 MB | 706 MB | 38 |
+| graphio | 451 ms ± 3.5 ms | 293 ms ± 2.5 ms | 0.648 | 8 | 133 ms ± 681 µs | 104 ms ± 432 µs | 0.780 | 800 ms | 1.07 s | 1.334 | 654 MB | 654 MB | 48 |
+| grep-old | 330 ms ± 1.6 ms | 184 ms ± 375 µs | 0.558 | 10 | 70.6 ms ± 660 µs | 44.8 ms ± 326 µs | 0.632 | 641 ms | 888 ms | 1.384 | 331 MB | 331 MB | 35 |
+| grep | 337 ms ± 1.7 ms | 202 ms ± 821 µs | 0.602 | 10 | 70.2 ms ± 521 µs | 48.6 ms ± 180 µs | 0.693 | 510 ms | 709 ms | 1.391 | 355 MB | 355 MB | 13 |
+| high-frag | 667 ms ± 3.5 ms | 637 ms ± 4.2 ms | 0.955 | 6 | 178 ms ± 428 µs | 176 ms ± 663 µs | 0.986 | 263 ms | 413 ms | 1.567 | 1527 MB | 1528 MB | 57 |
+| integrate-opt | 503 ms ± 198 µs | 503 ms ± 150 µs | 1.000 | 6 | 75.7 ms ± 311 µs | 75.6 ms ± 1.7 ms | 0.992 | 256 ms | 373 ms | 1.456 | 1.5 MB | 1.6 MB | 35 |
+| integrate | 503 ms ± 170 µs | 503 ms ± 51 µs | 1.000 | 6 | 75.7 ms ± 542 µs | 75.1 ms ± 275 µs | 0.993 | 265 ms | 410 ms | 1.549 | 1.6 MB | 1.6 MB | 0e |
+| interval-tree-old | 597 ms ± 6.6 ms | 472 ms ± 5.8 ms | 0.788 | 6 | 123 ms ± 800 µs | 89.6 ms ± 436 µs | 0.728 | 595 ms | 797 ms | 1.341 | 103 MB | 72.1 MB | 2f |
+| interval-tree | 445 ms ± 3.3 ms | 292 ms ± 4.5 ms | 0.658 | 8 | 80.8 ms ± 325 µs | 53.5 ms ± 262 µs | 0.662 | 538 ms | 788 ms | 1.466 | 20.9 MB | 20.6 MB | 46 |
+| linearrec-opt | 644 ms ± 752 µs | 394 ms ± 774 µs | 0.612 | 6 | 199 ms ± 787 µs | 170 ms ± 508 µs | 0.855 | 344 ms | 536 ms | 1.557 | 1538 MB | 1538 MB | 26 |
+| linearrec | 644 ms ± 1.3 ms | 397 ms ± 5.8 ms | 0.614 | 6 | 197 ms ± 847 µs | 168 ms ± 489 µs | 0.853 | 344 ms | 535 ms | 1.554 | 1538 MB | 1538 MB | 52 |
+| linefit-opt | 511 ms ± 4.6 ms | 415 ms ± 4.5 ms | 0.816 | 6 | 195 ms ± 1.4 ms | 169 ms ± 2.3 ms | 0.859 | 290 ms | 441 ms | 1.521 | 2050 MB | 2050 MB | 56 |
+| linefit | 478 ms ± 2.9 ms | 387 ms ± 1.3 ms | 0.809 | 8 | 190 ms ± 1.1 ms | 165 ms ± 1.6 ms | 0.867 | 290 ms | 438 ms | 1.510 | 2050 MB | 2050 MB | 4f |
+| low-d-decomp | 844 ms ± 1.3 ms | 657 ms ± 2.6 ms | 0.778 | 6 | 282 ms ± 1.4 ms | 243 ms ± 1.8 ms | 0.863 | 1.11 s | 1.46 s | 1.313 | 640 MB | 640 MB | 54 |
+| lu | 1.01 s ± 11.9 ms | 857 ms ± 5.4 ms | 0.856 | 6 | 307 ms ± 2.7 ms | 249 ms ± 5.8 ms | 0.821 | 390 ms | 563 ms | 1.444 | 17.6 MB | 17.6 MB | 50 |
+| max-indep-set | 1.09 s ± 4.2 ms | 843 ms ± 3.5 ms | 0.769 | 6 | 350 ms ± 4.1 ms | 278 ms ± 1.2 ms | 0.792 | 1.25 s | 1.61 s | 1.285 | 614 MB | 614 MB | 18 |
+| mcss-opt | 623 ms ± 413 µs | 225 ms ± 417 µs | 0.361 | 6 | 90.6 ms ± 1.6 ms | 56.3 ms ± 1.2 ms | 0.622 | 295 ms | 441 ms | 1.494 | 514 MB | 514 MB | 21 |
+| mcss | 621 ms ± 691 µs | 228 ms ± 192 µs | 0.366 | 6 | 89.8 ms ± 513 µs | 55.3 ms ± 377 µs | 0.618 | 271 ms | 398 ms | 1.466 | 514 MB | 514 MB | 4e |
+| msort-int32 | 1.73 s ± 2.3 ms | 1.07 s ± 431 µs | 0.618 | 6 | 293 ms ± 1.9 ms | 184 ms ± 574 µs | 0.628 | 395 ms | 593 ms | 1.502 | 386 MB | 386 MB | 1d |
+| msort-strings | 1.30 s ± 1.9 ms | 818 ms ± 3.9 ms | 0.631 | 6 | 348 ms ± 2.6 ms | 250 ms ± 2.5 ms | 0.716 | 447 ms | 633 ms | 1.416 | 306 MB | 306 MB | 49 |
+| msort | 1.78 s ± 4.7 ms | 1.07 s ± 921 µs | 0.601 | 6 | 295 ms ± 1.4 ms | 185 ms ± 369 µs | 0.628 | 395 ms | 581 ms | 1.469 | 386 MB | 386 MB | 58 |
+| nearest-nbrs | 498 ms ± 2.9 ms | 441 ms ± 4.8 ms | 0.880 | 8 | 134 ms ± 1.0 ms | 108 ms ± 1.5 ms | 0.803 | 600 ms | 826 ms | 1.376 | 50.1 MB | 48.2 MB | 51 |
+| nqueens-simple | 1.13 s ± 2.2 ms | 1.09 s ± 1.8 ms | 0.966 | 6 | 180 ms ± 1.3 ms | 169 ms ± 960 µs | 0.936 | 264 ms | 421 ms | 1.597 | 1.5 MB | 1.6 MB | 41 |
+| nqueens | 1.14 s ± 3.9 ms | 1.08 s ± 1.2 ms | 0.946 | 6 | 189 ms ± 2.1 ms | 173 ms ± 1.7 ms | 0.914 | 264 ms | 414 ms | 1.567 | 1.5 MB | 1.6 MB | 33 |
+| ocaml-binarytrees5 † | 1.82 s ± 9.5 ms | 21.0 ms ± 182 µs | 0.012 | 6 | 543 ms ± 3.8 ms | 18.3 ms ± 346 µs | 0.034 | 291 ms | 465 ms | 1.598 | 65.6 MB | 33.7 MB | 3b |
+| ocaml-game-of-life-pure | 1.10 s ± 1.5 ms | 214 ms ± 1.6 ms | 0.194 | 6 | 211 ms ± 683 µs | 53.8 ms ± 245 µs | 0.256 | 303 ms | 501 ms | 1.657 | 9.6 MB | 9.7 MB | 55 |
+| ocaml-game-of-life | 1.21 s ± 1.2 ms | 199 ms ± 1.1 ms | 0.163 | 6 | 236 ms ± 859 µs | 44.6 ms ± 229 µs | 0.189 | 302 ms | 501 ms | 1.659 | 9.6 MB | 9.7 MB | 2d |
+| ocaml-lu-decomp | 1.46 s ± 3.3 ms | 758 ms ± 1.9 ms | 0.521 | 6 | 381 ms ± 508 µs | 206 ms ± 1.4 ms | 0.541 | 314 ms | 491 ms | 1.562 | 33.6 MB | 49.6 MB | 1e |
+| ocaml-mandelbrot | 1.96 s ± 2.6 ms | 1.86 s ± 178 µs | 0.949 | 6 | 354 ms ± 426 µs | 337 ms ± 833 µs | 0.953 | 285 ms | 451 ms | 1.582 | 33.5 MB | 33.6 MB | 24 |
+| ocaml-nbody-imm | 1.51 s ± 257 µs | 686 ms ± 208 µs | 0.456 | 6 | 207 ms ± 671 µs | 150 ms ± 363 µs | 0.724 | 325 ms | 481 ms | 1.479 | 1.6 MB | 1.6 MB | 2a |
+| ocaml-nbody-packed | 1.53 s ± 86 µs | 780 ms ± 493 µs | 0.511 | 6 | 307 ms ± 2.1 ms | 175 ms ± 795 µs | 0.571 | 321 ms | 555 ms | 1.731 | 1.6 MB | 1.6 MB | 53 |
+| ocaml-nbody | 1.58 s ± 5.0 ms | 835 ms ± 1.9 ms | 0.529 | 6 | 269 ms ± 1.1 ms | 171 ms ± 688 µs | 0.636 | 374 ms | 619 ms | 1.653 | 1.6 MB | 1.6 MB | 42 |
+| palindrome | 586 ms ± 3.3 ms | 212 ms ± 2.8 ms | 0.364 | 6 | 90.9 ms ± 920 µs | 39.0 ms ± 192 µs | 0.429 | 610 ms | 818 ms | 1.342 | 17.7 MB | 17.7 MB | 4c |
+| parens | 140 ms ± 1.0 ms | 128 ms ± 482 µs | 0.916 | 22 | 46.5 ms ± 295 µs | 44.1 ms ± 261 µs | 0.947 | 275 ms | 413 ms | 1.503 | 514 MB | 514 MB | 4b |
+| primes-blocked | 433 ms ± 1.9 ms | 342 ms ± 2.0 ms | 0.788 | 8 | 147 ms ± 966 µs | 121 ms ± 564 µs | 0.826 | 414 ms | 627 ms | 1.516 | 1090 MB | 1090 MB | 32 |
+| primes-segmented | 556 ms ± 4.0 ms | 550 ms ± 3.4 ms | 0.990 | 6 | 124 ms ± 630 µs | 123 ms ± 683 µs | 0.999 | 345 ms | 537 ms | 1.557 | 141 MB | 141 MB | 1f |
+| primes-simple-bool | 921 ms ± 7.1 ms | 876 ms ± 5.9 ms | 0.947 | 6 | 918 ms ± 7.6 ms | 284 ms ± 6.6 ms | 0.308 | 404 ms | 624 ms | 1.545 | 546 MB | 546 MB | 36 |
+| primes | 907 ms ± 21.3 ms | 865 ms ± 3.3 ms | 0.947 | 6 | 930 ms ± 6.5 ms | 285 ms ± 3.5 ms | 0.305 | 405 ms | 623 ms | 1.540 | 546 MB | 546 MB | 36 |
+| pure-msort-int32 | 799 ms ± 1.1 ms | 497 ms ± 234 µs | 0.622 | 6 | 136 ms ± 1.5 ms | 91.3 ms ± 599 µs | 0.673 | 384 ms | 573 ms | 1.494 | 194 MB | 194 MB | 30 |
+| pure-msort-strings | 1.32 s ± 2.9 ms | 812 ms ± 4.5 ms | 0.618 | 6 | 342 ms ± 2.4 ms | 246 ms ± 617 µs | 0.720 | 450 ms | 639 ms | 1.420 | 306 MB | 306 MB | 3c |
+| pure-msort | 798 ms ± 1.4 ms | 496 ms ± 445 µs | 0.623 | 6 | 137 ms ± 1.9 ms | 90.8 ms ± 495 µs | 0.666 | 400 ms | 598 ms | 1.496 | 194 MB | 194 MB | 22 |
+| pure-nn | 445 ms ± 3.4 ms | 378 ms ± 2.8 ms | 0.851 | 8 | 178 ms ± 3.0 ms | 141 ms ± 1.8 ms | 0.795 | 579 ms | 801 ms | 1.385 | 66.2 MB | 58.2 MB | 4a |
+| pure-quickhull | 736 ms ± 2.4 ms | 566 ms ± 2.4 ms | 0.767 | 6 | 167 ms ± 1.5 ms | 142 ms ± 857 µs | 0.845 | 476 ms | 767 ms | 1.611 | 734 MB | 734 MB | 16 |
+| pure-skyline | 885 ms ± 4.0 ms | 629 ms ± 6.9 ms | 0.711 | 6 | 202 ms ± 1.8 ms | 176 ms ± 2.0 ms | 0.875 | 764 ms | 1.11 s | 1.451 | 250 MB | 250 MB | 35 |
+| quickhull | 740 ms ± 2.7 ms | 571 ms ± 2.5 ms | 0.772 | 6 | 167 ms ± 1.7 ms | 141 ms ± 696 µs | 0.842 | 459 ms | 707 ms | 1.541 | 734 MB | 734 MB | 13 |
+| random | 223 ms ± 2.1 ms | 203 ms ± 2.0 ms | 0.910 | 14 | 158 ms ± 1.0 ms | 155 ms ± 922 µs | 0.975 | 289 ms | 466 ms | 1.613 | 1026 MB | 1026 MB | 39 |
+| range-tree | 2.18 s ± 5.0 ms | 1.99 s ± 3.7 ms | 0.910 | 6 | 693 ms ± 2.9 ms | 593 ms ± 3.6 ms | 0.857 | 740 ms | 1.44 s | 1.949 | 1330 MB | 1331 MB | 0f |
+| raytracer | 935 ms ± 3.2 ms | 733 ms ± 2.1 ms | 0.785 | 6 | 161 ms ± 1.0 ms | 125 ms ± 440 µs | 0.778 | 420 ms | 633 ms | 1.508 | 5.7 MB | 5.7 MB | 28 |
+| reverb | 712 ms ± 3.2 ms | 544 ms ± 1.4 ms | 0.765 | 6 | 228 ms ± 1.3 ms | 193 ms ± 2.1 ms | 0.842 | 481 ms | 784 ms | 1.631 | 781 MB | 781 MB | 04 |
+| samplesort | 837 ms ± 5.5 ms | 748 ms ± 936 µs | 0.893 | 6 | 138 ms ± 497 µs | 121 ms ± 451 µs | 0.874 | 620 ms | 849 ms | 1.371 | 162 MB | 162 MB | 05 |
+| seam-carve-index | 704 ms ± 6.8 ms | 634 ms ± 3.8 ms | 0.904 | 6 | 400 ms ± 1.2 ms | 364 ms ± 1.3 ms | 0.911 | 396 ms | 652 ms | 1.646 | 33.6 MB | 33.7 MB | 37 |
+| seam-carve | 886 ms ± 703 µs | 814 ms ± 2.0 ms | 0.918 | 6 | 289 ms ± 792 µs | 242 ms ± 903 µs | 0.837 | 392 ms | 631 ms | 1.608 | 25.6 MB | 25.7 MB | 3d |
+| shuf | 512 ms ± 2.8 ms | 439 ms ± 1.9 ms | 0.857 | 6 | 262 ms ± 2.2 ms | 215 ms ± 1.0 ms | 0.822 | 660 ms | 898 ms | 1.361 | 678 MB | 678 MB | 07 |
+| skyline | 866 ms ± 3.2 ms | 607 ms ± 7.5 ms | 0.703 | 6 | 202 ms ± 2.4 ms | 175 ms ± 2.1 ms | 0.871 | 757 ms | 1.10 s | 1.458 | 250 MB | 250 MB | 0e |
+| sparse-mxv-opt | 461 ms ± 2.4 ms | 335 ms ± 4.1 ms | 0.724 | 8 | 181 ms ± 1.6 ms | 156 ms ± 1.5 ms | 0.861 | 320 ms | 463 ms | 1.447 | 2066 MB | 2066 MB | 03 |
+| sparse-mxv | 447 ms ± 2.3 ms | 326 ms ± 4.2 ms | 0.728 | 8 | 176 ms ± 1.5 ms | 149 ms ± 2.6 ms | 0.842 | 324 ms | 467 ms | 1.439 | 2066 MB | 2066 MB | 4e |
+| subset-sum | 591 ms ± 2.1 ms | 518 ms ± 1.6 ms | 0.877 | 6 | 299 ms ± 3.0 ms | 277 ms ± 1.0 ms | 0.930 | 353 ms | 546 ms | 1.549 | 2050 MB | 2050 MB | 09 |
+| suffix-array | 1.14 s ± 3.7 ms | 795 ms ± 2.4 ms | 0.700 | 6 | 217 ms ± 597 µs | 163 ms ± 692 µs | 0.751 | 617 ms | 881 ms | 1.428 | 514 MB | 514 MB | 29 |
+| tape-delay | 524 ms ± 3.2 ms | 461 ms ± 1.2 ms | 0.882 | 6 | 321 ms ± 1.0 ms | 293 ms ± 677 µs | 0.913 | 384 ms | 623 ms | 1.621 | 1027 MB | 1027 MB | 21 |
+| tinykaboom | 721 ms ± 3.7 ms | 715 ms ± 2.6 ms | 0.992 | 6 | 116 ms ± 1.3 ms | 114 ms ± 256 µs | 0.983 | 326 ms | 564 ms | 1.732 | 2.1 MB | 2.2 MB | 46 |
+| to-gif | 1.26 s ± 10.5 ms | 903 ms ± 15.0 ms | 0.716 | 6 | 669 ms ± 18.0 ms | 565 ms ± 15.1 ms | 0.854 | 539 ms | 916 ms | 1.701 | 130 MB | 130 MB | 43 |
+| tokens | 287 ms ± 2.5 ms | 244 ms ± 1.6 ms | 0.852 | 12 | 130 ms ± 740 µs | 107 ms ± 445 µs | 0.823 | 338 ms | 523 ms | 1.548 | 578 MB | 578 MB | 48 |
+| triangle-count | 472 ms ± 8.1 ms | 419 ms ± 2.8 ms | 0.894 | 8 | 162 ms ± 793 µs | 146 ms ± 984 µs | 0.900 | 382 ms | 572 ms | 1.499 | 138 MB | 138 MB | 56 |
+| wc-opt | 202 ms ± 1.2 ms | 129 ms ± 1.3 ms | 0.641 | 16 | 58.0 ms ± 516 µs | 44.6 ms ± 462 µs | 0.768 | 286 ms | 441 ms | 1.539 | 514 MB | 514 MB | 26 |
+| wc | 202 ms ± 1.1 ms | 129 ms ± 1.3 ms | 0.640 | 16 | 56.9 ms ± 347 µs | 43.4 ms ± 231 µs | 0.763 | 285 ms | 440 ms | 1.540 | 514 MB | 514 MB | 38 |
 
 </details>
 
@@ -350,36 +358,36 @@ Checker benches (`bench/checker`):
 
 | program | run 1T main | run 1T int | × | runs | compile main | compile int | × | RSS main | RSS int | node |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 2mm | 948 ms ± 1.2 ms | 905 ms ± 540 µs | 0.956 | 6 | 298 ms | 487 ms | 1.631 | 25.6 MB | 25.6 MB | 52 |
-| 3mm | 1.53 s ± 509 µs | 1.45 s ± 133 µs | 0.950 | 6 | 303 ms | 467 ms | 1.544 | 37.6 MB | 37.6 MB | 90 |
-| adi | 867 ms ± 73 µs | 862 ms ± 234 µs | 0.995 | 6 | 284 ms | 431 ms | 1.521 | 17.6 MB | 17.6 MB | 13 |
-| atax | 98.2 ms ± 457 µs | 75.9 ms ± 183 µs | 0.774 | 32 | 268 ms | 400 ms | 1.492 | 258 MB | 258 MB | 37 |
-| bicg | 82.3 ms ± 809 µs | 72.5 ms ± 264 µs | 0.883 | 38 | 278 ms | 425 ms | 1.530 | 258 MB | 258 MB | 24 |
-| cholesky | 639 ms ± 1.0 ms | 189 ms ± 1.1 ms | 0.296 | 6 | 274 ms | 479 ms | 1.750 | 9.5 MB | 9.6 MB | 4a |
-| correlation | 747 ms ± 51.6 ms | 234 ms ± 10.9 ms | 0.328 | 6 | 283 ms | 539 ms | 1.906 | 17.6 MB | 17.6 MB | 53 |
-| covariance | 747 ms ± 42.4 ms | 238 ms ± 12.0 ms | 0.332 | 6 | 273 ms | 513 ms | 1.878 | 17.6 MB | 17.6 MB | 2a |
-| deriche | 441 ms ± 10.0 ms | 426 ms ± 16.3 ms | 0.969 | 8 | 285 ms | 422 ms | 1.482 | 514 MB | 514 MB | 20 |
-| doitgen | 1.71 s ± 1.5 ms | 578 ms ± 5.1 ms | 0.340 | 6 | 276 ms | 464 ms | 1.682 | 66.1 MB | 66.1 MB | 54 |
-| durbin | 826 ms ± 2.9 ms | 504 ms ± 1.2 ms | 0.610 | 6 | 270 ms | 410 ms | 1.517 | 2.3 MB | 2.3 MB | 0e |
-| fdtd-2d | 704 ms ± 2.7 ms | 209 ms ± 1.7 ms | 0.296 | 6 | 292 ms | 477 ms | 1.632 | 25.6 MB | 25.6 MB | 04 |
-| floyd-warshall | 1.07 s ± 1.7 ms | 250 ms ± 3.2 ms | 0.232 | 6 | 261 ms | 396 ms | 1.520 | 17.5 MB | 17.6 MB | 03 |
-| gemm | 366 ms ± 1.9 ms | 84.4 ms ± 324 µs | 0.231 | 10 | 279 ms | 439 ms | 1.574 | 25.5 MB | 25.6 MB | 3f |
-| gemver | 392 ms ± 10.7 ms | 334 ms ± 13.3 ms | 0.845 | 8 | 293 ms | 485 ms | 1.657 | 514 MB | 514 MB | 55 |
-| gesummv | 121 ms ± 978 µs | 114 ms ± 331 µs | 0.938 | 26 | 273 ms | 408 ms | 1.495 | 514 MB | 514 MB | 76 |
-| gramschmidt | 687 ms ± 4.6 ms | 669 ms ± 14.1 ms | 0.964 | 6 | 284 ms | 438 ms | 1.540 | 25.5 MB | 25.6 MB | 8c |
-| heat-3d | 1.43 s ± 2.2 ms | 450 ms ± 3.1 ms | 0.314 | 6 | 282 ms | 426 ms | 1.512 | 17.5 MB | 17.6 MB | 06 |
-| jacobi-1d | 782 ms ± 2.2 ms | 250 ms ± 787 µs | 0.320 | 6 | 264 ms | 394 ms | 1.494 | 2.0 MB | 2.1 MB | 05 |
-| jacobi-2d | 830 ms ± 3.7 ms | 195 ms ± 788 µs | 0.234 | 6 | 273 ms | 416 ms | 1.522 | 17.5 MB | 17.6 MB | 56 |
-| lu | 720 ms ± 3.9 ms | 266 ms ± 2.7 ms | 0.370 | 6 | 274 ms | 483 ms | 1.767 | 9.5 MB | 9.6 MB | 07 |
-| ludcmp | 718 ms ± 2.2 ms | 267 ms ± 2.3 ms | 0.372 | 6 | 287 ms | 510 ms | 1.779 | 9.6 MB | 9.6 MB | 57 |
-| mvt | 191 ms ± 7.1 ms | 181 ms ± 6.7 ms | 0.920 | 16 | 287 ms | 444 ms | 1.550 | 258 MB | 258 MB | 34 |
-| nussinov | 985 ms ± 4.0 ms | 972 ms ± 8.5 ms | 0.989 | 6 | 264 ms | 387 ms | 1.462 | 33.6 MB | 33.6 MB | 73 |
-| seidel-2d | 972 ms ± 105 µs | 954 ms ± 82 µs | 0.982 | 6 | 263 ms | 400 ms | 1.522 | 5.5 MB | 5.6 MB | 3c |
-| symm | 385 ms ± 2.2 ms | 383 ms ± 1.7 ms | 0.995 | 8 | 280 ms | 429 ms | 1.531 | 21.6 MB | 21.6 MB | 42 |
-| syr2k | 528 ms ± 3.0 ms | 489 ms ± 5.0 ms | 0.924 | 6 | 282 ms | 438 ms | 1.554 | 25.6 MB | 25.6 MB | 28 |
-| syrk | 765 ms ± 2.3 ms | 748 ms ± 2.5 ms | 0.977 | 6 | 274 ms | 426 ms | 1.554 | 33.6 MB | 33.6 MB | 58 |
-| trisolv | 41.0 ms ± 182 µs | 34.3 ms ± 182 µs | 0.838 | 68 | 263 ms | 382 ms | 1.454 | 258 MB | 258 MB | 2e |
-| trmm | 382 ms ± 38.2 ms | 311 ms ± 25.8 ms | 0.783 | 10 | 271 ms | 409 ms | 1.508 | 13.6 MB | 13.6 MB | 5c |
+| 2mm | 951 ms ± 1.6 ms | 905 ms ± 770 µs | 0.952 | 6 | 300 ms | 496 ms | 1.651 | 25.6 MB | 25.6 MB | 25 |
+| 3mm | 1.53 s ± 3.3 ms | 1.45 s ± 2.6 ms | 0.946 | 6 | 305 ms | 477 ms | 1.567 | 37.6 MB | 37.6 MB | 4f |
+| adi | 867 ms ± 110 µs | 862 ms ± 154 µs | 0.995 | 6 | 287 ms | 438 ms | 1.526 | 17.5 MB | 17.6 MB | 3c |
+| atax | 99.6 ms ± 874 µs | 76.5 ms ± 174 µs | 0.770 | 30 | 270 ms | 408 ms | 1.509 | 258 MB | 258 MB | 47 |
+| bicg | 83.1 ms ± 837 µs | 72.9 ms ± 392 µs | 0.881 | 36 | 279 ms | 429 ms | 1.539 | 258 MB | 258 MB | 54 |
+| cholesky | 642 ms ± 1.9 ms | 195 ms ± 2.3 ms | 0.305 | 6 | 278 ms | 491 ms | 1.766 | 9.6 MB | 9.6 MB | 4b |
+| correlation | 717 ms ± 21.4 ms | 227 ms ± 11.0 ms | 0.311 | 6 | 282 ms | 547 ms | 1.935 | 17.6 MB | 17.6 MB | 3f |
+| covariance | 800 ms ± 45.6 ms | 230 ms ± 9.2 ms | 0.298 | 6 | 272 ms | 517 ms | 1.898 | 17.5 MB | 17.6 MB | 40 |
+| deriche | 440 ms ± 13.8 ms | 429 ms ± 12.5 ms | 0.970 | 8 | 285 ms | 425 ms | 1.494 | 514 MB | 514 MB | 37 |
+| doitgen | 1.71 s ± 3.1 ms | 577 ms ± 4.0 ms | 0.338 | 6 | 276 ms | 470 ms | 1.704 | 66.1 MB | 66.1 MB | 05 |
+| durbin | 851 ms ± 5.0 ms | 504 ms ± 1.6 ms | 0.592 | 6 | 274 ms | 417 ms | 1.522 | 2.3 MB | 2.3 MB | 02 |
+| fdtd-2d | 696 ms ± 2.0 ms | 206 ms ± 2.0 ms | 0.296 | 6 | 290 ms | 482 ms | 1.665 | 25.6 MB | 25.7 MB | 1c |
+| floyd-warshall | 1.08 s ± 1.8 ms | 253 ms ± 3.0 ms | 0.232 | 6 | 264 ms | 410 ms | 1.552 | 17.5 MB | 17.6 MB | 57 |
+| gemm | 368 ms ± 788 µs | 85.1 ms ± 457 µs | 0.231 | 10 | 279 ms | 447 ms | 1.601 | 25.6 MB | 25.6 MB | 3e |
+| gemver | 399 ms ± 9.4 ms | 337 ms ± 11.6 ms | 0.845 | 8 | 298 ms | 498 ms | 1.670 | 514 MB | 514 MB | 38 |
+| gesummv | 122 ms ± 1.1 ms | 114 ms ± 665 µs | 0.937 | 26 | 275 ms | 416 ms | 1.515 | 514 MB | 514 MB | 0f |
+| gramschmidt | 696 ms ± 9.9 ms | 672 ms ± 12.8 ms | 0.969 | 6 | 285 ms | 445 ms | 1.560 | 25.5 MB | 25.6 MB | 14 |
+| heat-3d | 1.43 s ± 1.2 ms | 450 ms ± 2.0 ms | 0.314 | 6 | 281 ms | 428 ms | 1.525 | 17.6 MB | 17.6 MB | 28 |
+| jacobi-1d | 785 ms ± 3.0 ms | 253 ms ± 1.4 ms | 0.323 | 6 | 264 ms | 400 ms | 1.514 | 2.0 MB | 2.1 MB | 31 |
+| jacobi-2d | 827 ms ± 2.2 ms | 196 ms ± 985 µs | 0.236 | 6 | 273 ms | 420 ms | 1.537 | 17.5 MB | 17.6 MB | 4e |
+| lu | 722 ms ± 3.9 ms | 268 ms ± 5.7 ms | 0.369 | 6 | 274 ms | 488 ms | 1.779 | 9.5 MB | 9.6 MB | 2f |
+| ludcmp | 721 ms ± 2.9 ms | 269 ms ± 2.8 ms | 0.372 | 6 | 288 ms | 517 ms | 1.798 | 9.6 MB | 9.6 MB | 07 |
+| mvt | 191 ms ± 6.8 ms | 183 ms ± 7.4 ms | 0.966 | 16 | 291 ms | 460 ms | 1.583 | 258 MB | 258 MB | 58 |
+| nussinov | 995 ms ± 3.4 ms | 988 ms ± 7.5 ms | 0.991 | 6 | 265 ms | 398 ms | 1.501 | 33.6 MB | 33.6 MB | 36 |
+| seidel-2d | 973 ms ± 1.8 ms | 954 ms ± 107 µs | 0.982 | 6 | 264 ms | 406 ms | 1.536 | 5.6 MB | 5.6 MB | 43 |
+| symm | 380 ms ± 2.5 ms | 378 ms ± 3.2 ms | 0.994 | 8 | 282 ms | 433 ms | 1.536 | 21.6 MB | 21.6 MB | 2c |
+| syr2k | 543 ms ± 2.0 ms | 504 ms ± 2.2 ms | 0.929 | 6 | 286 ms | 456 ms | 1.595 | 25.5 MB | 25.6 MB | 42 |
+| syrk | 771 ms ± 2.6 ms | 754 ms ± 1.5 ms | 0.978 | 6 | 277 ms | 433 ms | 1.567 | 33.5 MB | 33.6 MB | 45 |
+| trisolv | 41.4 ms ± 168 µs | 34.7 ms ± 193 µs | 0.838 | 68 | 264 ms | 386 ms | 1.463 | 258 MB | 258 MB | 21 |
+| trmm | 365 ms ± 51.3 ms | 303 ms ± 123 µs | 0.853 | 8 | 272 ms | 415 ms | 1.525 | 13.6 MB | 13.6 MB | 41 |
 
 </details>
 
@@ -387,16 +395,16 @@ Checker benches (`bench/checker`):
 
 | program | run 1T main | run 1T int | × | runs | compile main | compile int | × | RSS main | RSS int | node |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| exprtree | 3.0 ms ± 46 µs | 2.1 ms ± 25 µs | 0.689 | 216 | 242 ms | 343 ms | 1.417 | 1.9 MB | 1.6 MB | 23 |
-| factorial | 48.7 ms ± 33 µs | 48.7 ms ± 29 µs | 1.000 | 60 | 217 ms | 308 ms | 1.421 | 1.5 MB | 1.6 MB | 6d |
-| isqrt | 10.7 ms ± 36 µs | 8.0 ms ± 25 µs | 0.749 | 148 | 219 ms | 293 ms | 1.341 | 1.5 MB | 1.6 MB | 31 |
-| listops | 1.1 ms ± 27 µs | 1.1 ms ± 25 µs | 0.982 | 298 | 225 ms | 311 ms | 1.383 | 1.6 MB | 1.6 MB | 89 |
-| mutual | 11.1 ms ± 216 µs | 10.2 ms ± 78 µs | 0.912 | 108 | 218 ms | 312 ms | 1.434 | 1.5 MB | 1.6 MB | 2d |
-| pascal § | 42.5 ms ± 411 µs | 1.0 ms ± 28 µs | 0.024 | 68 | 220 ms | 333 ms | 1.512 | 1.5 MB | 1.6 MB | 6e |
-| powmod | 55.2 ms ± 47 µs | 54.7 ms ± 39 µs | 0.992 | 54 | 277 ms | 331 ms | 1.195 | 1.5 MB | 1.6 MB | 1e |
-| queens/r1 | 4.40 s ± 5.7 ms | 3.64 s ± 2.0 ms | 0.828 | 6 | 261 ms | 372 ms | 1.424 | 1.7 MB | 1.6 MB | 8b |
-| queens/r2 | 4.56 s ± 32.6 ms | 3.85 s ± 4.7 ms | 0.846 | 6 | 259 ms | 367 ms | 1.417 | 1.7 MB | 1.6 MB | 77 |
-| queens/r3 | 4.26 s ± 25.0 ms | 3.64 s ± 3.0 ms | 0.854 | 6 | 256 ms | 360 ms | 1.408 | 1.6 MB | 1.7 MB | 71 |
+| exprtree | 3.1 ms ± 44 µs | 2.1 ms ± 99 µs | 0.690 | 238 | 244 ms | 352 ms | 1.445 | 1.8 MB | 1.6 MB | 4c |
+| factorial | 48.7 ms ± 61 µs | 48.7 ms ± 33 µs | 1.000 | 60 | 219 ms | 312 ms | 1.425 | 1.5 MB | 1.6 MB | 1f |
+| isqrt | 10.7 ms ± 38 µs | 8.0 ms ± 19 µs | 0.749 | 144 | 219 ms | 300 ms | 1.371 | 1.5 MB | 1.6 MB | 0e |
+| listops | 1.1 ms ± 30 µs | 1.1 ms ± 21 µs | 0.977 | 290 | 228 ms | 320 ms | 1.400 | 1.6 MB | 1.6 MB | 40 |
+| mutual | 11.2 ms ± 229 µs | 10.2 ms ± 72 µs | 0.910 | 106 | 220 ms | 319 ms | 1.453 | 1.5 MB | 1.6 MB | 48 |
+| pascal § | 44.6 ms ± 5.3 ms | 1.0 ms ± 24 µs | 0.023 | 66 | 220 ms | 342 ms | 1.551 | 1.5 MB | 1.6 MB | 13 |
+| powmod | 55.2 ms ± 40 µs | 54.7 ms ± 37 µs | 0.992 | 54 | 278 ms | 337 ms | 1.215 | 1.5 MB | 1.6 MB | 0d |
+| queens/r1 | 4.44 s ± 13.3 ms | 3.68 s ± 5.0 ms | 0.828 | 6 | 264 ms | 376 ms | 1.425 | 1.6 MB | 1.6 MB | 03 |
+| queens/r2 | 4.48 s ± 6.5 ms | 3.78 s ± 3.5 ms | 0.845 | 6 | 260 ms | 371 ms | 1.429 | 1.6 MB | 1.7 MB | 20 |
+| queens/r3 | 4.40 s ± 19.2 ms | 3.73 s ± 7.8 ms | 0.847 | 6 | 261 ms | 373 ms | 1.427 | 1.7 MB | 1.7 MB | 4a |
 
 </details>
 
@@ -404,20 +412,20 @@ Checker benches (`bench/checker`):
 
 | program | run 1T main | run 1T int | × | runs | compile main | compile int | × | RSS main | RSS int | node |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| cps/helpers | 313 ms ± 492 µs | 310 ms ± 140 µs | 0.990 | 10 | 244 ms | 352 ms | 1.440 | 1.5 MB | 1.6 MB | 37 |
-| cps | 327 ms ± 366 µs | 311 ms ± 464 µs | 0.951 | 10 | 249 ms | 354 ms | 1.423 | 1.5 MB | 1.6 MB | 88 |
-| delaunay-animation | 5.07 s ± 10.7 ms | 1.16 s ± 1.5 ms | 0.229 | 6 | 2.28 s | 2.81 s | 1.233 | 185 MB | 180 MB | 54 |
-| mapfold | 189 ms ± 1.9 ms | 46.6 ms ± 648 µs | 0.246 | 16 | 250 ms | 344 ms | 1.378 | 1.5 MB | 1.6 MB | 8c |
-| palindrome | 3.43 s ± 12.4 ms | 134 ms ± 1.7 ms | 0.039 | 6 | 669 ms | 853 ms | 1.274 | 17.9 MB | 17.7 MB | 8f |
-| pfor/helpers | 62.3 ms ± 583 µs | 52.5 ms ± 365 µs | 0.844 | 48 | 268 ms | 394 ms | 1.473 | 258 MB | 258 MB | 38 |
-| pfor | 825 ms ± 2.0 ms | 54.2 ms ± 536 µs | 0.066 | 6 | 267 ms | 397 ms | 1.487 | 258 MB | 258 MB | 8e |
-| pipeline/helpers | 48.6 ms ± 1.1 ms | 46.7 ms ± 431 µs | 0.973 | 62 | 244 ms | 348 ms | 1.426 | 1.5 MB | 1.6 MB | 39 |
-| pipeline | 366 ms ± 777 µs | 46.3 ms ± 353 µs | 0.126 | 10 | 255 ms | 354 ms | 1.389 | 1.6 MB | 1.6 MB | 89 |
-| search/helpers | 165 ms ± 1.2 ms | 101 ms ± 977 µs | 0.614 | 18 | 253 ms | 402 ms | 1.584 | 1.5 MB | 1.6 MB | 3a |
-| search | 451 ms ± 2.8 ms | 100 ms ± 1.0 ms | 0.221 | 8 | 268 ms | 404 ms | 1.510 | 1.5 MB | 1.6 MB | 78 |
-| twolevel/helpers | 68.6 ms ± 443 µs | 68.7 ms ± 520 µs | 1.000 | 44 | 233 ms | 323 ms | 1.386 | 1.5 MB | 1.6 MB | 8b |
-| twolevel | 407 ms ± 1.8 ms | 68.4 ms ± 56 µs | 0.168 | 8 | 240 ms | 323 ms | 1.347 | 1.6 MB | 1.6 MB | 3b |
-| wc | 2.29 s ± 6.0 ms | 125 ms ± 711 µs | 0.055 | 6 | 291 ms | 434 ms | 1.493 | 514 MB | 514 MB | 84 |
+| cps/helpers | 313 ms ± 687 µs | 300 ms ± 45 µs | 0.957 | 10 | 247 ms | 358 ms | 1.448 | 1.5 MB | 1.6 MB | 48 |
+| cps | 330 ms ± 3.8 ms | 299 ms ± 713 µs | 0.911 | 10 | 253 ms | 365 ms | 1.442 | 1.5 MB | 1.6 MB | 42 |
+| delaunay-animation | 4.67 s ± 11.1 ms | 1.16 s ± 954 µs | 0.247 | 6 | 2.31 s | 2.82 s | 1.222 | 185 MB | 180 MB | 51 |
+| mapfold | 190 ms ± 1.8 ms | 46.7 ms ± 358 µs | 0.247 | 16 | 251 ms | 351 ms | 1.396 | 1.5 MB | 1.6 MB | 4e |
+| palindrome | 3.40 s ± 4.4 ms | 126 ms ± 1.8 ms | 0.037 | 6 | 668 ms | 835 ms | 1.250 | 17.9 MB | 17.6 MB | 2d |
+| pfor/helpers | 63.5 ms ± 342 µs | 53.6 ms ± 310 µs | 0.842 | 48 | 268 ms | 402 ms | 1.499 | 258 MB | 258 MB | 03 |
+| pfor | 837 ms ± 1.5 ms | 53.4 ms ± 406 µs | 0.064 | 6 | 269 ms | 404 ms | 1.500 | 258 MB | 258 MB | 55 |
+| pipeline/helpers | 48.5 ms ± 1.0 ms | 46.9 ms ± 439 µs | 0.973 | 62 | 245 ms | 358 ms | 1.464 | 1.5 MB | 1.6 MB | 16 |
+| pipeline | 374 ms ± 2.0 ms | 47.3 ms ± 562 µs | 0.126 | 10 | 257 ms | 360 ms | 1.404 | 1.6 MB | 1.6 MB | 45 |
+| search/helpers | 172 ms ± 1.7 ms | 104 ms ± 1.6 ms | 0.611 | 18 | 253 ms | 409 ms | 1.615 | 1.5 MB | 1.6 MB | 13 |
+| search | 464 ms ± 1.7 ms | 103 ms ± 841 µs | 0.222 | 8 | 273 ms | 415 ms | 1.519 | 1.5 MB | 1.6 MB | 50 |
+| twolevel/helpers | 69.4 ms ± 650 µs | 69.5 ms ± 566 µs | 1.001 | 44 | 234 ms | 330 ms | 1.414 | 1.5 MB | 1.6 MB | 07 |
+| twolevel | 422 ms ± 8.1 ms | 70.5 ms ± 385 µs | 0.168 | 8 | 244 ms | 330 ms | 1.352 | 1.6 MB | 1.6 MB | 4b |
+| wc | 2.29 s ± 7.4 ms | 126 ms ± 874 µs | 0.055 | 6 | 291 ms | 441 ms | 1.517 | 514 MB | 514 MB | 04 |
 
 </details>
 
@@ -425,16 +433,16 @@ Checker benches (`bench/checker`):
 
 | program | run 1T main | run 1T int | × | runs | run 10T main | run 10T int | × | compile main | compile int | × | RSS main | RSS int | node |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| csv | 180 ms ± 1.6 ms | 97.9 ms ± 890 µs | 0.545 | 18 |  |  |  | 473 ms | 729 ms | 1.542 | 65.8 MB | 65.8 MB | 42 |
-| hashmap | 328 ms ± 2.6 ms | 312 ms ± 2.9 ms | 0.949 | 10 |  |  |  | 469 ms | 895 ms | 1.908 | 214 MB | 214 MB | 1e |
-| logs | 157 ms ± 1.9 ms | 132 ms ± 1.5 ms | 0.846 | 20 |  |  |  | 816 ms | 966 ms | 1.183 | 142 MB | 142 MB | 2f |
-| objects | 650 ms ± 8.6 ms | 208 ms ± 2.8 ms | 0.317 | 6 |  |  |  | 280 ms | 406 ms | 1.448 | 124 MB | 65.7 MB | 30 |
-| parmandel | 1.09 s ± 988 µs | 1.09 s ± 162 µs | 0.997 | 6 | 200 ms ± 302 µs | 200 ms ± 251 µs | 1.001 | 293 ms | 445 ms | 1.516 | 33.5 MB | 33.6 MB | 4a |
-| parspectral | 677 ms ± 395 µs | 640 ms ± 763 µs | 0.946 | 6 | 106 ms ± 379 µs | 98.1 ms ± 320 µs | 0.929 | 321 ms | 506 ms | 1.574 | 1.6 MB | 1.7 MB | 4b |
-| parsum | 530 ms ± 155 µs | 528 ms ± 868 µs | 0.995 | 6 | 77.6 ms ± 520 µs | 77.5 ms ± 341 µs | 1.000 | 284 ms | 428 ms | 1.505 | 1.5 MB | 1.6 MB | 4c |
-| sort | 1.14 s ± 3.4 ms | 1.09 s ± 4.2 ms | 0.957 | 6 |  |  |  | 455 ms | 802 ms | 1.762 | 222 MB | 222 MB | 4d |
-| text | 125 ms ± 1.6 ms | 129 ms ± 2.0 ms | 1.035 | 24 |  |  |  | 354 ms | 563 ms | 1.590 | 386 MB | 386 MB | 31 |
-| wordcount | 116 ms ± 1.0 ms | 113 ms ± 1.1 ms | 0.980 | 28 |  |  |  | 410 ms | 643 ms | 1.569 | 71.6 MB | 71.8 MB | 32 |
+| csv | 179 ms ± 1.8 ms | 99.1 ms ± 940 µs | 0.552 | 18 |  |  |  | 472 ms | 733 ms | 1.553 | 65.8 MB | 65.8 MB | 39 |
+| hashmap | 326 ms ± 2.4 ms | 312 ms ± 3.2 ms | 0.951 | 10 |  |  |  | 468 ms | 903 ms | 1.932 | 214 MB | 214 MB | 1f |
+| logs | 165 ms ± 2.2 ms | 138 ms ± 1.4 ms | 0.830 | 20 |  |  |  | 840 ms | 999 ms | 1.189 | 142 MB | 142 MB | 58 |
+| objects | 657 ms ± 10.4 ms | 210 ms ± 2.5 ms | 0.317 | 6 |  |  |  | 281 ms | 412 ms | 1.468 | 124 MB | 65.7 MB | 2a |
+| parmandel | 1.09 s ± 489 µs | 1.09 s ± 905 µs | 0.999 | 6 | 200 ms ± 349 µs | 200 ms ± 327 µs | 1.003 | 295 ms | 453 ms | 1.539 | 33.5 MB | 33.6 MB | 4a |
+| parspectral | 677 ms ± 533 µs | 640 ms ± 689 µs | 0.945 | 6 | 106 ms ± 533 µs | 98.0 ms ± 268 µs | 0.928 | 324 ms | 515 ms | 1.589 | 1.6 MB | 1.7 MB | 4b |
+| parsum | 531 ms ± 349 µs | 530 ms ± 158 µs | 1.000 | 6 | 77.6 ms ± 277 µs | 77.8 ms ± 501 µs | 1.001 | 285 ms | 435 ms | 1.524 | 1.5 MB | 1.6 MB | 4c |
+| sort | 1.14 s ± 4.5 ms | 1.15 s ± 948 µs | 1.004 | 6 |  |  |  | 459 ms | 816 ms | 1.779 | 222 MB | 222 MB | 47 |
+| text | 123 ms ± 1.6 ms | 128 ms ± 2.0 ms | 1.034 | 24 |  |  |  | 356 ms | 541 ms | 1.521 | 386 MB | 386 MB | 3d |
+| wordcount | 118 ms ± 1.3 ms | 115 ms ± 1.2 ms | 0.971 | 26 |  |  |  | 412 ms | 657 ms | 1.594 | 71.6 MB | 71.8 MB | 20 |
 
 </details>
 
@@ -442,77 +450,186 @@ Checker benches (`bench/checker`):
 
 | program | run 1T main | run 1T int | × | runs | compile main | compile int | × | RSS main | RSS int | node |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fft | 924 ms ± 4.2 ms | 897 ms ± 2.6 ms | 0.970 | 6 | 289 ms | 472 ms | 1.634 | 1.6 MB | 1.6 MB | 0f |
-| lu | 880 ms ± 7.5 ms | 239 ms ± 1.3 ms | 0.272 | 6 | 367 ms | 617 ms | 1.683 | 1.7 MB | 1.8 MB | 78 |
-| monte-carlo | 619 ms ± 4.9 ms | 618 ms ± 3.1 ms | 1.001 | 6 | 282 ms | 421 ms | 1.491 | 1.6 MB | 1.6 MB | 88 |
-| sor | 888 ms ± 888 µs | 836 ms ± 77 µs | 0.942 | 6 | 278 ms | 455 ms | 1.637 | 1.6 MB | 1.7 MB | 72 |
-| sparse-matmult | 1.01 s ± 1.5 ms | 994 ms ± 1.1 ms | 0.985 | 6 | 289 ms | 480 ms | 1.662 | 1.6 MB | 1.7 MB | 81 |
+| fft | 918 ms ± 3.8 ms | 899 ms ± 2.7 ms | 0.978 | 6 | 290 ms | 454 ms | 1.564 | 1.6 MB | 1.6 MB | 12 |
+| lu | 885 ms ± 3.9 ms | 241 ms ± 1.2 ms | 0.272 | 6 | 369 ms | 612 ms | 1.660 | 1.7 MB | 1.8 MB | 41 |
+| monte-carlo | 633 ms ± 1.4 ms | 632 ms ± 1.1 ms | 0.999 | 6 | 284 ms | 425 ms | 1.499 | 1.6 MB | 1.6 MB | 39 |
+| sor | 888 ms ± 831 µs | 836 ms ± 51 µs | 0.941 | 6 | 278 ms | 440 ms | 1.584 | 1.6 MB | 1.7 MB | 2e |
+| sparse-matmult | 999 ms ± 2.4 ms | 1.00 s ± 42.1 ms | 0.989 | 6 | 291 ms | 458 ms | 1.576 | 1.6 MB | 1.7 MB | 2b |
+
+</details>
+
+<details><summary>tacle (57 programs)</summary>
+
+| program | run 1T main | run 1T int | × | runs | compile main | compile int | × | RSS main | RSS int | node |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| adpcm_dec | 1.05 s ± 880 µs | 540 ms ± 2.3 ms | 0.512 | 6 | 420 ms | 656 ms | 1.560 | 1.6 MB | 1.6 MB | 47 |
+| adpcm_enc | 1.08 s ± 2.3 ms | 635 ms ± 2.0 ms | 0.589 | 6 | 454 ms | 682 ms | 1.504 | 1.6 MB | 1.6 MB | 46 |
+| ammunition | 965 ms ± 6.9 ms | 510 ms ± 2.4 ms | 0.527 | 6 | 1.35 s | 3.28 s | 2.437 | 1.7 MB | 1.7 MB | 49 |
+| anagram | 982 ms ± 1.7 ms | 586 ms ± 1.6 ms | 0.596 | 6 | 952 ms | 889 ms | 0.934 | 2.2 MB | 1.9 MB | 2a |
+| audiobeam | 988 ms ± 2.0 ms | 745 ms ± 1.7 ms | 0.753 | 6 | 1.59 s | 1.15 s | 0.720 | 3.1 MB | 1.8 MB | 1b |
+| binarysearch | 1.01 s ± 5.6 ms | 632 ms ± 3.7 ms | 0.628 | 6 | 266 ms | 393 ms | 1.480 | 1.6 MB | 1.6 MB | 09 |
+| bitcount | 1.01 s ± 3.3 ms | 908 ms ± 1.9 ms | 0.900 | 6 | 317 ms | 441 ms | 1.388 | 1.6 MB | 1.6 MB | 54 |
+| bitonic | 972 ms ± 8.3 ms | 618 ms ± 8.7 ms | 0.639 | 6 | 278 ms | 409 ms | 1.470 | 1.6 MB | 1.6 MB | 35 |
+| bsort | 1.00 s ± 8.6 ms | 1.01 s ± 7.1 ms | 1.006 | 6 | 270 ms | 425 ms | 1.571 | 1.6 MB | 1.6 MB | 3f |
+| cjpeg_transupp | 939 ms ± 2.6 ms | 696 ms ± 3.6 ms | 0.742 | 6 | 1.26 s | 1.73 s | 1.367 | 1.7 MB | 1.7 MB | 52 |
+| cjpeg_wrbmp | 1.05 s ± 3.9 ms | 918 ms ± 5.4 ms | 0.877 | 6 | 359 ms | 478 ms | 1.334 | 1.6 MB | 1.6 MB | 53 |
+| complex_updates | 891 ms ± 8.1 ms | 501 ms ± 2.4 ms | 0.564 | 6 | 296 ms | 461 ms | 1.558 | 1.6 MB | 1.6 MB | 2d |
+| cosf | 937 ms ± 3.0 ms | 801 ms ± 2.8 ms | 0.855 | 6 | 304 ms | 439 ms | 1.446 | 1.6 MB | 1.6 MB | 40 |
+| countnegative | 1.05 s ± 3.6 ms | 647 ms ± 3.1 ms | 0.618 | 6 | 263 ms | 412 ms | 1.565 | 1.5 MB | 1.6 MB | 4c |
+| cubic | 913 ms ± 4.0 ms | 758 ms ± 2.4 ms | 0.830 | 6 | 430 ms | 602 ms | 1.400 | 1.6 MB | 1.6 MB | 4b |
+| debie | 1.08 s ± 30.4 ms | 594 ms ± 1.4 ms | 0.554 | 6 | 13.82 s | 19.65 s | 1.421 | 3.6 MB | 3.1 MB | 55 |
+| deg2rad | 849 ms ± 127 µs | 849 ms ± 575 µs | 1.000 | 6 | 242 ms | 359 ms | 1.482 | 1.5 MB | 1.6 MB | 3a |
+| dijkstra | 1.07 s ± 2.5 ms | 760 ms ± 1.6 ms | 0.713 | 6 | 916 ms | 733 ms | 0.801 | 2.2 MB | 1.7 MB | 33 |
+| fac | 1.06 s ± 18.2 ms | 1.04 s ± 21.6 ms | 0.976 | 6 | 248 ms | 365 ms | 1.471 | 1.5 MB | 1.6 MB | 48 |
+| fft | 913 ms ± 1.9 ms | 837 ms ± 2.8 ms | 0.916 | 6 | 780 ms | 847 ms | 1.085 | 2.2 MB | 1.8 MB | 0e |
+| filterbank | 799 ms ± 108 µs | 258 ms ± 2.0 ms | 0.323 | 6 | 369 ms | 647 ms | 1.754 | 1.6 MB | 1.6 MB | 04 |
+| fir2dim | 984 ms ± 21.6 ms | 227 ms ± 2.1 ms | 0.227 | 6 | 297 ms | 476 ms | 1.604 | 1.6 MB | 1.6 MB | 3e |
+| fmref | 1.00 s ± 1.9 ms | 849 ms ± 5.3 ms | 0.848 | 6 | 542 ms | 805 ms | 1.484 | 1.7 MB | 1.7 MB | 13 |
+| g723_enc | 1.06 s ± 3.3 ms | 386 ms ± 2.3 ms | 0.363 | 6 | 425 ms | 665 ms | 1.564 | 1.5 MB | 1.6 MB | 30 |
+| gsm_dec | 1.05 s ± 4.7 ms | 914 ms ± 4.0 ms | 0.868 | 6 | 896 ms | 1.16 s | 1.290 | 2.0 MB | 1.7 MB | 0f |
+| gsm_enc | 1.02 s ± 7.4 ms | 900 ms ± 1.7 ms | 0.883 | 6 | 1.06 s | 1.65 s | 1.564 | 2.3 MB | 1.8 MB | 15 |
+| h264_dec | 1.03 s ± 3.8 ms | 1.02 s ± 3.5 ms | 0.990 | 6 | 581 ms | 746 ms | 1.283 | 2.0 MB | 1.8 MB | 16 |
+| huff_dec | 1.01 s ± 8.8 ms | 692 ms ± 9.0 ms | 0.685 | 6 | 365 ms | 549 ms | 1.505 | 1.6 MB | 1.6 MB | 1c |
+| huff_enc | 942 ms ± 3.6 ms | 842 ms ± 4.7 ms | 0.892 | 6 | 404 ms | 576 ms | 1.425 | 1.6 MB | 1.6 MB | 21 |
+| iir | 1.04 s ± 2.6 ms | 698 ms ± 3.1 ms | 0.668 | 6 | 268 ms | 424 ms | 1.583 | 1.6 MB | 1.6 MB | 42 |
+| insertsort | 1.01 s ± 8.3 ms | 529 ms ± 1.5 ms | 0.525 | 6 | 268 ms | 409 ms | 1.527 | 1.6 MB | 1.6 MB | 5c |
+| isqrt | 1.01 s ± 353 µs | 816 ms ± 502 µs | 0.807 | 6 | 250 ms | 364 ms | 1.459 | 1.5 MB | 1.6 MB | 1f |
+| jfdctint | 980 ms ± 329 µs | 1.01 s ± 128 µs | 1.035 | 6 | 327 ms | 580 ms | 1.773 | 1.6 MB | 1.6 MB | 43 |
+| lift | 981 ms ± 2.6 ms | 307 ms ± 1.8 ms | 0.311 | 6 | 518 ms | 747 ms | 1.443 | 1.6 MB | 1.6 MB | 32 |
+| lms | 905 ms ± 3.9 ms | 810 ms ± 122 ms | 0.839 | 6 | 316 ms | 515 ms | 1.629 | 1.6 MB | 1.7 MB | 44 |
+| ludcmp | 923 ms ± 8.2 ms | 282 ms ± 3.5 ms | 0.304 | 6 | 320 ms | 480 ms | 1.502 | 1.6 MB | 1.6 MB | 2c |
+| matrix1 | 1.05 s ± 2.1 ms | 531 ms ± 5.7 ms | 0.506 | 6 | 267 ms | 433 ms | 1.626 | 1.6 MB | 1.6 MB | 2f |
+| md5 | 949 ms ± 3.7 ms | 777 ms ± 4.2 ms | 0.820 | 6 | 413 ms | 774 ms | 1.872 | 1.6 MB | 1.6 MB | 0d |
+| minver | 991 ms ± 2.3 ms | 659 ms ± 3.0 ms | 0.664 | 6 | 341 ms | 518 ms | 1.522 | 1.6 MB | 1.6 MB | 3c |
+| mpeg2 | 965 ms ± 2.3 ms | 907 ms ± 1.8 ms | 0.940 | 6 | 5.32 s | 4.83 s | 0.908 | 7.6 MB | 2.5 MB | 31 |
+| ndes | 1.03 s ± 2.1 ms | 868 ms ± 2.3 ms | 0.845 | 6 | 430 ms | 684 ms | 1.592 | 1.6 MB | 1.6 MB | 4e |
+| papabench/autopilot | 1.02 s ± 16.5 ms | 285 ms ± 1.2 ms | 0.280 | 6 | 5.17 s | 4.55 s | 0.881 | 2.2 MB | 1.8 MB | 07 |
+| papabench/fly_by_wire | 833 ms ± 5.2 ms | 335 ms ± 4.2 ms | 0.401 | 6 | 2.17 s | 2.24 s | 1.031 | 1.6 MB | 1.6 MB | 27 |
+| petrinet | 1.02 s ± 1.7 ms | 255 ms ± 2.9 ms | 0.249 | 6 | 313 ms | 473 ms | 1.512 | 1.5 MB | 1.6 MB | 02 |
+| pm | 1.02 s ± 2.8 ms | 977 ms ± 2.9 ms | 0.959 | 6 | 788 ms | 1.06 s | 1.347 | 1.9 MB | 1.8 MB | 23 |
+| powerwindow | 969 ms ± 3.8 ms | 993 ms ± 1.7 ms | 1.023 | 6 | 1.50 s | 2.18 s | 1.459 | 2.0 MB | 1.9 MB | 45 |
+| prime | 1.02 s ± 34.6 ms | 648 ms ± 28.0 ms | 0.638 | 6 | 252 ms | 370 ms | 1.470 | 1.5 MB | 1.6 MB | 57 |
+| quicksort | 1.06 s ± 3.1 ms | 787 ms ± 3.3 ms | 0.746 | 6 | 1.14 s | 894 ms | 0.784 | 2.6 MB | 1.8 MB | 42 |
+| rad2deg | 838 ms ± 161 µs | 818 ms ± 342 µs | 0.975 | 6 | 243 ms | 360 ms | 1.480 | 1.5 MB | 1.6 MB | 18 |
+| recursion | 985 ms ± 15.2 ms | 831 ms ± 8.1 ms | 0.842 | 6 | 248 ms | 361 ms | 1.458 | 1.5 MB | 1.6 MB | 14 |
+| rijndael_dec | 1.04 s ± 3.8 ms | 943 ms ± 4.3 ms | 0.908 | 6 | 2.24 s | 1.46 s | 0.652 | 3.9 MB | 2.0 MB | 19 |
+| rijndael_enc | 1.06 s ± 2.6 ms | 955 ms ± 4.7 ms | 0.897 | 6 | 1.47 s | 1.26 s | 0.856 | 2.8 MB | 1.8 MB | 50 |
+| rosace/thread1 | 624 ms ± 311 µs | 618 ms ± 80 µs | 0.990 | 6 | 285 ms | 411 ms | 1.445 | 1.5 MB | 1.6 MB | 45 |
+| rosace/thread2 | 774 ms ± 27.5 ms | 571 ms ± 498 µs | 0.753 | 6 | 863 ms | 613 ms | 0.710 | 1.6 MB | 1.6 MB | 26 |
+| sha | 867 ms ± 1.8 ms | 673 ms ± 5.0 ms | 0.777 | 6 | 1.30 s | 1.10 s | 0.848 | 2.8 MB | 1.9 MB | 05 |
+| st | 905 ms ± 259 µs | 940 ms ± 108 µs | 1.039 | 6 | 288 ms | 411 ms | 1.426 | 1.5 MB | 1.6 MB | 46 |
+| statemate | 1.11 s ± 9.4 ms | 923 ms ± 5.0 ms | 0.830 | 6 | 3.70 s | 2.25 s | 0.608 | 1.6 MB | 1.6 MB | 43 |
+
+</details>
+
+<details><summary>operf-micro (37 programs)</summary>
+
+| program | run 1T main | run 1T int | × | runs | compile main | compile int | × | RSS main | RSS int | node |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| almabench | 1.10 s ± 1.1 ms | 772 ms ± 460 µs | 0.701 | 6 | 524 ms | 655 ms | 1.251 | 1.6 MB | 1.7 MB | 14 |
+| bdd | 1.59 s ± 10.3 ms | 1.27 s ± 3.5 ms | 0.802 | 6 | 434 ms | 658 ms | 1.517 | 3.6 MB | 3.7 MB | 39 |
+| bigarray_rev | 963 ms ± 6.7 ms | 367 ms ± 798 µs | 0.381 | 6 | 262 ms | 420 ms | 1.606 | 65.6 MB | 65.7 MB | 30 |
+| boyer | 1.67 s ± 11.8 ms | 1.47 s ± 8.3 ms | 0.879 | 6 | 411 ms | 597 ms | 1.452 | 2.8 MB | 2.8 MB | 2a |
+| fft | 1.08 s ± 1.5 ms | 1.07 s ± 2.4 ms | 0.987 | 6 | 314 ms | 497 ms | 1.582 | 17.6 MB | 17.6 MB | 4e |
+| fibonnaci | 1.03 s ± 16.8 ms | 1.02 s ± 4.6 ms | 0.998 | 6 | 252 ms | 368 ms | 1.462 | 1.5 MB | 1.6 MB | 38 |
+| hamming | 1.06 s ± 12.3 ms | 939 ms ± 5.6 ms | 0.887 | 6 | 358 ms | 548 ms | 1.529 | 2.6 MB | 2.8 MB | 31 |
+| kahan_sum/array_fold | 1.17 s ± 516 µs | 1.19 s ± 1.2 ms | 1.017 | 6 | 260 ms | 397 ms | 1.529 | 5.6 MB | 5.6 MB | 03 |
+| kahan_sum/baseline | 1.17 s ± 585 µs | 1.16 s ± 521 µs | 0.991 | 6 | 259 ms | 395 ms | 1.525 | 5.6 MB | 5.6 MB | 20 |
+| kb | 1.82 s ± 7.6 ms | 1.53 s ± 2.5 ms | 0.838 | 6 | 577 ms | 749 ms | 1.298 | 1.6 MB | 1.8 MB | 16 |
+| lens/lens | 970 ms ± 5.0 ms | 1000 ms ± 4.3 ms | 1.030 | 6 | 287 ms | 425 ms | 1.481 | 1.5 MB | 1.6 MB | 3e |
+| list/fold_left | 995 ms ± 12.2 ms | 986 ms ± 14.1 ms | 0.988 | 6 | 250 ms | 387 ms | 1.548 | 16.8 MB | 16.9 MB | 45 |
+| list/fold_left_float | 977 ms ± 5.3 ms | 976 ms ± 8.0 ms | 1.002 | 6 | 252 ms | 384 ms | 1.522 | 16.8 MB | 16.9 MB | 2c |
+| list/interval/direct | 1.25 s ± 18.7 ms | 713 ms ± 6.4 ms | 0.571 | 6 | 259 ms | 404 ms | 1.558 | 32.1 MB | 16.9 MB | 43 |
+| list/interval/tail_rec | 1.08 s ± 21.6 ms | 623 ms ± 2.4 ms | 0.573 | 6 | 260 ms | 410 ms | 1.574 | 16.8 MB | 16.9 MB | 57 |
+| list/map/direct | 1.32 s ± 19.1 ms | 780 ms ± 4.7 ms | 0.592 | 6 | 260 ms | 408 ms | 1.569 | 47.3 MB | 32.2 MB | 13 |
+| list/map/tail_rec | 1.28 s ± 12.8 ms | 816 ms ± 10.8 ms | 0.636 | 6 | 260 ms | 399 ms | 1.532 | 32.1 MB | 32.2 MB | 48 |
+| list/rev | 1.17 s ± 16.0 ms | 716 ms ± 5.4 ms | 0.613 | 6 | 260 ms | 400 ms | 1.540 | 32.1 MB | 32.1 MB | 42 |
+| list/rev_map | 1.17 s ± 8.0 ms | 681 ms ± 4.8 ms | 0.584 | 6 | 257 ms | 397 ms | 1.547 | 32.1 MB | 32.1 MB | 07 |
+| nucleic | 773 ms ± 2.1 ms | 346 ms ± 985 µs | 0.447 | 6 | 4.11 s | 1.33 s | 0.323 | 2.6 MB | 2.1 MB | 50 |
+| nullable_array | 816 ms ± 5.5 ms | 534 ms ± 1.4 ms | 0.655 | 6 | 270 ms | 437 ms | 1.617 | 4.1 MB | 4.1 MB | 4b |
+| nullable_array/walk/walk | 916 ms ± 39.3 ms | 868 ms ± 6.0 ms | 0.937 | 6 | 269 ms | 420 ms | 1.557 | 4.1 MB | 4.1 MB | 58 |
+| nullable_array/walk/walk_k | 2.08 s ± 13.4 ms | 878 ms ± 21.8 ms | 0.421 | 6 | 272 ms | 414 ms | 1.523 | 5.6 MB | 4.1 MB | 09 |
+| num_analysis/fft | 1.52 s ± 2.6 ms | 1.46 s ± 2.4 ms | 0.964 | 6 | 305 ms | 455 ms | 1.494 | 21.6 MB | 21.7 MB | 55 |
+| num_analysis/k_means | 1.06 s ± 1.5 ms | 1.05 s ± 2.0 ms | 0.987 | 6 | 2.07 s | 2.30 s | 1.110 | 2.2 MB | 2.3 MB | 3b |
+| num_analysis/levinson_durbin | 1.10 s ± 1.8 ms | 836 ms ± 258 µs | 0.763 | 6 | 6.91 s | 4.47 s | 0.647 | 2.9 MB | 2.9 MB | 22 |
+| num_analysis/lu_decomposition | 1.06 s ± 1.0 ms | 967 ms ± 2.6 ms | 0.910 | 6 | 2.82 s | 2.90 s | 1.028 | 35.1 MB | 35.2 MB | 56 |
+| num_analysis/naive_multilayer | 730 ms ± 2.0 ms | 649 ms ± 1.9 ms | 0.888 | 6 | 3.27 s | 3.31 s | 1.015 | 2.8 MB | 2.8 MB | 3d |
+| num_analysis/rnd_access | 715 ms ± 232 µs | 661 ms ± 989 µs | 0.924 | 6 | 267 ms | 417 ms | 1.561 | 5.5 MB | 5.6 MB | 28 |
+| num_analysis/simple_access | 1.04 s ± 1.6 ms | 790 ms ± 3.1 ms | 0.761 | 6 | 258 ms | 389 ms | 1.512 | 65.6 MB | 65.6 MB | 4a |
+| sequence/flat_map_fold | 891 ms ± 1.6 ms | 892 ms ± 2.3 ms | 1.001 | 6 | 239 ms | 344 ms | 1.437 | 1.5 MB | 1.6 MB | 53 |
+| sieve | 1.19 s ± 4.2 ms | 1.19 s ± 4.8 ms | 0.999 | 6 | 274 ms | 418 ms | 1.527 | 3.5 MB | 3.6 MB | 52 |
+| vector_functor/vec2_record/direct | 1.04 s ± 712 µs | 1.04 s ± 825 µs | 0.999 | 6 | 242 ms | 345 ms | 1.425 | 1.5 MB | 1.6 MB | 2e |
+| vector_functor/vec2_record/functor | 1.04 s ± 469 µs | 1.04 s ± 270 µs | 1.000 | 6 | 243 ms | 348 ms | 1.431 | 1.5 MB | 1.6 MB | 46 |
+| vector_functor/vec2_tuple | 1.04 s ± 725 µs | 1.04 s ± 3.0 ms | 1.000 | 6 | 245 ms | 350 ms | 1.431 | 1.5 MB | 1.6 MB | 49 |
+| vector_functor/vec3_record | 1.06 s ± 237 µs | 1.06 s ± 3.3 ms | 1.000 | 6 | 243 ms | 346 ms | 1.425 | 1.5 MB | 1.6 MB | 1b |
+| vector_functor/vec3_tuple | 1.06 s ± 1.3 ms | 1.06 s ± 640 µs | 1.002 | 6 | 246 ms | 348 ms | 1.412 | 1.5 MB | 1.6 MB | 35 |
 
 </details>
 
 ## Demos
 
-[bend2-tar-demo](https://github.com/nicolas-abril/bend2-tar-demo) `6ff913ea` (with bend2-libs `fff05494`) on the Silesia corpus (12 files, 202 MB; both builds write the same 68,215,186-byte archive, and extraction restores the corpus). [CardDemo](https://github.com/nicolas-abril/bend-migrations) (bend-migrations `427257ad`): the batch chain on its b40k and b250k datasets, every output file identical; step times are medians of the chain's own step log over 8 chains per side.
+[bend2-tar-demo](https://github.com/nicolas-abril/bend2-tar-demo) `d1fe1e3d` (with bend2-libs `c3edbabb`) on the Silesia corpus (12 files, 202 MB; both builds write the same 68,215,186-byte archive, and extraction restores the corpus). [CardDemo](https://github.com/nicolas-abril/bend-migrations) (bend-migrations `427257ad`): the batch chain on its b40k and b250k datasets, every output file identical; step times are medians of the chain's own step log over 8 chains per side.
 
 | demo | run time | peak RSS | compile (emit + clang) | binary |
 |---|---:|---:|---:|---:|
-| tar: create, list, extract at 1 and 10 threads | 0.72× | 1.02× | 1.58× (emit 1.73×, clang 1.56×) | 1.56× |
-| CardDemo chain, b40k / b250k | 0.73× / 0.73× | 1.00× | 1.19× (emit 2.92×, clang 0.89×) | 0.91× |
-| CardDemo Bend steps, b40k / b250k (4 steps each) | 0.53× / 0.51× | 1.00× | | |
+| tar: create, list, extract at 1 and 10 threads | 0.72× | 1.02× | 1.90× (emit 1.79×, clang 1.91×) | 1.79× |
+| CardDemo chain, b40k / b250k | 0.73× / 0.72× | 1.00× | 1.20× (emit 3.02×, clang 0.87×) | 0.91× |
+| CardDemo Bend steps, b40k / b250k (4 steps each) | 0.53× / 0.52× | 1.00× | | |
 
 <details><summary>All demo cells</summary>
 
 | demo | cell | main | int | × | runs/side | RSS main | RSS int | node |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| card | b250k | 11.01 s ± 151 ms | 8.06 s ± 450 ms | 0.726 | 6 | 2211 MB | 2211 MB | cluster-02 |
-| card | b250k 1-posttran | 1.27 s | 747 ms | 0.588 | 8 | | | cluster-02 |
-| card | b250k 2-intcalc | 158 ms | 113 ms | 0.717 | 8 | | | cluster-02 |
-| card | b250k 5-creastmt | 3.36 s | 1.46 s | 0.433 | 8 | | | cluster-02 |
-| card | b250k 6-tranrept | 1.14 s | 435 ms | 0.383 | 8 | | | cluster-02 |
-| card | b250k posttran peak RSS | 2211 MB | 2211 MB | 1.000 | 1 | | | cluster-02 |
-| card | b250k intcalc peak RSS | 516 MB | 516 MB | 1.000 | 1 | | | cluster-02 |
-| card | b250k creastmt peak RSS | 1082 MB | 1082 MB | 1.000 | 1 | | | cluster-02 |
-| card | b250k tranrept peak RSS | 1732 MB | 1732 MB | 1.000 | 1 | | | cluster-02 |
-| card | b40k | 3.29 s ± 55.0 ms | 2.42 s ± 46.5 ms | 0.734 | 6 | 432 MB | 432 MB | cluster-03 |
-| card | b40k 1-posttran | 224 ms | 126 ms | 0.561 | 8 | | | cluster-03 |
-| card | b40k 2-intcalc | 67.9 ms | 49.9 ms | 0.735 | 8 | | | cluster-03 |
-| card | b40k 5-creastmt | 1.15 s | 586 ms | 0.511 | 8 | | | cluster-03 |
-| card | b40k 6-tranrept | 340 ms | 123 ms | 0.362 | 8 | | | cluster-03 |
-| card | b40k posttran peak RSS | 231 MB | 231 MB | 0.999 | 1 | | | cluster-03 |
-| card | b40k intcalc peak RSS | 157 MB | 157 MB | 1.000 | 1 | | | cluster-03 |
-| card | b40k creastmt peak RSS | 314 MB | 314 MB | 1.000 | 1 | | | cluster-03 |
-| card | b40k tranrept peak RSS | 432 MB | 432 MB | 1.000 | 1 | | | cluster-03 |
-| card | emit | 476 ms ± 4.3 ms | 1.39 s ± 16.4 ms | 2.932 | 6 | 394 MB | 871 MB | cluster-0c |
-| card | cc | 2.72 s ± 6.8 ms | 2.41 s ± 8.8 ms | 0.887 | 6 | 456 MB | 391 MB | cluster-0c |
-| card | binary size | 645496 B | 586840 B | 0.909 | | | | |
-| card | C size | 2348619 B | 2311872 B | 0.984 | | | | |
-| tar | emit | 1.21 s ± 7.8 ms | 2.09 s ± 21.2 ms | 1.735 | 6 | 894 MB | 1126 MB | cluster-0b |
-| tar | cc | 9.81 s ± 32.0 ms | 15.29 s ± 26.6 ms | 1.559 | 6 | 779 MB | 950 MB | cluster-0b |
-| tar | binary size | 1517128 B | 2372952 B | 1.564 | | | | |
-| tar | C size | 4458281 B | 4466061 B | 1.002 | | | | |
-| tar | create1 | 3.35 s ± 10.3 ms | 2.74 s ± 342 ms | 0.752 | 6 | 8.6 MB | 8.9 MB | cluster-02 |
-| tar | create10 | 715 ms ± 6.3 ms | 545 ms ± 3.7 ms | 0.763 | 6 | 59.9 MB | 60.3 MB | cluster-03 |
-| tar | extract1 | 792 ms ± 4.0 ms | 557 ms ± 1.3 ms | 0.702 | 6 | 4.7 MB | 4.9 MB | cluster-06 |
-| tar | extract10 | 796 ms ± 4.7 ms | 557 ms ± 836 µs | 0.701 | 6 | 4.7 MB | 5.0 MB | cluster-07 |
+| card | b250k | 10.82 s ± 264 ms | 7.72 s ± 125 ms | 0.718 | 6 | 2211 MB | 2211 MB | cluster-0a |
+| card | b250k 1-posttran | 1.26 s | 738 ms | 0.585 | 8 | | | cluster-0a |
+| card | b250k 2-intcalc | 156 ms | 113 ms | 0.721 | 8 | | | cluster-0a |
+| card | b250k 5-creastmt | 3.30 s | 1.43 s | 0.433 | 8 | | | cluster-0a |
+| card | b250k 6-tranrept | 1.12 s | 434 ms | 0.387 | 8 | | | cluster-0a |
+| card | b250k posttran peak RSS | 2211 MB | 2211 MB | 1.000 | 1 | | | cluster-0a |
+| card | b250k intcalc peak RSS | 516 MB | 516 MB | 1.000 | 1 | | | cluster-0a |
+| card | b250k creastmt peak RSS | 1082 MB | 1082 MB | 1.000 | 1 | | | cluster-0a |
+| card | b250k tranrept peak RSS | 1732 MB | 1732 MB | 1.000 | 1 | | | cluster-0a |
+| card | b40k | 3.25 s ± 58.4 ms | 2.35 s ± 63.8 ms | 0.727 | 6 | 432 MB | 432 MB | cluster-0b |
+| card | b40k 1-posttran | 222 ms | 125 ms | 0.562 | 8 | | | cluster-0b |
+| card | b40k 2-intcalc | 66.9 ms | 49.1 ms | 0.735 | 8 | | | cluster-0b |
+| card | b40k 5-creastmt | 1.13 s | 570 ms | 0.504 | 8 | | | cluster-0b |
+| card | b40k 6-tranrept | 335 ms | 123 ms | 0.368 | 8 | | | cluster-0b |
+| card | b40k posttran peak RSS | 231 MB | 231 MB | 1.000 | 1 | | | cluster-0b |
+| card | b40k intcalc peak RSS | 157 MB | 157 MB | 1.000 | 1 | | | cluster-0b |
+| card | b40k creastmt peak RSS | 314 MB | 314 MB | 1.000 | 1 | | | cluster-0b |
+| card | b40k tranrept peak RSS | 432 MB | 432 MB | 1.000 | 1 | | | cluster-0b |
+| card | emit | 479 ms ± 7.4 ms | 1.45 s ± 19.0 ms | 3.019 | 6 | 398 MB | 905 MB | cluster-0d |
+| card | cc | 2.71 s ± 8.6 ms | 2.37 s ± 8.3 ms | 0.875 | 6 | 437 MB | 394 MB | cluster-0d |
+| card | binary size | 645496 B | 585800 B | 0.908 | | | | |
+| card | C size | 2348636 B | 2300764 B | 0.980 | | | | |
+| tar | emit | 1.19 s ± 9.9 ms | 2.15 s ± 22.3 ms | 1.793 | 6 | 893 MB | 1121 MB | cluster-0c |
+| tar | cc | 9.90 s ± 68.9 ms | 18.92 s ± 47.6 ms | 1.910 | 6 | 783 MB | 1075 MB | cluster-0c |
+| tar | binary size | 1517128 B | 2713240 B | 1.788 | | | | |
+| tar | C size | 4458298 B | 4336756 B | 0.973 | | | | |
+| tar | create1 | 3.30 s ± 16.2 ms | 2.58 s ± 8.5 ms | 0.782 | 6 | 8.6 MB | 8.8 MB | cluster-32 |
+| tar | create10 | 712 ms ± 5.3 ms | 570 ms ± 2.3 ms | 0.801 | 6 | 59.9 MB | 60.4 MB | cluster-03 |
+| tar | extract1 | 786 ms ± 2.7 ms | 539 ms ± 1.1 ms | 0.686 | 6 | 4.7 MB | 4.9 MB | cluster-07 |
+| tar | extract10 | 786 ms ± 13.0 ms | 538 ms ± 1.8 ms | 0.688 | 6 | 4.7 MB | 4.9 MB | cluster-09 |
+| tar | list1 | 766 ms ± 4.1 ms | 522 ms ± 2.7 ms | 0.681 | 6 | 4.6 MB | 4.6 MB | cluster-33 |
+| tar | list10 | 767 ms ± 6.1 ms | 523 ms ± 575 µs | 0.683 | 6 | 4.6 MB | 4.7 MB | cluster-05 |
 
 </details>
 
 ## Method
 
-- Machines: Cluster Mac minis (Apple M4, 4 performance + 6 efficiency cores, 16 GB), macOS 26.5.2, Apple clang 21.0.0, bun 1.3.14. 116 nodes; nodes with a 1-minute load ≥ 2 or another user's process over 50% CPU were skipped, and jobs that met other load were rerun (agreed within 2%).
-- Timing: [hyperfine](https://github.com/sharkdp/hyperfine) 1.20.0, `-N --warmup 1 --export-json`. Each benchmark is one job on one node: both compilers build there, then four rounds in the order main, integration, integration, main. At least 6 runs per side; cells under 0.3 s get at least 10 runs and 3 s. Peak RSS is hyperfine's per-run `ru_maxrss`, median.
-- Commands: Collection: emit `bun bend2/main.ts P.bend -o x.c`, clang `cc -std=c11 -O3 -w x.c -lpthread -lm` (bend-benchmarks' `tools/run.py`), run `./x +RTS --threads 1 --gpu off` (and `--threads 10` for the parallel ports), outputs checked against `expected.txt`. Perf gate: `gates/perf.ts`'s builds and flags (16 threads for PAR, the Metal build for GPU). Demos: built as `bend x.bend -o x` builds them; tar with `BENDRTS="--threads 1|10"`; CardDemo with `bend/run-chain.sh` on one thread.
-- Data and scripts: [`bench/integration-data/`](bench/integration-data/): `data.json` (every timed run), `cells.json` (summaries, checks, node, load), `nodes.txt`, and the scripts `drive.ts` (packs both compilers, hyperfine and the programs and sends jobs through `gates/_lib.ts`), `nodejob.py` (one job on a node), `analyze.py` and `make_doc.py` (these tables), `cleanup.ts`.
+- Machines: Cluster Mac minis (Apple M4, 4 performance + 6 efficiency cores, 16 GB), macOS 26.5.2, Apple clang 21.0.0, bun 1.3.14. 82 nodes; nodes with a 1-minute load ≥ 2 or another user's process over 50% CPU were skipped. 21 jobs that met other load, were noisy or showed a loss were rerun and the rerun is the one kept (run times agreed within 3%, except polybench trmm, 0.76 then 0.85, and covariance, 0.32 then 0.30).
+- Timing: [hyperfine](https://github.com/sharkdp/hyperfine) 1.20.0, `-N --warmup 1 --export-json`. Each benchmark is one job on one node: both compilers build there, then four rounds in the order main, integration, integration, main. At least 6 runs per side; cells under 0.3 s get at least 10 runs and 3 s. Peak RSS is hyperfine's per-run `ru_maxrss`, median. Placement sweeps build each side 16 times with 4 to 64 bytes of `nop`s before the segments, run them interleaved, and take the median over the positions of the ratio. Causes are from timing commits of integration's first-parent history on one node.
+- Commands: Collection: emit `bun bend2/main.ts P.bend -o x.c`, clang `cc -std=c11 -O3 -w x.c -lpthread -lm` (bend-benchmarks' `tools/run.py`), run `./x +RTS --threads 1 --gpu off` (and `--threads 10` for the parallel ports), outputs checked against `expected.txt` up to trailing newlines. Perf gate: `gates/perf.ts`'s builds and flags (16 threads for PAR, the Metal build for GPU). Demos: built as `bend x.bend -o x` builds them; tar with `BENDRTS="--threads 1|10"`; CardDemo with `bend/run-chain.sh` on one thread.
+- Data and scripts: [`bench/integration-data/`](bench/integration-data/): `data.json` (every timed run), `cells.json` (summaries, checks, node, load, instructions), `sweeps.jsonl` (the sweeps and the timed commits), `nodes.txt`, and the scripts `drive.ts` (packs both compilers, hyperfine and the programs and sends jobs through `gates/_lib.ts`), `nodejob.py` (one job on a node), `cmp.ts`, `nodecmp.py` and `cmpsum.py` (sweeps and commits), `analyze.py` and `make_doc.py` (these tables), `cleanup.ts`.
 
 ## Changes
 
-Every fork PR whose head is in `opt/integration`, by area. Each is a draft on `main` unless marked stacked; PRs folded into a later one are in parentheses after it.
+Every open fork PR in `opt/integration`, by area. Each is on `main` unless marked stacked; PRs folded into a later one are in parentheses after it.
 
 ### Calls, returns and spins
 - [#14](https://github.com/nicolas-abril/bend/pull/14) continuations with the same code are one segment, so a return through them has one target.
+- [#81](https://github.com/nicolas-abril/bend/pull/81) segments with the same code are one segment, of any kind (closures, continuations, def entries), to a fixpoint.
 - [#64](https://github.com/nicolas-abril/bend/pull/64) call returns: a call its callee answers at once runs the continuation in place; fork-free segments drop the seq test; answering arms copied where the jump they save is a call (replaces #19, #20, #45).
-- [#59](https://github.com/nicolas-abril/bend/pull/59) forced inlining: a loop's large or looping spin calls are HOT, as are the one-site calls in the spins they copy (which the growth cap and the ix cap do not count), under a growth cap; no HOT call copies a spin of over 96 words (replaces #13, #38, #40).
-- [#86](https://github.com/nicolas-abril/bend/pull/86) the segment bank leaves arm64's x9 to a pad, where Darwin's stack probe takes a frame's size: clang 21 builds a segment with a page-sized frame (debie). On main since [bendlang/bend#2426](https://github.com/bendlang/bend/pull/2426).
 - [#17](https://github.com/nicolas-abril/bend/pull/17) a statement's call unfolds into a def that is not flat.
 - [#22](https://github.com/nicolas-abril/bend/pull/22) defs that tail-call each other in a cycle run as one loop.
 - [#36](https://github.com/nicolas-abril/bend/pull/36) parameters a cycle passes along unchanged go as one node.
@@ -520,8 +637,7 @@ Every fork PR whose head is in `opt/integration`, by area. Each is a draft on `m
 - [#30](https://github.com/nicolas-abril/bend/pull/30) tail recursion modulo context: a constructor field filled by the call, and any associative op carried; a filter's step, and a hole behind a call that may drop nodes, keep their frames.
 - [#21](https://github.com/nicolas-abril/bend/pull/21) a call whose arguments a recursion never changes is computed once (this is the #2180 harness hoist; see "set apart").
 - [#25](https://github.com/nicolas-abril/bend/pull/25) a let of U32 operations moves below a non-tail call that does not read it.
-- [#53](https://github.com/nicolas-abril/bend/pull/53) one specializer: a call copies its callee for the lambdas and constants it passes (replaces #2, #31, #52).
-- [#60](https://github.com/nicolas-abril/bend/pull/60) split a call on a Bool or a record of Bools whose match does work (stacked on #59 + #53; includes #73, a Bool split only in a tail).
+- [#53](https://github.com/nicolas-abril/bend/pull/53) one specializer, forced inlining and splits. A call copies its callee for the lambdas and constants it passes. A loop's large or looping spin calls are HOT, as are the one-site calls in the spins they copy, under a growth cap per segment; no HOT call copies a spin of over 96 words, and a body of over 2,048 lines, or a loop grown past 4,096, stays a call. A call on a Bool or a record of Bools whose match does work is split (replaces #2, #31, #52; folds in #59, which replaced #13, #38, #40, and #60 with #73). Its last commit is left out, see below.
 - [#66](https://github.com/nicolas-abril/bend/pull/66) calls on closed arguments run at compile time; a call through a match of constants takes a copy answering its values (replaces #47).
 - [#68](https://github.com/nicolas-abril/bend/pull/68) memoize pure self-recursive defs on small word domains through a table (stacked on #63; replaces #54).
 - [#3](https://github.com/nicolas-abril/bend/pull/3) deforestation: a recursive consumer fused with the recursive producer it consumes.
@@ -549,6 +665,8 @@ Every fork PR whose head is in `opt/integration`, by area. Each is a draft on `m
 
 ### Arrays and loops
 - [#61](https://github.com/nicolas-abril/bend/pull/61) array loops: index-bound copies without masks, helper bounds, countdown lanes, side-by-side turns, vectorized spins, array runs (replaces #9, #11, #15, #32, #41, #42).
+- [#84](https://github.com/nicolas-abril/bend/pull/84) a returned Array handle is tested against the spin's array words first to last.
+- [#82](https://github.com/nicolas-abril/bend/pull/82) a reflected CRC bit loop of 8, 16 or 32 steps is one CRC instruction, or a table off ARM.
 
 ### Parallel runtime and GPU
 - [#34](https://github.com/nicolas-abril/bend/pull/34) a hungry drain splits the oldest fork a sequential task has open.
@@ -561,6 +679,9 @@ Every fork PR whose head is in `opt/integration`, by area. Each is a draft on `m
 
 ### Compile time and checker
 - [#63](https://github.com/nicolas-abril/bend/pull/63) compile time: Nat ranges proved once, match literals and arm walks memoized, emission memos that drop dead terms (replaces #48, #50).
+- [#83](https://github.com/nicolas-abril/bend/pull/83) a def is a unit once something names it, and a fact re-emits only the units that read it absent.
+- [#85](https://github.com/nicolas-abril/bend/pull/85) a checked body's word literals are literals again before the passes walk it.
+- [#80](https://github.com/nicolas-abril/bend/pull/80) an imported Base checks and parses only the defs the program reads (checker and parser).
 - [#70](https://github.com/nicolas-abril/bend/pull/70) lazy delta in conversion (checker).
 - [#5](https://github.com/nicolas-abril/bend/pull/5) a `+` binder reads its type's kind off the head (checker).
 - [#4](https://github.com/nicolas-abril/bend/pull/4) a fit compares datatype arguments by their variance, so `List<&2, A>` fits `List<&1, A>` (checker).
@@ -569,4 +690,4 @@ Every fork PR whose head is in `opt/integration`, by area. Each is a draft on `m
 - [#75](https://github.com/nicolas-abril/bend/pull/75) perf cells stop at 3 minutes, and a node without bun leaves the pool.
 - [bendlang/bend#2360](https://github.com/bendlang/bend/pull/2360) a long hoc script goes up as a staged file (upstream, open).
 
-Not in integration: [#1](https://github.com/nicolas-abril/bend/pull/1) array views (recorded with `-s ours`, no content: left out after a fannkuch placement loss); closed without merging: #10 same-borrow, #27 e-graph (its rules live on as #28 and #29), #35 par-leaf, #51 unswitch, #57 spec-pick (part of #53), #72 `File.read_array`.
+Not in integration: [#1](https://github.com/nicolas-abril/bend/pull/1) array views (recorded with `-s ours`, no content: left out after a fannkuch placement loss); [`a24e3db6`](https://github.com/nicolas-abril/bend/commit/a24e3db6) of #53 (the one-site rule skips a callee of over 16,384 terms: it brings tacle/lift back to main's speed on #53 alone, but here lift is faster without it). Closed without merging: #10 same-borrow (redone as #69), #27 e-graph (its rules live on as #28 and #29), #35 par-leaf, #51 unswitch, #57 spec-pick (part of #53), #72 `File.read_array`, #79 word-pick (covered by #76).

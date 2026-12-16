@@ -1,5 +1,5 @@
 // drive.ts OUTDIR [FILTER] : runs every measurement job (perf gate cells, checker benches, the
-// 262 collection programs, the demos) on the cluster minis, main vs opt/integration, one job per
+// 356 collection programs, the demos) on the cluster minis, main vs opt/integration, one job per
 // node at a time, both sides of a cell on the same node (nodejob.py). Each job's whole output goes
 // to OUTDIR/raw/<job>.txt with its node. Skips nodes with other people's load.
 import * as child from "node:child_process";
@@ -8,8 +8,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { lib, lock, free } from "./slots.ts";
 
-const G = "/private/tmp/bend-opt/gains-doc";
-const R = "/Users/macolas/Software/bend-opt-results/gains-doc";
+const G = "/private/tmp/bend-opt/remeasure";
+const R = "/Users/macolas/Software/bend-opt-results/remeasure";
 const S = "/Users/macolas/Software";
 const [outdir, filter] = process.argv.slice(2);
 const raw = path.join(outdir, "raw");
@@ -20,9 +20,12 @@ function tgz(dir: string): Buffer {
   if (t.status !== 0) throw new Error("tar " + dir);
   return t.stdout;
 }
+// the exports are of pinned commits, so every round of this measurement has the same programs
+const PIN: Record<string, string> = { "bend-benchmarks": "ba2da98", "bend2-tar-demo": "d1fe1e3", "bend2-libs": "c3edbab",
+  "bend-migrations": "427257a" };
 function archive(repo: string, into: string): void {
   fs.mkdirSync(into, { recursive: true });
-  const r = child.spawnSync("sh", ["-c", `git -C ${repo} archive HEAD | tar -xf - -C ${into}`]);
+  const r = child.spawnSync("sh", ["-c", `git -C ${repo} archive ${PIN[path.basename(repo)] ?? "HEAD"} | tar -xf - -C ${into}`]);
   if (r.status !== 0) throw new Error("archive " + repo + ": " + r.stderr);
 }
 function bend2(side: string, into: string): void {
@@ -115,14 +118,14 @@ let done = 0;
 const t0 = Date.now();
 async function job(j: J, node: number): Promise<void> {
   used.add(node);
-  const B = "$HOME/gains-doc/base-" + SUM;
-  const script = `${lib.BUN_OK} B=${B}; [ -f $B/ok ] || { echo @@NEEDBASE; exit 0; }; W=$HOME/gains-doc/w-${j.id};`
+  const B = "$HOME/remeasure/base-" + SUM;
+  const script = `${lib.BUN_OK} B=${B}; [ -f $B/ok ] || { echo @@NEEDBASE; exit 0; }; W=$HOME/remeasure/w-${j.id};`
     + ` rm -rf $W; mkdir -p $W; cd $W; ${j.pack ? "tar -xzf - || exit 3;" : ""} B=$B /usr/bin/python3 -I $B/nodejob.py ${j.args} 2>&1;`
     + ` cd; rm -rf $W`;
   for (let tries = 0; ; tries++) {
     const got = await lib.ssh(node, script, j.pack ? pack(j.pack) : undefined, 90 * 60 * 1000);
     if (got.out.includes("@@NEEDBASE") && tries < 2) {
-      const s = await lib.ssh(node, `rm -rf $HOME/gains-doc/base-*; mkdir -p ${B} && tar -xzf - -C ${B} && touch ${B}/ok && echo OK`, BASE, 10 * 60 * 1000);
+      const s = await lib.ssh(node, `rm -rf $HOME/remeasure/base-*; mkdir -p ${B} && tar -xzf - -C ${B} && touch ${B}/ok && echo OK`, BASE, 10 * 60 * 1000);
       if (!s.out.includes("OK")) throw new Error("node", { cause: s.err });
       has.add(node);
       continue;

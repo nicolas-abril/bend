@@ -25,6 +25,9 @@ def gone(r):
     return c is not None and c["int"]["median"] < 0.002 and c["int"]["median"] / c["main"]["median"] < 0.1
 
 
+# tacle and operf-micro: none is set apart. Every program there was also run with three times its work
+# (nodejob.py's instr2), and on both builds its instructions tripled (grew ninefold in the quadratic
+# flat_map_fold), so no build computes a repeated loop once.
 def apart(p):
     return p.startswith("awfy/") or p in HOIST or p in DEAD
 
@@ -192,7 +195,7 @@ for p in progs:
     rows[p] = r
 
 SUITES = ["bend-runtime", "osprey", "perceus", "koka-extra", "awfy", "kostya", "clbg", "parallel-ml", "polybench",
-          "respelled", "closures", "calx", "scimark"]
+          "respelled", "closures", "calx", "scimark", "tacle", "operf-micro"]
 
 
 def summ(rs, key):

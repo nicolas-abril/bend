@@ -13,7 +13,7 @@ W = os.getcwd()
 HF = os.path.join(B, "hyperfine")
 SIDES = ["main", "int"]
 HOME = os.environ["HOME"]
-INPUTS = os.path.join(HOME, "gains-doc", "inputs")
+INPUTS = os.path.join(HOME, "remeasure", "inputs")
 CC_BENCH = ["cc", "-std=c11", "-O3", "-w"]
 
 
@@ -132,6 +132,25 @@ def prog_args(path, root):
     return [w.replace("$INPUTS", d) for w in open(f).read().split()]
 
 
+def retired(argv):
+    r, _ = timed(["/usr/bin/time", "-l"] + argv, cwd=W)
+    err = r.stderr.decode(errors="replace")
+    f = lambda k: int(re.search(r"(\d+)\s+" + k, err).group(1))
+    return {"instr": f("instructions retired"), "cycles": f("cycles elapsed")}
+
+
+def instr(rel, args):
+    # one run per side under /usr/bin/time -l: instructions and cycles. tacle's and operf-micro's
+    # programs run their work (a base count) x (the number of command-line words): also with two
+    # words, so a loop the compiler computes once shows as instructions that do not double.
+    for s in SIDES:
+        base = [os.path.join(W, s), "+RTS", "--threads", "1", "--gpu", "off", "-RTS"]
+        rec = {"side": s, "instr1": retired(base + args)}
+        if rel.split("/")[0] in ("tacle", "operf-micro"):
+            rec["instr2"] = retired(base + ["x", "x"])
+        say("I", rec)
+
+
 def job_prog(rel, threads):
     root = os.path.join(B, "benchmarks")
     p = os.path.join(root, rel)
@@ -164,6 +183,8 @@ def job_prog(rel, threads):
             if not ok:
                 return
             run_est.setdefault(th, []).append(again([os.path.join(W, s), "+RTS", "--threads", th, "--gpu", "off", "-RTS"] + args, t, cwd=W))
+    if threads[0] == "1":
+        instr(rel, args)
     for s in SIDES:
         os.makedirs(os.path.join(W, "e-" + s), exist_ok=True)
     hf("emit", {s: shlex.join([BUN, compiler(s), p, "-o", os.path.join(W, "e-" + s, "x.c")]) for s in SIDES},
