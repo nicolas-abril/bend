@@ -9789,7 +9789,9 @@ function emit_dest(sc: Scope, x: Of<"Let">, at: string): void {
 function emit_row(sc: Scope, t: HTerm, ty: HTerm): number | null {
   const k = ty_adt(ty)?.k ?? "";
   if (!WORDS[k]) {
-    const c = FL.js || lay_of(ty).ks.length !== 1 ? null
+    // a box is no word: folding t for it would only spend the unit's fuel
+    const ks = FL.js ? [] : lay_of(ty).ks;
+    const c = ks.length !== 1 || ks[0] === "box" ? null
       : term_strip(row_term(sc, t));
     const fs = c?.$ === "Ctr" ? ctr_flds(c) : [];
     return c?.$ !== "Ctr" || FL.book.ctrs[c.k]?.f !== k ? null
