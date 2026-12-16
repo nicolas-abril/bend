@@ -6700,7 +6700,8 @@ function emit_spin(sc: Scope, ck: Spine): Val {
       && FL.grpof.has(tld_name(sc.seg.def)) ? "HOT "
       // hot_cap and ix_cap count none of these: clang inlined them before
       : FL.sites.get(k) === 1 && !wide(k) && copied(sc.def)
-      ? (FL.hot1.add(name), "HOT ") : "";
+      && (sc.seg.native || !over(k, HOT_MAX)) ? (FL.hot1.add(name), "HOT ")
+      : "";
     // a loop that takes words read off a group is told nothing of where
     // they came from, so clang keeps them in place as it would parameters
     // (quickhull's leaf loop ran 1.5% more instructions otherwise; a call
@@ -6952,6 +6953,20 @@ function copied(d: Name): boolean {
       || FL.sites.get(d) === 1
       && [...FL.srcs].some(([c, xs]) => xs?.has(d) && copied(c)));
   });
+}
+
+// Whether d with the spins it calls, each once, is over max terms. clang
+// leaves such a callee out of line even at its one site in the worklist
+// switch, so the one-site rule leaves it there (lift's loop.cmd, 27k terms,
+// inlined into it: +20% cycles); into a spin it pays (where lift's ctrl_loop
+// is one, 1.50G cycles against 2.61G).
+function over(d: Name, max: number): boolean {
+  const seen = new Set([d]);
+  let n = 0;
+  const go = (d: Name): boolean => term_any(fun_of(d).h!, (y) => ++n > max
+    || y.$ === "Ref" && !seen.has(y.k) && !intr_of(y.k) && flat_of(y.k)
+    && (seen.add(y.k), go(y.k)));
+  return go(d);
 }
 
 // Whether d takes over HOT_WIDE words: no HOT call copies it.
