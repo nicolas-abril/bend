@@ -7325,9 +7325,9 @@ function emit_native(sc: Scope, k: Name, to?: Name,
     bare.refs.forEach((r) => seg.refs.add(r));
     // each copy opens with its own lanes (pre)
     const loop = (s: Seg, tab: number) => [...seg_text([...s.pre,
-      s.spin ? "WL_SPIN" : "for (;;) {"], tab), ...seg_text(s.spin
+      s.spin ? "WL_RUNS" : "for (;;) {"], tab), ...seg_text(s.spin
       ? [...pk_loop(s), ...s.lines] : s.lines, tab + 1),
-    ...seg_text(["break;", "}"], tab)];
+    ...seg_text(["break;", s.spin ? "WL_RAN" : "}"], tab)];
     // the temporaries the checks read, in the order they were made
     const need = new Set<string>();
     const mark = (ex: string) => ex.match(/\bb\d+\b/g)?.forEach((t) =>
@@ -9766,8 +9766,8 @@ function emit_dnative(sc: Scope, k: Name): string {
       tld_of(k).T, vals, null);
     const body = [...seg_text([...seg.ks.flatMap((kd, i) =>
       arr_q(kd) ? [`Term h${i} = r${i};`] : []), ...seg_take(seg),
-      seg.spin ? "WL_SPIN" : "for (;;) {"], 1), ...seg_text(seg.lines, 2),
-      "  break;", "  }", "  return 0;", "}"];
+      seg.spin ? "WL_RUNS" : "for (;;) {"], 1), ...seg_text(seg.lines, 2),
+      "  break;", seg.spin ? "  WL_RAN" : "  }", "  return 0;", "}"];
     const head = `INLINE u64 ${name}(Env e, u64 hl${seg.ks.map((kd, i) =>
       `, ${lay_c(kd)} r${i}` + (arr_q(kd) ? `, u64 q${i}` : "")).join("")})`;
     FL.unit!.segs.push({ ...seg, head, lines: [head + " {", ...body] });
@@ -10625,7 +10625,7 @@ function leaf_defer(segs: Seg[], spins: Seg[], dev: Set<string>): void {
           [...w.matchAll(/spin_|lane_/g)].map((m) => w.slice(m.index)))))))[from];
   const calls = (ss: Seg[], f: string) => ss.some((s) => s.fid !== f
     && called(s, 0).has(f));
-  const loops = (s: Seg) => s.lines.some((l) => /\bWL_SPIN\b/.test(l));
+  const loops = (s: Seg) => s.lines.some((l) => /\bWL_RUNS\b/.test(l));
   const inner = (s: Seg) => spins.filter((t) => t.fid !== s.fid
     && called(s, 1).has(t.fid));
   const heavy = new Map<string, boolean>();
@@ -11690,6 +11690,17 @@ using namespace metal;
 #define WL_SPIN     for (u32 wpoll = 0;;) { if (err_spun(e, &wpoll)) { return 0; }
 #define WL_SPUN     } break;
 #define WL_AGAIN(F) continue
+
+// A native spin on the device tests the error word between runs of 4096
+// turns: a count and an atomic load in its loop cost a hot one 17%.
+#if DEVICE
+#define WL_RUNS  for (u32 wn = 0; wn == 0;) { \
+  for (wn = 4096; wn; wn -= 1) { if (*e.stop) { return 0; }
+#define WL_RAN   } if (!wn && err_seen(e.mem)) { return 0; } }
+#else
+#define WL_RUNS  for (;;) {
+#define WL_RAN   }
+#endif
 
 #define LANE_STEP (DEVICE ? (long)CUBE : 1)
 #define STK(I)    sp[(long)(I) * LANE_STEP]
