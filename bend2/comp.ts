@@ -2133,7 +2133,8 @@ function emit_spin(sc: Scope, ck: Spine): Val {
     && (loop_of(sc.def).length > 0 || inner_of().has(sc.def)) ? "HOT "
     // hot_cap counts none of these: clang inlined them before, one site each
     : FL.sites.get(k) === 1 && !wide(k) && copied(sc.def)
-    && !over(k, HOT_MAX) ? (FL.hot1.add(name), "HOT ") : "";
+    && (sc.seg.native || !over(k, HOT_MAX)) ? (FL.hot1.add(name), "HOT ")
+      : "";
   block(sc, `${hot}if (${name}(${["e", o, ...xs].join(", ")}) == 0) {`, () =>
     file_push(sc, "return 0;"));
   bind_dead(sc, sc.rest,
@@ -2207,9 +2208,10 @@ function copied(d: Name): boolean {
 }
 
 // Whether d with the spins it calls, each once, is over max terms. clang
-// leaves such a callee out of line even at its one site, so the one-site
-// rule leaves it alone (lift's loop.cmd, 27k terms, inlined into the
-// worklist switch: +20% cycles).
+// leaves such a callee out of line even at its one site in the worklist
+// switch, so the one-site rule leaves it there (lift's loop.cmd, 27k terms,
+// inlined into it: +20% cycles); into a spin it pays (where lift's ctrl_loop
+// is one, 1.50G cycles against 2.61G).
 function over(d: Name, max: number): boolean {
   const seen = new Set([d]);
   let n = 0;
