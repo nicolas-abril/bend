@@ -512,7 +512,7 @@ Every fork PR whose head is in `opt/integration`, by area. Each is a draft on `m
 - [#14](https://github.com/nicolas-abril/bend/pull/14) continuations with the same code are one segment, so a return through them has one target.
 - [#64](https://github.com/nicolas-abril/bend/pull/64) call returns: a call its callee answers at once runs the continuation in place; fork-free segments drop the seq test; answering arms copied where the jump they save is a call (replaces #19, #20, #45).
 - [#59](https://github.com/nicolas-abril/bend/pull/59) forced inlining: a loop's large or looping spin calls are HOT, as are the one-site calls in the spins they copy (which the growth cap and the ix cap do not count), under a growth cap; no HOT call copies a spin of over 96 words (replaces #13, #38, #40).
-- [#86](https://github.com/nicolas-abril/bend/pull/86) the segment bank leaves arm64's x9 to a pad, where Darwin's stack probe takes a frame's size: clang 21 builds a segment with a page-sized frame (debie).
+- [#86](https://github.com/nicolas-abril/bend/pull/86) the segment bank leaves arm64's x9 to a pad, where Darwin's stack probe takes a frame's size: clang 21 builds a segment with a page-sized frame (debie). On main since [bendlang/bend#2426](https://github.com/bendlang/bend/pull/2426).
 - [#17](https://github.com/nicolas-abril/bend/pull/17) a statement's call unfolds into a def that is not flat.
 - [#22](https://github.com/nicolas-abril/bend/pull/22) defs that tail-call each other in a cycle run as one loop.
 - [#36](https://github.com/nicolas-abril/bend/pull/36) parameters a cycle passes along unchanged go as one node.
