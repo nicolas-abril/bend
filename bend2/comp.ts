@@ -3275,7 +3275,7 @@ using namespace metal;
   for (wn = 4096; wn; wn -= 1) { if (*e.stop) { return 0; }
 #define WL_RAN   } if (!wn && err_seen(e.mem)) { return 0; } }
 #else
-#define WL_RUNS  for (;;) {
+#define WL_RUNS  WL_SPIN
 #define WL_RAN   }
 #endif
 
