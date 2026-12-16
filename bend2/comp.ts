@@ -93,7 +93,9 @@ type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 // CLO_APPLY and IO~emit are runtime segments (~ keeps files from declaring
 // them). FOLD_FUEL caps what unfolds add to a segment; a SPIN_FAR-char spin
 // is a device call (DFAR), and a host call too if it loops on F32 math (SLP
-// misjudges it); a node past WIDE pads to its size class.
+// misjudges it); one that does not loop, whose call passes SPIN_MEM words or
+// more through memory, of at most SPIN_WORD chars for each, is always inlined
+// on the host (SPIN, less spin_cap's); a node past WIDE pads to its size class.
 
 const CLO_APPLY = "Clo~apply";
 
@@ -104,6 +106,12 @@ const EXACT = { fround: Math.fround, imul: Math.imul };
 const ROWS = new Map<string, (...xs: unknown[]) => Cell>();
 
 const SPIN_FAR = 8192;
+
+const SPIN_MEM = 6;
+
+const SPIN_WORD = 256;
+
+const SPIN_GROW = 16384;
 
 const USE0 = Bend.Emp<number>();
 
@@ -2133,8 +2141,13 @@ function emit_native(sc: Scope, k: Name): string {
       seg.spin ? "WL_SPIN" : "for (;;) {"],
       1), ...seg_text(seg.lines, 2), "  break;", "  }", "  return 1;", "}"];
     const text = body.join("\n");
-    const q = text.length + 1 < SPIN_FAR ? "INLINE"
-      : seg.spin && /\bf32_(?:unbox|rewrap)\(/.test(text) ? "FAR" : "DFAR";
+    // a call's results (o) and its words past six registers go through memory
+    const w = seg.ret.ks.length + Math.max(0, seg.ks.length
+      + seg.ks.filter(arr_q).length - 6);
+    const q = text.length + 1 >= SPIN_FAR
+      ? seg.spin && /\bf32_(?:unbox|rewrap)\(/.test(text) ? "FAR" : "DFAR"
+      : !seg.spin && w >= SPIN_MEM && text.length <= SPIN_WORD * w ? "SPIN"
+      : "INLINE";
     const head = `${q} Term ${name}(Env e, THR Term* o${seg.ks.map((kd, i) =>
       `, ${lay_c(kd)} r${i}` + (arr_q(kd) ? `, u64 q${i}` : "")).join("")})`;
     FL.unit!.segs.push({ ...seg, head, lines: [head + " {", ...body] });
@@ -2755,6 +2768,20 @@ function c_units(): Unit[] {
   return [...FL.units.values()];
 }
 
+// A SPIN's copies may add SPIN_GROW chars over its call sites; past that clang
+// decides (its time on tacle/gsm_enc grew 6x).
+function spin_cap(segs: Seg[]): void {
+  const calls = segs.flatMap((s) => s.lines).join("\n")
+    .match(/\bspin_\w+\(e,/g);
+  for (const s of segs.filter((s) => s.head?.startsWith("SPIN "))) {
+    const n = calls?.filter((c) => c === s.fid + "(e,").length ?? 0;
+    if ((n - 1) * s.lines.join("\n").length > SPIN_GROW) {
+      s.head = s.head!.replace("SPIN", "INLINE");
+      s.lines[0] = s.head + " {";
+    }
+  }
+}
+
 function c_header(segs: Seg[], clos: string[]): string {
   const arg = val_new([""], W64);
   const entries = [...segs, seg_new("IO~emit", BOX, [arg]),
@@ -2826,6 +2853,7 @@ export function compile_book(book: Bend.Book): string {
   const dev = reach([...[...FL.bangs].map(seg_fid), ...wide ? clos : []]);
   const segs = all.filter((s) => !s.native && live.has(s.fid));
   const spins = all.filter((s) => s.native && live.has(s.fid));
+  spin_cap([...segs, ...spins]);
   const tabs = c_header(segs, clos);
   // a spin may call one defined after it
   const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
@@ -3275,9 +3303,12 @@ using namespace metal;
 #define FAR static __attribute__((noinline))
 
 // The device inlines a spin once per caller, so a long one is a call there.
-// The host lets clang decide, but for a long F32 loop (emit_native).
+// The host lets clang decide, but for a long F32 loop and for a spin short
+// for the words its call passes through memory, which clang does not price
+// (emit_native).
 #if DEVICE
 #define DFAR       FAR
+#define SPIN       INLINE
 #define LOCK(l)
 #define UNLOCK(l)
 #define WL_CASE(F) case F: {
@@ -3286,6 +3317,7 @@ using namespace metal;
 #define WL_DYN     WL_JMP
 #else
 #define DFAR       INLINE
+#define SPIN       INLINE __attribute__((always_inline))
 #define LOCK(l)    while (__atomic_exchange_n(&(l), 1, __ATOMIC_ACQUIRE)) {}
 #define UNLOCK(l)  __atomic_store_n(&(l), 0, __ATOMIC_RELEASE)
 #define WL_FN      FAR PRESERVE(preserve_none) Term
