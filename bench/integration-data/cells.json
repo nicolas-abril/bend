@@ -887,13 +887,13 @@
   }
  },
  "gate-bfs-2": {
-  "node": "cluster-18",
+  "node": "cluster-92",
   "info": [
    {
-    "load": "{ 1.71 1.70 1.91 } | 11.7 /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python ; 8.4 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer"
+    "load": "{ 1.21 1.50 1.63 } | 13.1 sshd-session: HigherOrderCompany [priv] ; 11.0 /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
    },
    {
-    "load_end": "{ 1.79 1.72 1.91 } | 17.3 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 8.3 /System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent"
+    "load_end": "{ 1.24 1.48 1.62 } | 11.2 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 0.0 ps"
    }
   ],
   "checks": [
@@ -901,14 +901,14 @@
     "side": "main",
     "rc": 0,
     "out": "651176970",
-    "secs": 1.3450679779052734,
+    "secs": 1.7703218460083008,
     "err": ""
    },
    {
     "side": "int",
     "rc": 0,
     "out": "651176970",
-    "secs": 1.3245389461517334,
+    "secs": 1.5069150924682617,
     "err": ""
    }
   ],
@@ -917,24 +917,24 @@
    "run": {
     "cell": "run",
     "runs_per_side": 6,
-    "est": 0.903007984161377,
+    "est": 0.9446039199829102,
     "main": {
      "n": 6,
-     "mean": 0.9182293680000001,
-     "sd": 0.029573525831846626,
-     "median": 0.9068740415000001,
-     "min": 0.888471792,
-     "max": 0.9700975000000001,
-     "rss": 15171584
+     "mean": 0.9490797431666667,
+     "sd": 0.00948043549663361,
+     "median": 0.9475238125000001,
+     "min": 0.938423875,
+     "max": 0.9651475420000001,
+     "rss": 14663680
     },
     "int": {
      "n": 6,
-     "mean": 0.8847102431666666,
-     "sd": 0.03467180476587094,
-     "median": 0.8998165,
-     "min": 0.815236458,
-     "max": 0.905745334,
-     "rss": 15368192
+     "mean": 0.9290772498333334,
+     "sd": 0.04044644922973759,
+     "median": 0.9319192500000001,
+     "min": 0.860758958,
+     "max": 0.9878460830000001,
+     "rss": 14876672
     },
     "out": {
      "main": "651176970",
@@ -1081,13 +1081,13 @@
   }
  },
  "gate-editdist-2": {
-  "node": "cluster-1b",
+  "node": "cluster-93",
   "info": [
    {
-    "load": "{ 1.52 1.44 1.41 } | 14.3 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 3.1 zsh"
+    "load": "{ 1.69 1.76 1.80 } | 12.3 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 7.4 sshd-session: HigherOrderCompany [priv]"
    },
    {
-    "load_end": "{ 1.53 1.44 1.41 } | 14.9 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 1.8 /sbin/launchd"
+    "load_end": "{ 1.38 1.69 1.77 } | 15.3 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 0.1 /Library/Application Support/Mosyle/Mosyle.app/Contents/MacOS/msnotificationd"
    }
   ],
   "checks": [
@@ -1095,14 +1095,14 @@
     "side": "main",
     "rc": 0,
     "out": "2229810577",
-    "secs": 1.1472210884094238,
+    "secs": 1.305109977722168,
     "err": ""
    },
    {
     "side": "int",
     "rc": 0,
     "out": "2229810577",
-    "secs": 1.0996999740600586,
+    "secs": 1.1238703727722168,
     "err": ""
    }
   ],
@@ -1111,24 +1111,24 @@
    "run": {
     "cell": "run",
     "runs_per_side": 6,
-    "est": 0.5124008655548096,
+    "est": 0.5147979259490967,
     "main": {
      "n": 6,
-     "mean": 0.5050412571666666,
-     "sd": 0.02302593608816461,
-     "median": 0.518884792,
-     "min": 0.47185566700000003,
-     "max": 0.521171583,
-     "rss": 15106048
+     "mean": 0.5079689166666667,
+     "sd": 0.013756232962909135,
+     "median": 0.516030646,
+     "min": 0.48669462500000005,
+     "max": 0.5177933330000001,
+     "rss": 14581760
     },
     "int": {
      "n": 6,
-     "mean": 0.4969966596666667,
-     "sd": 0.02355222910970058,
-     "median": 0.50985075,
-     "min": 0.462751917,
-     "max": 0.515861333,
-     "rss": 15319040
+     "mean": 0.5001381735,
+     "sd": 0.026569476801188978,
+     "median": 0.514339104,
+     "min": 0.45431370800000004,
+     "max": 0.5203255,
+     "rss": 14778368
     },
     "out": {
      "main": "2229810577",
@@ -1275,13 +1275,13 @@
   }
  },
  "gate-gameoflife-2": {
-  "node": "cluster-1e",
+  "node": "cluster-94",
   "info": [
    {
-    "load": "{ 1.70 1.58 1.51 } | 11.0 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 3.1 zsh"
+    "load": "{ 1.37 1.80 2.01 } | 14.8 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 12.8 sshd-session: HigherOrderCompany [priv]"
    },
    {
-    "load_end": "{ 1.51 1.54 1.50 } | 13.0 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 2.3 /System/Library/PrivateFrameworks/TCC.framework/Support/tccd"
+    "load_end": "{ 1.47 1.81 2.00 } | 10.1 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 2.8 /System/Library/PrivateFrameworks/TCC.framework/Support/tccd"
    }
   ],
   "checks": [
@@ -1289,14 +1289,14 @@
     "side": "main",
     "rc": 0,
     "out": "2016151040",
-    "secs": 0.7090921401977539,
+    "secs": 0.9199409484863281,
     "err": ""
    },
    {
     "side": "int",
     "rc": 0,
     "out": "2016151040",
-    "secs": 0.586496114730835,
+    "secs": 0.5745258331298828,
     "err": ""
    }
   ],
@@ -1305,24 +1305,24 @@
    "run": {
     "cell": "run",
     "runs_per_side": 36,
-    "est": 0.08418726921081543,
+    "est": 0.08695602416992188,
     "main": {
      "n": 36,
-     "mean": 0.0810378576111111,
-     "sd": 0.003762739726210239,
-     "median": 0.0797332915,
-     "min": 0.0780155,
-     "max": 0.09742566600000001,
-     "rss": 15106048
+     "mean": 0.0808400671111111,
+     "sd": 0.00464860009960407,
+     "median": 0.0793092705,
+     "min": 0.077465083,
+     "max": 0.10434425000000001,
+     "rss": 14680064
     },
     "int": {
      "n": 36,
-     "mean": 0.07905859483333336,
-     "sd": 0.0010535697554572003,
-     "median": 0.07890522850000001,
-     "min": 0.077516791,
-     "max": 0.08199337500000001,
-     "rss": 15171584
+     "mean": 0.07895953586111112,
+     "sd": 0.002035856423391649,
+     "median": 0.07814991700000001,
+     "min": 0.076484708,
+     "max": 0.08365562500000001,
+     "rss": 14712832
     },
     "out": {
      "main": "2016151040",
@@ -1469,13 +1469,13 @@
   }
  },
  "gate-hashmap-2": {
-  "node": "cluster-21",
+  "node": "cluster-96",
   "info": [
    {
-    "load": "{ 1.63 1.48 1.43 } | 12.1 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 8.2 sshd-session: HigherOrderCompany [priv]"
+    "load": "{ 1.33 2.38 2.50 } | 13.9 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 13.6 sshd-session: HigherOrderCompany [priv]"
    },
    {
-    "load_end": "{ 1.45 1.45 1.42 } | 24.1 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 7.4 /System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent"
+    "load_end": "{ 1.37 2.32 2.48 } | 12.7 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 0.3 /System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent"
    }
   ],
   "checks": [
@@ -1483,14 +1483,14 @@
     "side": "main",
     "rc": 0,
     "out": "1307803744",
-    "secs": 1.8550708293914795,
+    "secs": 2.186368942260742,
     "err": ""
    },
    {
     "side": "int",
     "rc": 0,
     "out": "1307803744",
-    "secs": 1.124351978302002,
+    "secs": 1.1607837677001953,
     "err": ""
    }
   ],
@@ -1499,24 +1499,24 @@
    "run": {
     "cell": "run",
     "runs_per_side": 6,
-    "est": 1.1413228511810303,
+    "est": 2.186368942260742,
     "main": {
      "n": 6,
-     "mean": 1.2053806113333334,
-     "sd": 0.030772408798062815,
-     "median": 1.2118817085,
-     "min": 1.152613125,
-     "max": 1.2457908340000001,
-     "rss": 15040512
+     "mean": 1.2125516181666667,
+     "sd": 0.021342145152114782,
+     "median": 1.2166297085,
+     "min": 1.171785125,
+     "max": 1.233886542,
+     "rss": 14778368
     },
     "int": {
      "n": 6,
-     "mean": 0.5958619168333334,
-     "sd": 0.02284574662066308,
-     "median": 0.6031532295,
-     "min": 0.5499507920000001,
-     "max": 0.612965375,
-     "rss": 15155200
+     "mean": 0.5889819515,
+     "sd": 0.018649613523689785,
+     "median": 0.5997450005,
+     "min": 0.563711666,
+     "max": 0.6025765000000001,
+     "rss": 14794752
     },
     "out": {
      "main": "1307803744",
@@ -1663,13 +1663,13 @@
   }
  },
  "gate-histogram-2": {
-  "node": "cluster-24",
+  "node": "cluster-97",
   "info": [
    {
-    "load": "{ 1.47 1.38 1.34 } | 14.4 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 7.7 sshd-session: HigherOrderCompany [priv]"
+    "load": "{ 1.42 1.54 1.62 } | 15.0 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 8.1 sshd-session: HigherOrderCompany [priv]"
    },
    {
-    "load_end": "{ 1.66 1.44 1.36 } | 9.8 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 7.3 /usr/libexec/airportd"
+    "load_end": "{ 1.32 1.51 1.61 } | 14.2 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 7.8 /usr/libexec/airportd"
    }
   ],
   "checks": [
@@ -1677,14 +1677,14 @@
     "side": "main",
     "rc": 0,
     "out": "122845198",
-    "secs": 2.6111209392547607,
+    "secs": 2.606110095977783,
     "err": ""
    },
    {
     "side": "int",
     "rc": 0,
     "out": "122845198",
-    "secs": 2.7646095752716064,
+    "secs": 2.5953731536865234,
     "err": ""
    }
   ],
@@ -1693,24 +1693,24 @@
    "run": {
     "cell": "run",
     "runs_per_side": 6,
-    "est": 2.7646095752716064,
+    "est": 2.606110095977783,
     "main": {
      "n": 6,
-     "mean": 1.3714755695,
-     "sd": 0.0037165926928106677,
-     "median": 1.3723693125,
-     "min": 1.365615625,
-     "max": 1.375090416,
-     "rss": 84787200
+     "mean": 1.3694323958333332,
+     "sd": 0.003446834888484093,
+     "median": 1.3708926665,
+     "min": 1.364974375,
+     "max": 1.373225042,
+     "rss": 84295680
     },
     "int": {
      "n": 6,
-     "mean": 1.5028704166666669,
-     "sd": 0.004043644825432236,
-     "median": 1.5036394585,
-     "min": 1.495216458,
-     "max": 1.5061906660000002,
-     "rss": 85704704
+     "mean": 1.3170140625,
+     "sd": 0.004346164892932618,
+     "median": 1.317110396,
+     "min": 1.310122459,
+     "max": 1.323620333,
+     "rss": 85229568
     },
     "out": {
      "main": "122845198",
@@ -1857,13 +1857,13 @@
   }
  },
  "gate-kmeans-2": {
-  "node": "cluster-27",
+  "node": "cluster-98",
   "info": [
    {
-    "load": "{ 1.34 1.44 1.41 } | 13.3 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 3.3 zsh"
+    "load": "{ 1.39 1.54 1.63 } | 10.3 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 8.6 sshd-session: HigherOrderCompany [priv]"
    },
    {
-    "load_end": "{ 1.44 1.46 1.42 } | 13.7 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 0.3 /sbin/launchd"
+    "load_end": "{ 1.37 1.53 1.62 } | 15.4 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 0.1 /System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent"
    }
   ],
   "checks": [
@@ -1871,14 +1871,14 @@
     "side": "main",
     "rc": 0,
     "out": "1616398086",
-    "secs": 1.5685958862304688,
+    "secs": 1.6533539295196533,
     "err": ""
    },
    {
     "side": "int",
     "rc": 0,
     "out": "1616398086",
-    "secs": 2.5258748531341553,
+    "secs": 2.5536952018737793,
     "err": ""
    }
   ],
@@ -1887,24 +1887,24 @@
    "run": {
     "cell": "run",
     "runs_per_side": 6,
-    "est": 2.5258748531341553,
+    "est": 2.5536952018737793,
     "main": {
      "n": 6,
-     "mean": 0.6435203403333335,
-     "sd": 0.004445605013917908,
-     "median": 0.644344104,
-     "min": 0.635061125,
-     "max": 0.6482910000000001,
-     "rss": 15433728
+     "mean": 0.6463280208333334,
+     "sd": 0.007616502458121862,
+     "median": 0.645705896,
+     "min": 0.6365456660000001,
+     "max": 0.658477667,
+     "rss": 14925824
     },
     "int": {
      "n": 6,
-     "mean": 0.6507795553333334,
-     "sd": 0.005532779032303594,
-     "median": 0.6491391245,
-     "min": 0.6442300830000001,
-     "max": 0.6584142080000001,
-     "rss": 17580032
+     "mean": 0.6557327568333333,
+     "sd": 0.006220977618844021,
+     "median": 0.65611475,
+     "min": 0.6468291660000001,
+     "max": 0.6634145840000001,
+     "rss": 16973824
     },
     "out": {
      "main": "1616398086",
@@ -2051,13 +2051,13 @@
   }
  },
  "gate-lexer-2": {
-  "node": "cluster-2a",
+  "node": "cluster-99",
   "info": [
    {
-    "load": "{ 1.33 1.33 1.34 } | 11.0 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 4.6 /usr/libexec/airportd"
+    "load": "{ 1.75 1.65 1.79 } | 11.5 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 7.8 sshd-session: HigherOrderCompany [priv]"
    },
    {
-    "load_end": "{ 1.11 1.29 1.32 } | 14.6 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 0.0 ps"
+    "load_end": "{ 1.69 1.66 1.78 } | 12.1 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 0.8 /sbin/launchd"
    }
   ],
   "checks": [
@@ -2065,14 +2065,14 @@
     "side": "main",
     "rc": 0,
     "out": "2401049475",
-    "secs": 3.244368076324463,
+    "secs": 3.4962799549102783,
     "err": ""
    },
    {
     "side": "int",
     "rc": 0,
     "out": "2401049475",
-    "secs": 1.482323408126831,
+    "secs": 1.4690961837768555,
     "err": ""
    }
   ],
@@ -2081,24 +2081,24 @@
    "run": {
     "cell": "run",
     "runs_per_side": 6,
-    "est": 3.244368076324463,
+    "est": 3.4962799549102783,
     "main": {
      "n": 6,
-     "mean": 2.648580625166667,
-     "sd": 0.043975343781533976,
-     "median": 2.6385734165,
-     "min": 2.602142667,
-     "max": 2.702230959,
-     "rss": 15302656
+     "mean": 2.5842338541666665,
+     "sd": 0.026614969848134135,
+     "median": 2.592882813,
+     "min": 2.53904075,
+     "max": 2.6090920410000003,
+     "rss": 14565376
     },
     "int": {
      "n": 6,
-     "mean": 0.6035832155,
-     "sd": 0.008181153622997558,
-     "median": 0.6055181460000001,
-     "min": 0.592475166,
-     "max": 0.6127201670000001,
-     "rss": 15990784
+     "mean": 0.6113310903333333,
+     "sd": 0.010332581969686413,
+     "median": 0.6076763545,
+     "min": 0.6006091250000001,
+     "max": 0.6257465830000001,
+     "rss": 15269888
     },
     "out": {
      "main": "2401049475",
@@ -2245,13 +2245,13 @@
   }
  },
  "gate-mandelbrot-2": {
-  "node": "cluster-2d",
+  "node": "cluster-a8",
   "info": [
    {
-    "load": "{ 1.46 1.58 1.49 } | 11.0 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 9.0 sshd-session: HigherOrderCompany [priv]"
+    "load": "{ 1.29 1.48 1.72 } | 19.2 /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python ; 13.2 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer"
    },
    {
-    "load_end": "{ 1.42 1.57 1.49 } | 11.8 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 3.5 /System/Library/PrivateFrameworks/TCC.framework/Support/tccd"
+    "load_end": "{ 1.63 1.54 1.74 } | 6.1 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 3.5 /System/Library/PrivateFrameworks/TCC.framework/Support/tccd"
    }
   ],
   "checks": [
@@ -2259,14 +2259,14 @@
     "side": "main",
     "rc": 0,
     "out": "3101455856",
-    "secs": 0.7697298526763916,
+    "secs": 0.6528236865997314,
     "err": ""
    },
    {
     "side": "int",
     "rc": 0,
     "out": "3101455856",
-    "secs": 0.669348955154419,
+    "secs": 0.6578800678253174,
     "err": ""
    }
   ],
@@ -2274,25 +2274,25 @@
   "cells": {
    "run": {
     "cell": "run",
-    "runs_per_side": 48,
-    "est": 0.06373190879821777,
+    "runs_per_side": 50,
+    "est": 0.06163978576660156,
     "main": {
-     "n": 48,
-     "mean": 0.06215516837500002,
-     "sd": 0.0022337232522644706,
-     "median": 0.061600812500000005,
-     "min": 0.060764084,
-     "max": 0.073212042,
-     "rss": 15269888
+     "n": 50,
+     "mean": 0.060271558339999996,
+     "sd": 0.0029748656723153455,
+     "median": 0.059499166500000006,
+     "min": 0.058734375000000005,
+     "max": 0.076582916,
+     "rss": 14712832
     },
     "int": {
-     "n": 48,
-     "mean": 0.059549951333333344,
-     "sd": 0.0007146516107556401,
-     "median": 0.0593305625,
-     "min": 0.058558292000000005,
-     "max": 0.062275000000000004,
-     "rss": 15597568
+     "n": 50,
+     "mean": 0.054679191740000015,
+     "sd": 0.0003764864897211636,
+     "median": 0.054570542,
+     "min": 0.054041333000000004,
+     "max": 0.055686292000000005,
+     "rss": 15007744
     },
     "out": {
      "main": "3101455856",
@@ -2439,13 +2439,13 @@
   }
  },
  "gate-merkle-2": {
-  "node": "cluster-30",
+  "node": "cluster-a9",
   "info": [
    {
-    "load": "{ 1.17 1.33 1.42 } | 40.4 /sbin/launchd ; 12.7 /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
+    "load": "{ 1.44 1.53 1.66 } | 13.0 /sbin/launchd ; 12.5 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer"
    },
    {
-    "load_end": "{ 1.75 1.45 1.46 } | 9.1 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 3.2 /System/Library/PrivateFrameworks/TCC.framework/Support/tccd"
+    "load_end": "{ 1.53 1.55 1.66 } | 11.9 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 3.1 /System/Library/PrivateFrameworks/TCC.framework/Support/tccd"
    }
   ],
   "checks": [
@@ -2453,14 +2453,14 @@
     "side": "main",
     "rc": 0,
     "out": "3104235417",
-    "secs": 0.7734830379486084,
+    "secs": 0.9448337554931641,
     "err": ""
    },
    {
     "side": "int",
     "rc": 0,
     "out": "3104235417",
-    "secs": 0.6226639747619629,
+    "secs": 0.6213269233703613,
     "err": ""
    }
   ],
@@ -2469,24 +2469,24 @@
    "run": {
     "cell": "run",
     "runs_per_side": 40,
-    "est": 0.07722282409667969,
+    "est": 0.07583284378051758,
     "main": {
      "n": 40,
-     "mean": 0.07353846977500002,
-     "sd": 0.002408841781039013,
-     "median": 0.072911375,
-     "min": 0.072185792,
-     "max": 0.085958458,
-     "rss": 15400960
+     "mean": 0.07200483642499997,
+     "sd": 0.00281200172639273,
+     "median": 0.071317271,
+     "min": 0.070487375,
+     "max": 0.08617358300000001,
+     "rss": 15040512
     },
     "int": {
      "n": 40,
-     "mean": 0.07302295522500002,
-     "sd": 0.0008147613130136131,
-     "median": 0.07280975,
-     "min": 0.071254709,
-     "max": 0.075066292,
-     "rss": 15482880
+     "mean": 0.07198262502500001,
+     "sd": 0.0006570964629271015,
+     "median": 0.07182577100000001,
+     "min": 0.071080458,
+     "max": 0.073504917,
+     "rss": 15122432
     },
     "out": {
      "main": "3104235417",
@@ -2633,13 +2633,13 @@
   }
  },
  "gate-nbody-2": {
-  "node": "cluster-33",
+  "node": "cluster-aa",
   "info": [
    {
-    "load": "{ 1.56 1.66 1.82 } | 14.3 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 7.1 sshd-session: HigherOrderCompany [priv]"
+    "load": "{ 1.74 1.70 1.73 } | 10.6 sshd-session: HigherOrderCompany [priv] ; 7.1 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer"
    },
    {
-    "load_end": "{ 1.40 1.63 1.81 } | 13.4 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 3.6 /System/Library/PrivateFrameworks/TCC.framework/Support/tccd"
+    "load_end": "{ 1.93 1.74 1.74 } | 10.7 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 3.6 /System/Library/PrivateFrameworks/TCC.framework/Support/tccd"
    }
   ],
   "checks": [
@@ -2647,14 +2647,14 @@
     "side": "main",
     "rc": 0,
     "out": "3516450380",
-    "secs": 0.6518640518188477,
+    "secs": 0.949470043182373,
     "err": ""
    },
    {
     "side": "int",
     "rc": 0,
     "out": "3516450380",
-    "secs": 0.5911481380462646,
+    "secs": 0.6178209781646729,
     "err": ""
    }
   ],
@@ -2662,25 +2662,25 @@
   "cells": {
    "run": {
     "cell": "run",
-    "runs_per_side": 52,
-    "est": 0.05962395668029785,
+    "runs_per_side": 50,
+    "est": 0.06088876724243164,
     "main": {
-     "n": 52,
-     "mean": 0.05717886532692306,
-     "sd": 0.0017666226689667284,
-     "median": 0.0568019375,
-     "min": 0.055806125000000005,
-     "max": 0.066754542,
-     "rss": 15400960
+     "n": 50,
+     "mean": 0.05802258498000001,
+     "sd": 0.0019610245891696155,
+     "median": 0.057448708,
+     "min": 0.056350000000000004,
+     "max": 0.06835725000000001,
+     "rss": 14712832
     },
     "int": {
-     "n": 52,
-     "mean": 0.05696879400000002,
-     "sd": 0.0009463448651999305,
-     "median": 0.0566135,
-     "min": 0.055587084,
-     "max": 0.058856000000000006,
-     "rss": 15417344
+     "n": 50,
+     "mean": 0.057586325040000004,
+     "sd": 0.0009233758087480418,
+     "median": 0.0572028755,
+     "min": 0.056055667,
+     "max": 0.059781084000000005,
+     "rss": 14778368
     },
     "out": {
      "main": "3516450380",
@@ -2827,13 +2827,13 @@
   }
  },
  "gate-queens-2": {
-  "node": "cluster-36",
+  "node": "cluster-ab",
   "info": [
    {
-    "load": "{ 1.34 1.53 1.58 } | 12.6 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 3.3 sshd-session: HigherOrderCompany [priv]"
+    "load": "{ 1.21 1.61 1.70 } | 13.8 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 10.6 sshd-session: HigherOrderCompany [priv]"
    },
    {
-    "load_end": "{ 1.07 1.44 1.55 } | 7.6 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 3.2 /usr/libexec/airportd"
+    "load_end": "{ 1.19 1.55 1.67 } | 12.5 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 0.0 ps"
    }
   ],
   "checks": [
@@ -2841,14 +2841,14 @@
     "side": "main",
     "rc": 0,
     "out": "2063750025",
-    "secs": 3.109997034072876,
+    "secs": 3.417448043823242,
     "err": ""
    },
    {
     "side": "int",
     "rc": 0,
     "out": "2063750025",
-    "secs": 2.4735679626464844,
+    "secs": 2.516601085662842,
     "err": ""
    }
   ],
@@ -2857,24 +2857,24 @@
    "run": {
     "cell": "run",
     "runs_per_side": 6,
-    "est": 3.109997034072876,
+    "est": 3.417448043823242,
     "main": {
      "n": 6,
-     "mean": 2.543206708,
-     "sd": 0.05004563984610039,
-     "median": 2.5318630410000003,
-     "min": 2.486136083,
-     "max": 2.620087959,
-     "rss": 15417344
+     "mean": 2.5062517293333335,
+     "sd": 0.029190517004354655,
+     "median": 2.5017437505,
+     "min": 2.474506916,
+     "max": 2.555294375,
+     "rss": 14663680
     },
     "int": {
      "n": 6,
-     "mean": 1.9648553331666667,
-     "sd": 0.02473332045295993,
-     "median": 1.9601252710000001,
-     "min": 1.9465134160000002,
-     "max": 2.013443167,
-     "rss": 15450112
+     "mean": 1.9545301665000003,
+     "sd": 0.028712661573606964,
+     "median": 1.9404995415000001,
+     "min": 1.9256862080000001,
+     "max": 1.992526625,
+     "rss": 14712832
     },
     "out": {
      "main": "2063750025",
@@ -3021,13 +3021,13 @@
   }
  },
  "gate-raytrace-2": {
-  "node": "cluster-39",
+  "node": "cluster-ac",
   "info": [
    {
-    "load": "{ 1.25 1.66 1.65 } | 15.4 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 3.1 zsh"
+    "load": "{ 1.55 1.71 1.68 } | 16.0 /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python ; 14.4 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer"
    },
    {
-    "load_end": "{ 1.19 1.63 1.64 } | 8.1 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 0.6 /bin/sh"
+    "load_end": "{ 1.55 1.70 1.68 } | 6.6 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 0.4 /System/Library/PrivateFrameworks/TCC.framework/Support/tccd"
    }
   ],
   "checks": [
@@ -3035,14 +3035,14 @@
     "side": "main",
     "rc": 0,
     "out": "1924309504",
-    "secs": 0.8561139106750488,
+    "secs": 1.1757349967956543,
     "err": ""
    },
    {
     "side": "int",
     "rc": 0,
     "out": "1924309504",
-    "secs": 0.8328859806060791,
+    "secs": 0.8585920333862305,
     "err": ""
    }
   ],
@@ -3051,24 +3051,24 @@
    "run": {
     "cell": "run",
     "runs_per_side": 12,
-    "est": 0.2908060550689697,
+    "est": 0.2969071865081787,
     "main": {
      "n": 12,
-     "mean": 0.27514827425000005,
-     "sd": 0.006098848705176263,
-     "median": 0.27521062500000004,
-     "min": 0.26654475,
-     "max": 0.28463825000000004,
-     "rss": 15286272
+     "mean": 0.27992693733333335,
+     "sd": 0.010891801633786837,
+     "median": 0.27951762450000006,
+     "min": 0.267393833,
+     "max": 0.30954237500000004,
+     "rss": 14745600
     },
     "int": {
      "n": 12,
-     "mean": 0.278308955,
-     "sd": 0.007881345905534238,
-     "median": 0.27887189600000006,
-     "min": 0.26402200000000003,
-     "max": 0.288992375,
-     "rss": 15319040
+     "mean": 0.2853644375,
+     "sd": 0.005932613331317043,
+     "median": 0.285535354,
+     "min": 0.274573375,
+     "max": 0.29336083300000004,
+     "rss": 14778368
     },
     "out": {
      "main": "1924309504",
@@ -3215,13 +3215,13 @@
   }
  },
  "gate-symreg-2": {
-  "node": "cluster-3c",
+  "node": "cluster-ad",
   "info": [
    {
-    "load": "{ 1.65 1.81 1.68 } | 14.6 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 10.8 /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
+    "load": "{ 1.36 1.57 1.68 } | 11.4 /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python ; 10.7 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer"
    },
    {
-    "load_end": "{ 1.73 1.82 1.69 } | 12.2 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 0.1 /usr/libexec/AirPlayXPCHelper"
+    "load_end": "{ 1.42 1.58 1.68 } | 11.0 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 0.1 /System/Library/PrivateFrameworks/TCC.framework/Support/tccd"
    }
   ],
   "checks": [
@@ -3229,14 +3229,14 @@
     "side": "main",
     "rc": 0,
     "out": "2383953211",
-    "secs": 1.2866482734680176,
+    "secs": 1.59889817237854,
     "err": ""
    },
    {
     "side": "int",
     "rc": 0,
     "out": "2383953211",
-    "secs": 1.3119442462921143,
+    "secs": 1.2969563007354736,
     "err": ""
    }
   ],
@@ -3245,24 +3245,24 @@
    "run": {
     "cell": "run",
     "runs_per_side": 6,
-    "est": 0.6057548522949219,
+    "est": 0.6012229919433594,
     "main": {
      "n": 6,
-     "mean": 0.5986322918333334,
-     "sd": 0.004274505592638117,
-     "median": 0.598824188,
-     "min": 0.5930722500000001,
-     "max": 0.6043157920000001,
-     "rss": 15384576
+     "mean": 0.6025390485000001,
+     "sd": 0.011770592712245105,
+     "median": 0.601990125,
+     "min": 0.590536083,
+     "max": 0.624020833,
+     "rss": 14876672
     },
     "int": {
      "n": 6,
-     "mean": 0.592298257,
-     "sd": 0.003351952083324774,
-     "median": 0.5933277915,
-     "min": 0.586305333,
-     "max": 0.595880917,
-     "rss": 15925248
+     "mean": 0.5916828608333334,
+     "sd": 0.00627165933076444,
+     "median": 0.5904515415,
+     "min": 0.584760291,
+     "max": 0.603598333,
+     "rss": 15335424
     },
     "out": {
      "main": "2383953211",
@@ -3409,13 +3409,13 @@
   }
  },
  "gate-terrain-2": {
-  "node": "cluster-3f",
+  "node": "cluster-ae",
   "info": [
    {
-    "load": "{ 1.42 1.64 1.68 } | 14.4 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 3.7 zsh"
+    "load": "{ 1.69 1.68 1.72 } | 14.1 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 8.6 sshd-session: HigherOrderCompany [priv]"
    },
    {
-    "load_end": "{ 1.85 1.72 1.71 } | 13.3 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 4.9 /sbin/launchd"
+    "load_end": "{ 1.82 1.71 1.73 } | 12.8 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 0.4 /System/Library/PrivateFrameworks/TCC.framework/Support/tccd"
    }
   ],
   "checks": [
@@ -3423,14 +3423,14 @@
     "side": "main",
     "rc": 0,
     "out": "2572468224",
-    "secs": 0.8591790199279785,
+    "secs": 1.280592918395996,
     "err": ""
    },
    {
     "side": "int",
     "rc": 0,
     "out": "2572468224",
-    "secs": 0.9070909023284912,
+    "secs": 0.9046649932861328,
     "err": ""
    }
   ],
@@ -3438,25 +3438,25 @@
   "cells": {
    "run": {
     "cell": "run",
-    "runs_per_side": 12,
-    "est": 0.29673218727111816,
+    "runs_per_side": 10,
+    "est": 0.30353689193725586,
     "main": {
-     "n": 12,
-     "mean": 0.2904291841666667,
-     "sd": 0.031708290444584515,
-     "median": 0.30460060450000004,
-     "min": 0.2250445,
-     "max": 0.31509358400000004,
-     "rss": 15122432
+     "n": 10,
+     "mean": 0.29200269160000003,
+     "sd": 0.03317338714961933,
+     "median": 0.305151333,
+     "min": 0.22762737500000002,
+     "max": 0.31475566600000005,
+     "rss": 14712832
     },
     "int": {
-     "n": 12,
-     "mean": 0.2948029755,
-     "sd": 0.03449460202649936,
-     "median": 0.31191697900000004,
-     "min": 0.225659625,
-     "max": 0.320309958,
-     "rss": 15466496
+     "n": 10,
+     "mean": 0.31066740000000004,
+     "sd": 0.01433851801929352,
+     "median": 0.3143065625,
+     "min": 0.27690333300000003,
+     "max": 0.32931345900000003,
+     "rss": 14974976
     },
     "out": {
      "main": "2572468224",
@@ -3603,13 +3603,13 @@
   }
  },
  "gate-tree-bitonic-2": {
-  "node": "cluster-42",
+  "node": "cluster-af",
   "info": [
    {
-    "load": "{ 1.35 1.58 1.55 } | 13.7 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 7.7 /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
+    "load": "{ 1.39 1.46 1.52 } | 14.2 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 11.5 /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
    },
    {
-    "load_end": "{ 1.18 1.51 1.53 } | 9.0 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 0.0 ps"
+    "load_end": "{ 1.29 1.44 1.50 } | 12.7 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 0.1 /usr/libexec/logd"
    }
   ],
   "checks": [
@@ -3617,14 +3617,14 @@
     "side": "main",
     "rc": 0,
     "out": "3787129428",
-    "secs": 2.2654037475585938,
+    "secs": 2.665696144104004,
     "err": ""
    },
    {
     "side": "int",
     "rc": 0,
     "out": "3787129428",
-    "secs": 2.4476518630981445,
+    "secs": 2.4892101287841797,
     "err": ""
    }
   ],
@@ -3633,24 +3633,24 @@
    "run": {
     "cell": "run",
     "runs_per_side": 6,
-    "est": 2.4476518630981445,
+    "est": 2.665696144104004,
     "main": {
      "n": 6,
-     "mean": 1.6864124448333335,
-     "sd": 0.08271563490006383,
-     "median": 1.685575292,
-     "min": 1.565146667,
-     "max": 1.811788417,
-     "rss": 15368192
+     "mean": 1.6886626318333333,
+     "sd": 0.09191625668050282,
+     "median": 1.701981354,
+     "min": 1.523698583,
+     "max": 1.779771958,
+     "rss": 14811136
     },
     "int": {
      "n": 6,
-     "mean": 1.7220484791666666,
-     "sd": 0.1028122830994482,
-     "median": 1.680155083,
-     "min": 1.6357343750000002,
-     "max": 1.906451584,
-     "rss": 15908864
+     "mean": 1.7551323331666666,
+     "sd": 0.05067770680662495,
+     "median": 1.7671366455,
+     "min": 1.692499833,
+     "max": 1.821401708,
+     "rss": 15220736
     },
     "out": {
      "main": "3787129428",
@@ -3797,13 +3797,13 @@
   }
  },
  "gate-tree-matmul-2": {
-  "node": "cluster-46",
+  "node": "cluster-b0",
   "info": [
    {
-    "load": "{ 1.39 1.70 1.65 } | 15.1 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 2.9 zsh"
+    "load": "{ 1.11 1.36 1.55 } | 13.6 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 11.5 sshd-session: HigherOrderCompany [priv]"
    },
    {
-    "load_end": "{ 1.43 1.69 1.65 } | 12.4 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 0.0 ps"
+    "load_end": "{ 1.07 1.34 1.54 } | 12.5 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 0.2 /System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent"
    }
   ],
   "checks": [
@@ -3811,14 +3811,14 @@
     "side": "main",
     "rc": 0,
     "out": "3797651056",
-    "secs": 1.2685601711273193,
+    "secs": 2.2128262519836426,
     "err": ""
    },
    {
     "side": "int",
     "rc": 0,
     "out": "3797651056",
-    "secs": 1.9740889072418213,
+    "secs": 1.946498155593872,
     "err": ""
    }
   ],
@@ -3827,24 +3827,24 @@
    "run": {
     "cell": "run",
     "runs_per_side": 6,
-    "est": 0.9140751361846924,
+    "est": 2.2128262519836426,
     "main": {
      "n": 6,
-     "mean": 0.8536863263333334,
-     "sd": 0.06011481969837531,
-     "median": 0.8812270835,
-     "min": 0.737912333,
-     "max": 0.898858417,
-     "rss": 15515648
+     "mean": 0.9233366876666667,
+     "sd": 0.02944674713400967,
+     "median": 0.9107449380000001,
+     "min": 0.9027897500000001,
+     "max": 0.980546875,
+     "rss": 15024128
     },
     "int": {
      "n": 6,
-     "mean": 0.7741509791666666,
-     "sd": 0.014152877121021423,
-     "median": 0.77259275,
-     "min": 0.75965875,
-     "max": 0.791578334,
-     "rss": 16547840
+     "mean": 0.7641722985000001,
+     "sd": 0.018253787220981383,
+     "median": 0.764083229,
+     "min": 0.7384385830000001,
+     "max": 0.7838918330000001,
+     "rss": 16171008
     },
     "out": {
      "main": "3797651056",
@@ -3991,13 +3991,13 @@
   }
  },
  "gate-tree-radix-2": {
-  "node": "cluster-49",
+  "node": "cluster-b1",
   "info": [
    {
-    "load": "{ 1.65 1.62 1.57 } | 13.5 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 3.6 zsh"
+    "load": "{ 1.73 1.56 1.66 } | 18.7 /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python ; 11.8 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer"
    },
    {
-    "load_end": "{ 1.50 1.59 1.56 } | 10.1 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 0.1 /usr/libexec/logd"
+    "load_end": "{ 1.65 1.55 1.65 } | 13.6 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer ; 0.0 ps"
    }
   ],
   "checks": [
@@ -4005,14 +4005,14 @@
     "side": "main",
     "rc": 0,
     "out": "1998173798",
-    "secs": 1.5088539123535156,
+    "secs": 2.1615381240844727,
     "err": ""
    },
    {
     "side": "int",
     "rc": 0,
     "out": "1998173798",
-    "secs": 1.828193187713623,
+    "secs": 1.8448097705841064,
     "err": ""
    }
   ],
@@ -4021,24 +4021,24 @@
    "run": {
     "cell": "run",
     "runs_per_side": 6,
-    "est": 1.1398367881774902,
+    "est": 2.1615381240844727,
     "main": {
      "n": 6,
-     "mean": 1.153988354166667,
-     "sd": 0.008073752755857472,
-     "median": 1.1506214584999999,
-     "min": 1.146481833,
-     "max": 1.1678443330000001,
-     "rss": 15400960
+     "mean": 1.1487088541666666,
+     "sd": 0.012493430958614616,
+     "median": 1.150262958,
+     "min": 1.132797625,
+     "max": 1.16244075,
+     "rss": 14761984
     },
     "int": {
      "n": 6,
-     "mean": 0.9365464651666667,
-     "sd": 0.006112237072842931,
-     "median": 0.9372066455000001,
-     "min": 0.9261964170000001,
-     "max": 0.944126208,
-     "rss": 16220160
+     "mean": 0.9545752363333334,
+     "sd": 0.017943463638248558,
+     "median": 0.9489281255,
+     "min": 0.937491583,
+     "max": 0.982035792,
+     "rss": 15499264
     },
     "out": {
      "main": "1998173798",

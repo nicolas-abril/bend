@@ -1,6 +1,6 @@
 # opt/integration vs main
 
-[`opt/integration`](https://github.com/nicolas-abril/bend/tree/opt/integration) (`e5873c28`) is bendlang/bend `main` (`21512514`) plus the optimisation drafts listed under [Changes](#changes). Both commits are pinned: later commits on either branch are not measured here. Measured on 2026-12-16 on the cluster's M4 Mac minis with hyperfine, both builds of each benchmark on the same machine. Every output is identical to main's.
+[`opt/integration`](https://github.com/nicolas-abril/bend/tree/opt/integration) (`e5873c28`) is bendlang/bend `main` (`21512514`) plus the optimisation drafts listed under [Changes](#changes). Both commits are pinned: later commits on either branch are not measured here, except the perf gate's GPU cells, re-measured at `fa80db7a` (#87 and #6's fix) with both builds again on one machine. Measured on 2026-12-16 on the cluster's M4 Mac minis with hyperfine, both builds of each benchmark on the same machine. Every output is identical to main's.
 
 | | integration / main |
 |---|---:|
@@ -42,7 +42,8 @@ The 356 programs of [bend-benchmarks](https://github.com/nicolas-abril/bend-benc
 | all without § | 335 | 20 | 0.687 | 0.706 | 1.446 | 1.817 | 1.285 | 0.973 |
 
 Slower than main at one thread by over 3%: tacle/st (1.039), tacle/jfdctint (1.035), calx/text (1.034). In a 16-position placement sweep their medians are 1.040, 1.035 and 1.037. operf-micro/lens is 1.030 in the table and 1.032 in the sweep. None passes 5%. Other losses:
-- Perf gate: histogram on the GPU, 1.10 (1.09 on three more nodes): about 6 points come from #6 and 2 from #84. tree-bitonic at 16 threads, 1.06, is 1.03 in the sweep (0.99 to 1.05 over the positions).
+- Perf gate, GPU (re-measured at `fa80db7a`): tree-bitonic 1.04 (1.02 on three more nodes) and terrain 1.03 (1.02 on six). raytrace is 1.02 here and 1.04 on four more nodes, 3 points of it from #87. histogram, 1.10 before #87 and #6's fix, is 0.96.
+- Perf gate, CPU: tree-bitonic at 16 threads, 1.06, is 1.03 in the sweep (0.99 to 1.05 over the positions).
 - Checker benches, 1.01 to 1.09: #80's lazily parsed Base adds 5 to 7 points on defs_12800 and generics_3200 and about 2 on proofs_3200, #70 about 4 on compute_1600, #4 about 2 on generics_3200.
 - Emit: #85 walks the body of every Base def, which undoes #80: gameoflife's emit is 1.27 before #85 and 1.62 after. #76 adds 0.4 to kmeans's (2.16).
 - clang on tar: 1.91, of which 0.36 is #53's change of 2026-12-16 to the growth cap.
@@ -76,45 +77,45 @@ Perf gate cells (`gates/perf.ts`: its build and flags; COMPILER is `bend main.be
 
 | bench | compiler main | compiler int | × | SEQ-CPU main | SEQ-CPU int | × | PAR-CPU main | PAR-CPU int | × | PAR-GPU main | PAR-GPU int | × |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| bfs | 583 ms ± 6.3 ms | 633 ms ± 5.5 ms | 1.087 | 3.47 s ± 997 µs | 3.44 s ± 922 µs | 0.991 | 487 ms ± 1.3 ms | 477 ms ± 1.2 ms | 0.977 | 918 ms ± 29.6 ms | 885 ms ± 34.7 ms | 0.992 |
-| editdist | 627 ms ± 5.4 ms | 651 ms ± 3.7 ms | 1.034 | 2.38 s ± 3.5 ms | 1.89 s ± 137 µs | 0.793 | 436 ms ± 1.4 ms | 277 ms ± 811 µs | 0.635 | 505 ms ± 23.0 ms | 497 ms ± 23.6 ms | 0.983 |
-| gameoflife | 596 ms ± 3.2 ms | 672 ms ± 3.7 ms | 1.130 | 7.20 s ± 50.0 ms | 5.21 s ± 6.2 ms | 0.727 | 1.17 s ± 12.2 ms | 896 ms ± 1.1 ms | 0.771 | 81.0 ms ± 3.8 ms | 79.1 ms ± 1.1 ms | 0.990 |
-| hashmap | 623 ms ± 16.5 ms | 648 ms ± 10.4 ms | 1.052 | 2.18 s ± 6.1 ms | 949 ms ± 10.3 ms | 0.434 | 354 ms ± 1.6 ms | 161 ms ± 1.8 ms | 0.452 | 1.21 s ± 30.8 ms | 596 ms ± 22.8 ms | 0.498 |
-| histogram | 1.04 s ± 14.8 ms | 790 ms ± 5.5 ms | 0.761 | 1.47 s ± 3.7 ms | 1.19 s ± 4.5 ms | 0.807 | 312 ms ± 2.5 ms | 279 ms ± 3.0 ms | 0.899 | 1.37 s ± 3.7 ms | 1.50 s ± 4.0 ms | 1.096 |
-| kmeans | 790 ms ± 6.2 ms | 752 ms ± 4.6 ms | 0.952 | 3.87 s ± 26.8 ms | 3.95 s ± 10.3 ms | 1.022 | 781 ms ± 4.0 ms | 777 ms ± 4.0 ms | 0.995 | 644 ms ± 4.4 ms | 651 ms ± 5.5 ms | 1.007 |
-| lexer | 633 ms ± 10.8 ms | 670 ms ± 8.2 ms | 1.056 | 1.99 s ± 45.6 ms | 1.56 s ± 3.6 ms | 0.787 | 348 ms ± 2.3 ms | 265 ms ± 3.5 ms | 0.760 | 2.65 s ± 44.0 ms | 604 ms ± 8.2 ms | 0.229 |
-| mandelbrot | 649 ms ± 3.1 ms | 677 ms ± 5.4 ms | 1.040 | 4.43 s ± 515 µs | 2.54 s ± 2.8 ms | 0.573 | 659 ms ± 1.6 ms | 381 ms ± 726 µs | 0.578 | 62.2 ms ± 2.2 ms | 59.5 ms ± 715 µs | 0.963 |
-| merkle | 677 ms ± 4.3 ms | 669 ms ± 4.0 ms | 0.990 | 4.19 s ± 33.5 ms | 4.16 s ± 582 µs | 0.998 | 752 ms ± 1.5 ms | 747 ms ± 1.7 ms | 0.993 | 73.5 ms ± 2.4 ms | 73.0 ms ± 815 µs | 0.999 |
-| nbody | 677 ms ± 6.7 ms | 705 ms ± 8.8 ms | 1.035 | 4.83 s ± 31.0 ms | 4.81 s ± 1.9 ms | 0.998 | 709 ms ± 1.5 ms | 704 ms ± 1.0 ms | 0.991 | 57.2 ms ± 1.8 ms | 57.0 ms ± 946 µs | 0.997 |
-| queens | 528 ms ± 5.7 ms | 647 ms ± 4.1 ms | 1.226 | 5.05 s ± 44.3 ms | 3.70 s ± 5.8 ms | 0.732 | 786 ms ± 6.7 ms | 546 ms ± 1.4 ms | 0.696 | 2.54 s ± 50.0 ms | 1.96 s ± 24.7 ms | 0.774 |
-| raytrace | 677 ms ± 6.8 ms | 678 ms ± 5.5 ms | 1.000 | 4.16 s ± 3.0 ms | 4.25 s ± 781 µs | 1.021 | 702 ms ± 4.0 ms | 709 ms ± 1.7 ms | 1.012 | 275 ms ± 6.1 ms | 278 ms ± 7.9 ms | 1.013 |
-| symreg | 746 ms ± 10.1 ms | 673 ms ± 11.6 ms | 0.899 | 2.73 s ± 2.2 ms | 1.76 s ± 16.5 ms | 0.644 | 448 ms ± 1.1 ms | 291 ms ± 2.9 ms | 0.649 | 599 ms ± 4.3 ms | 592 ms ± 3.4 ms | 0.991 |
-| terrain | 622 ms ± 8.2 ms | 689 ms ± 4.3 ms | 1.104 | 2.00 s ± 11.0 ms | 1.96 s ± 1.7 ms | 0.979 | 330 ms ± 774 µs | 319 ms ± 645 µs | 0.968 | 290 ms ± 31.7 ms | 295 ms ± 34.5 ms | 1.024 |
-| tree-bitonic | 677 ms ± 15.1 ms | 634 ms ± 15.7 ms | 0.930 | 4.83 s ± 31.5 ms | 4.83 s ± 18.0 ms | 0.998 | 1.14 s ± 32.0 ms | 1.21 s ± 34.0 ms | 1.057 | 1.69 s ± 82.7 ms | 1.72 s ± 103 ms | 0.997 |
-| tree-matmul | 1.05 s ± 7.0 ms | 717 ms ± 6.2 ms | 0.685 | 1.96 s ± 14.1 ms | 1.41 s ± 43.9 ms | 0.707 | 380 ms ± 1.9 ms | 274 ms ± 1.5 ms | 0.719 | 854 ms ± 60.1 ms | 774 ms ± 14.2 ms | 0.877 |
-| tree-radix | 716 ms ± 6.4 ms | 692 ms ± 4.7 ms | 0.967 | 3.56 s ± 4.8 ms | 3.35 s ± 7.4 ms | 0.941 | 641 ms ± 4.0 ms | 591 ms ± 1.7 ms | 0.924 | 1.15 s ± 8.1 ms | 937 ms ± 6.1 ms | 0.815 |
-| geomean | | | 0.988 | | | 0.812 | | | 0.807 | | | 0.852 |
+| bfs | 583 ms ± 6.3 ms | 633 ms ± 5.5 ms | 1.087 | 3.47 s ± 997 µs | 3.44 s ± 922 µs | 0.991 | 487 ms ± 1.3 ms | 477 ms ± 1.2 ms | 0.977 | 949 ms ± 9.5 ms | 929 ms ± 40.4 ms | 0.984 |
+| editdist | 627 ms ± 5.4 ms | 651 ms ± 3.7 ms | 1.034 | 2.38 s ± 3.5 ms | 1.89 s ± 137 µs | 0.793 | 436 ms ± 1.4 ms | 277 ms ± 811 µs | 0.635 | 508 ms ± 13.8 ms | 500 ms ± 26.6 ms | 0.997 |
+| gameoflife | 596 ms ± 3.2 ms | 672 ms ± 3.7 ms | 1.130 | 7.20 s ± 50.0 ms | 5.21 s ± 6.2 ms | 0.727 | 1.17 s ± 12.2 ms | 896 ms ± 1.1 ms | 0.771 | 80.8 ms ± 4.6 ms | 79.0 ms ± 2.0 ms | 0.985 |
+| hashmap | 623 ms ± 16.5 ms | 648 ms ± 10.4 ms | 1.052 | 2.18 s ± 6.1 ms | 949 ms ± 10.3 ms | 0.434 | 354 ms ± 1.6 ms | 161 ms ± 1.8 ms | 0.452 | 1.21 s ± 21.3 ms | 589 ms ± 18.6 ms | 0.493 |
+| histogram | 1.04 s ± 14.8 ms | 790 ms ± 5.5 ms | 0.761 | 1.47 s ± 3.7 ms | 1.19 s ± 4.5 ms | 0.807 | 312 ms ± 2.5 ms | 279 ms ± 3.0 ms | 0.899 | 1.37 s ± 3.4 ms | 1.32 s ± 4.3 ms | 0.961 |
+| kmeans | 790 ms ± 6.2 ms | 752 ms ± 4.6 ms | 0.952 | 3.87 s ± 26.8 ms | 3.95 s ± 10.3 ms | 1.022 | 781 ms ± 4.0 ms | 777 ms ± 4.0 ms | 0.995 | 646 ms ± 7.6 ms | 656 ms ± 6.2 ms | 1.016 |
+| lexer | 633 ms ± 10.8 ms | 670 ms ± 8.2 ms | 1.056 | 1.99 s ± 45.6 ms | 1.56 s ± 3.6 ms | 0.787 | 348 ms ± 2.3 ms | 265 ms ± 3.5 ms | 0.760 | 2.58 s ± 26.6 ms | 611 ms ± 10.3 ms | 0.234 |
+| mandelbrot | 649 ms ± 3.1 ms | 677 ms ± 5.4 ms | 1.040 | 4.43 s ± 515 µs | 2.54 s ± 2.8 ms | 0.573 | 659 ms ± 1.6 ms | 381 ms ± 726 µs | 0.578 | 60.3 ms ± 3.0 ms | 54.7 ms ± 376 µs | 0.917 |
+| merkle | 677 ms ± 4.3 ms | 669 ms ± 4.0 ms | 0.990 | 4.19 s ± 33.5 ms | 4.16 s ± 582 µs | 0.998 | 752 ms ± 1.5 ms | 747 ms ± 1.7 ms | 0.993 | 72.0 ms ± 2.8 ms | 72.0 ms ± 657 µs | 1.007 |
+| nbody | 677 ms ± 6.7 ms | 705 ms ± 8.8 ms | 1.035 | 4.83 s ± 31.0 ms | 4.81 s ± 1.9 ms | 0.998 | 709 ms ± 1.5 ms | 704 ms ± 1.0 ms | 0.991 | 58.0 ms ± 2.0 ms | 57.6 ms ± 923 µs | 0.996 |
+| queens | 528 ms ± 5.7 ms | 647 ms ± 4.1 ms | 1.226 | 5.05 s ± 44.3 ms | 3.70 s ± 5.8 ms | 0.732 | 786 ms ± 6.7 ms | 546 ms ± 1.4 ms | 0.696 | 2.51 s ± 29.2 ms | 1.95 s ± 28.7 ms | 0.776 |
+| raytrace | 677 ms ± 6.8 ms | 678 ms ± 5.5 ms | 1.000 | 4.16 s ± 3.0 ms | 4.25 s ± 781 µs | 1.021 | 702 ms ± 4.0 ms | 709 ms ± 1.7 ms | 1.012 | 280 ms ± 10.9 ms | 285 ms ± 5.9 ms | 1.022 |
+| symreg | 746 ms ± 10.1 ms | 673 ms ± 11.6 ms | 0.899 | 2.73 s ± 2.2 ms | 1.76 s ± 16.5 ms | 0.644 | 448 ms ± 1.1 ms | 291 ms ± 2.9 ms | 0.649 | 603 ms ± 11.8 ms | 592 ms ± 6.3 ms | 0.981 |
+| terrain | 622 ms ± 8.2 ms | 689 ms ± 4.3 ms | 1.104 | 2.00 s ± 11.0 ms | 1.96 s ± 1.7 ms | 0.979 | 330 ms ± 774 µs | 319 ms ± 645 µs | 0.968 | 292 ms ± 33.2 ms | 311 ms ± 14.3 ms | 1.030 |
+| tree-bitonic | 677 ms ± 15.1 ms | 634 ms ± 15.7 ms | 0.930 | 4.83 s ± 31.5 ms | 4.83 s ± 18.0 ms | 0.998 | 1.14 s ± 32.0 ms | 1.21 s ± 34.0 ms | 1.057 | 1.69 s ± 91.9 ms | 1.76 s ± 50.7 ms | 1.038 |
+| tree-matmul | 1.05 s ± 7.0 ms | 717 ms ± 6.2 ms | 0.685 | 1.96 s ± 14.1 ms | 1.41 s ± 43.9 ms | 0.707 | 380 ms ± 1.9 ms | 274 ms ± 1.5 ms | 0.719 | 923 ms ± 29.4 ms | 764 ms ± 18.3 ms | 0.839 |
+| tree-radix | 716 ms ± 6.4 ms | 692 ms ± 4.7 ms | 0.967 | 3.56 s ± 4.8 ms | 3.35 s ± 7.4 ms | 0.941 | 641 ms ± 4.0 ms | 591 ms ± 1.7 ms | 0.924 | 1.15 s ± 12.5 ms | 955 ms ± 17.9 ms | 0.825 |
+| geomean | | | 0.988 | | | 0.812 | | | 0.807 | | | 0.845 |
 
 | bench | SEQ-CPU main | SEQ-CPU int | × | PAR-CPU main | PAR-CPU int | × | PAR-GPU main | PAR-GPU int | × | output (both) | nodes |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
-| bfs | 1.6 MB | 1.7 MB | 1.029 | 2.3 MB | 2.7 MB | 1.141 | 14.5 MB | 14.7 MB | 1.013 | 651176970 | 15,16,18 |
-| editdist | 1.6 MB | 1.7 MB | 1.010 | 2.7 MB | 3.0 MB | 1.121 | 14.4 MB | 14.6 MB | 1.014 | 2229810577 | 19,0e,1b |
-| gameoflife | 1.7 MB | 1.7 MB | 1.000 | 2.2 MB | 2.6 MB | 1.147 | 14.4 MB | 14.5 MB | 1.004 | 2016151040 | 1c,1d,1e |
-| hashmap | 2.0 MB | 1.9 MB | 0.961 | 8.6 MB | 6.9 MB | 0.803 | 14.3 MB | 14.5 MB | 1.008 | 1307803744 | 1f,20,21 |
-| histogram | 67.8 MB | 67.8 MB | 1.000 | 74.8 MB | 75.1 MB | 1.004 | 80.9 MB | 81.7 MB | 1.011 | 122845198 | 22,23,24 |
-| kmeans | 9.3 MB | 7.9 MB | 0.857 | 11.1 MB | 10.5 MB | 0.938 | 14.7 MB | 16.8 MB | 1.139 | 1616398086 | 25,26,27 |
-| lexer | 1.6 MB | 1.7 MB | 1.048 | 2.6 MB | 3.4 MB | 1.313 | 14.6 MB | 15.2 MB | 1.045 | 2401049475 | 28,29,2a |
-| mandelbrot | 1.8 MB | 1.8 MB | 1.009 | 2.5 MB | 3.0 MB | 1.234 | 14.6 MB | 14.9 MB | 1.021 | 3101455856 | 2b,2c,2d |
-| merkle | 130 MB | 130 MB | 1.000 | 130 MB | 131 MB | 1.004 | 14.7 MB | 14.8 MB | 1.005 | 3104235417 | 2e,2f,30 |
-| nbody | 1.7 MB | 1.8 MB | 1.018 | 2.3 MB | 2.8 MB | 1.223 | 14.7 MB | 14.7 MB | 1.001 | 3516450380 | 31,32,33 |
-| queens | 1.6 MB | 1.6 MB | 1.000 | 2.2 MB | 2.8 MB | 1.264 | 14.7 MB | 14.7 MB | 1.002 | 2063750025 | 34,35,36 |
-| raytrace | 1.6 MB | 1.7 MB | 1.010 | 2.2 MB | 2.5 MB | 1.141 | 14.6 MB | 14.6 MB | 1.002 | 1924309504 | 37,38,39 |
-| symreg | 1.6 MB | 1.7 MB | 1.010 | 2.6 MB | 2.9 MB | 1.120 | 14.7 MB | 15.2 MB | 1.035 | 2383953211 | 3a,3b,3c |
-| terrain | 1.7 MB | 1.7 MB | 0.991 | 3.0 MB | 3.3 MB | 1.106 | 14.4 MB | 14.8 MB | 1.023 | 2572468224 | 3d,3e,3f |
-| tree-bitonic | 132 MB | 132 MB | 1.000 | 142 MB | 142 MB | 0.995 | 14.7 MB | 15.2 MB | 1.035 | 3787129428 | 40,41,42 |
-| tree-matmul | 2.4 MB | 2.4 MB | 0.994 | 14.5 MB | 15.3 MB | 1.052 | 14.8 MB | 15.8 MB | 1.067 | 3797651056 | 43,45,46 |
-| tree-radix | 651 MB | 651 MB | 1.000 | 656 MB | 657 MB | 1.001 | 14.7 MB | 15.5 MB | 1.053 | 1998173798 | 47,48,49 |
-| geomean | | | 0.995 | | | 1.087 | | | 1.028 | | |
+| bfs | 1.6 MB | 1.7 MB | 1.029 | 2.3 MB | 2.7 MB | 1.141 | 14.0 MB | 14.2 MB | 1.015 | 651176970 | 15,16,92 |
+| editdist | 1.6 MB | 1.7 MB | 1.010 | 2.7 MB | 3.0 MB | 1.121 | 13.9 MB | 14.1 MB | 1.013 | 2229810577 | 19,0e,93 |
+| gameoflife | 1.7 MB | 1.7 MB | 1.000 | 2.2 MB | 2.6 MB | 1.147 | 14.0 MB | 14.0 MB | 1.002 | 2016151040 | 1c,1d,94 |
+| hashmap | 2.0 MB | 1.9 MB | 0.961 | 8.6 MB | 6.9 MB | 0.803 | 14.1 MB | 14.1 MB | 1.001 | 1307803744 | 1f,20,96 |
+| histogram | 67.8 MB | 67.8 MB | 1.000 | 74.8 MB | 75.1 MB | 1.004 | 80.4 MB | 81.3 MB | 1.011 | 122845198 | 22,23,97 |
+| kmeans | 9.3 MB | 7.9 MB | 0.857 | 11.1 MB | 10.5 MB | 0.938 | 14.2 MB | 16.2 MB | 1.137 | 1616398086 | 25,26,98 |
+| lexer | 1.6 MB | 1.7 MB | 1.048 | 2.6 MB | 3.4 MB | 1.313 | 13.9 MB | 14.6 MB | 1.048 | 2401049475 | 28,29,99 |
+| mandelbrot | 1.8 MB | 1.8 MB | 1.009 | 2.5 MB | 3.0 MB | 1.234 | 14.0 MB | 14.3 MB | 1.020 | 3101455856 | 2b,2c,a8 |
+| merkle | 130 MB | 130 MB | 1.000 | 130 MB | 131 MB | 1.004 | 14.3 MB | 14.4 MB | 1.005 | 3104235417 | 2e,2f,a9 |
+| nbody | 1.7 MB | 1.8 MB | 1.018 | 2.3 MB | 2.8 MB | 1.223 | 14.0 MB | 14.1 MB | 1.004 | 3516450380 | 31,32,aa |
+| queens | 1.6 MB | 1.6 MB | 1.000 | 2.2 MB | 2.8 MB | 1.264 | 14.0 MB | 14.0 MB | 1.003 | 2063750025 | 34,35,ab |
+| raytrace | 1.6 MB | 1.7 MB | 1.010 | 2.2 MB | 2.5 MB | 1.141 | 14.1 MB | 14.1 MB | 1.002 | 1924309504 | 37,38,ac |
+| symreg | 1.6 MB | 1.7 MB | 1.010 | 2.6 MB | 2.9 MB | 1.120 | 14.2 MB | 14.6 MB | 1.031 | 2383953211 | 3a,3b,ad |
+| terrain | 1.7 MB | 1.7 MB | 0.991 | 3.0 MB | 3.3 MB | 1.106 | 14.0 MB | 14.3 MB | 1.018 | 2572468224 | 3d,3e,ae |
+| tree-bitonic | 132 MB | 132 MB | 1.000 | 142 MB | 142 MB | 0.995 | 14.1 MB | 14.5 MB | 1.028 | 3787129428 | 40,41,af |
+| tree-matmul | 2.4 MB | 2.4 MB | 0.994 | 14.5 MB | 15.3 MB | 1.052 | 14.3 MB | 15.4 MB | 1.076 | 3797651056 | 43,45,b0 |
+| tree-radix | 651 MB | 651 MB | 1.000 | 656 MB | 657 MB | 1.001 | 14.1 MB | 14.8 MB | 1.050 | 1998173798 | 47,48,b1 |
+| geomean | | | 0.995 | | | 1.087 | | | 1.027 | | |
 
 Checker benches (`bench/checker`):
 
@@ -674,7 +675,8 @@ Every open fork PR in `opt/integration`, by area. Each is on `main` unless marke
 - [#43](https://github.com/nicolas-abril/bend/pull/43) a grow defers a forking def's leaf loop instead of running it whole (merged into `opt/integration`; no main-based PR).
 - [#44](https://github.com/nicolas-abril/bend/pull/44) adaptive yield budget for idle pool workers.
 - [#65](https://github.com/nicolas-abril/bend/pull/65) the IO wake pipe opens with the first IO helper, not at startup (replaces #46, whose other parts went to #16 and #34).
-- [#6](https://github.com/nicolas-abril/bend/pull/6) a large device program splits its dispatch into parts by call order (bendlang/bend#1979).
+- [#6](https://github.com/nicolas-abril/bend/pull/6) a large device program splits its dispatch into parts by call order (bendlang/bend#1979); a part takes the stop flag as a restrict pointer.
+- [#87](https://github.com/nicolas-abril/bend/pull/87) a native spin on the device polls the error word between runs of 4096 turns, not in every turn (histogram on the GPU 0.88 of integration before it).
 - [#39](https://github.com/nicolas-abril/bend/pull/39) `--gpu-build` makes its Metal pipeline before archiving it, so a rebuild reads Metal's shader cache (replaces #37).
 
 ### Compile time and checker
