@@ -2729,6 +2729,39 @@ function c_units(): Unit[] {
   return [...FL.units.values()];
 }
 
+// Segments with the same code are one segment, and a copy's id names the
+// first of them: the copies a specializer, an inlined call or a template's
+// instances make of a closure, a continuation or a def. The same code but
+// for its locals' names (numbered as they come) and the segments it names:
+// the classes start from that and split until the segments named are of one
+// class too. A segment's code is read once, as a number, so a round
+// compares that and the classes it names. The answer maps each id to its
+// class's first.
+function seg_fuse(segs: Seg[]): Map<string, string> {
+  const codes = new Map<string, number>();
+  const shape = segs.map((s) => {
+    const fids: string[] = [];
+    const ids = new Map<string, number>();
+    const code = [FL.bangs.has(s.def), s.spin, s.ret.ks, ...seg_take(s),
+      ...s.lines].join("\n").replace(/\b(_\w*_\d+|FID_\w+)\b/g, (m) =>
+      m[0] === "_" ? "_" + memo(ids, m, () => ids.size)
+        : m === s.fid ? "FID" : (fids.push(m), "FID_"));
+    return { code: memo(codes, code, () => codes.size), fids };
+  });
+  let rep = new Map(segs.map((s) => [s.fid, ""]));
+  for (let n = 0;;) {
+    const ids = new Map<string, string>();
+    const next = new Map(segs.map((s, i) => [s.fid, memo(ids, shape[i].code
+      + " " + shape[i].fids.map((f) => rep.get(f) ?? f).join(" "),
+    () => s.fid)]));
+    if (ids.size === n) {
+      return next;
+    }
+    n = ids.size;
+    rep = next;
+  }
+}
+
 function c_header(segs: Seg[], clos: string[]): string {
   const arg = val_new([""], W64);
   const entries = [...segs, seg_new("IO~emit", BOX, [arg]),
@@ -2796,10 +2829,16 @@ export function compile_book(book: Bend.Book): string {
   const live = reach(["main", ...FL.fids].map(seg_fid));
   const wide = [...FL.bangs].some((k) => fun_of(k).live.some(([, , A]) =>
     ty_holds(A, { tags: "ADT Typ Qua Min Eql", not: true })));
-  const dev = reach([...[...FL.bangs].map(seg_fid), ...wide ? clos : []]);
-  const segs = all.filter((s) => !s.native && live.has(s.fid));
+  const lives = all.filter((s) => !s.native && live.has(s.fid));
+  const rep = seg_fuse(lives);
+  const one = (fid: string) => rep.get(fid) ?? fid;
+  // a fused segment is the device's if any copy was
+  const dev = new Set([...reach([...[...FL.bangs].map(seg_fid),
+    ...wide ? clos : []])].map(one));
+  const segs = lives.filter((s) => one(s.fid) === s.fid);
+  segs.forEach((s) => s.refs = new Set([...s.refs].map(one)));
   const spins = all.filter((s) => s.native && live.has(s.fid));
-  const tabs = c_header(segs, clos);
+  const tabs = c_header(segs, [...new Set(clos.map(one))]);
   // a spin may call one defined after it
   const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
     spins.map((s) => s.head + ";").join("\n"),
@@ -2817,7 +2856,7 @@ export function compile_book(book: Bend.Book): string {
   const c = String.raw({ raw }, tabs, img, text, reqs);
   // keep nothing memoized: clang may run next while this process waits
   FL = file_new(book, false);
-  return c;
+  return c.replace(/\bFID_\w+/g, one);
 }
 
 // JS
