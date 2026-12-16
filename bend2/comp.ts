@@ -841,7 +841,7 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
   const [s] = at < 0 ? [] : sc.spares.splice(at, 1);
   const got = s?.taken ? `${s.name} >= HEAP_OFF ? ${s.name} : ${alloc}`
     : s?.name ?? alloc;
-  return `term_ctr(${cid}, ${node_fill(sc, "nd", got, exprs, fact("ctr", k))})`;
+  return `term_ctr(${cid}, ${node_fill(sc, "nd", got, exprs)})`;
 }
 
 function ctr_packed(t: HTerm): boolean {
@@ -1161,7 +1161,6 @@ function file_new(book: Bend.Book, js: boolean) {
     names: new Map<number, string>(),
     facts: new Set<string>(),
     heat: new Set<string>(),
-    when: new Map<string, (() => void)[]>(),
     units: new Map<string, Unit>(),
     unit: null as Unit | null,
     tabs: new Map<string, number>(),
@@ -1263,34 +1262,21 @@ function fact_add(kind: string, k = ""): boolean {
     return false;
   }
   FL.facts.add(key);
-  FL.when.get(key)?.splice(0).forEach((f) => f());
   return true;
 }
 
-function fact_when(kind: string, k: string, f: () => void): void {
-  if (fact(kind, k)) {
-    f();
-  } else {
-    memo(FL.when, kind + " " + k, () => []).push(f);
-  }
-}
-
-function facts_hot(def: Name, B: HTerm, force: boolean,
-  local = false): void {
-  const key = [def, force, local, ty_key(B)].join(" ");
+function facts_hot(def: Name, B: HTerm, local = false): void {
+  const key = [def, local, ty_key(B)].join(" ");
   if (FL.heat.has(key)) {
     return;
   }
   FL.heat.add(key);
   const w = ty_wnf(B)!;
   if (w.$ === "Lam") {
-    return facts_hot(def, w.f(DUMMY), force, local);
+    return facts_hot(def, w.f(DUMMY), local);
   }
   if (w.$ !== "ADT") {
-    if (!force) {
-      return;
-    }
-    const hot = (x: HTerm) => facts_hot(def, x, true, local);
+    const hot = (x: HTerm) => facts_hot(def, x, local);
     const m = w.$ === "App" && term_spine(w);
     const fam = m && done_live(m.tld) && term_strip(Bend.term_unapply(
       m.all.reduce((b, x) => Bend.term_apply(b, x), m.tld.v!))[0]);
@@ -1315,10 +1301,7 @@ function facts_hot(def: Name, B: HTerm, force: boolean,
     }
     return;
   }
-  w.x.forEach((x) => facts_hot(def, x, force, local));
-  if (!force) {
-    return fact_when("type", w.k, () => facts_hot(def, w, true, local));
-  }
+  w.x.forEach((x) => facts_hot(def, x, local));
   if (!fact_add("type", w.k)) {
     return;
   }
@@ -1334,7 +1317,7 @@ function facts_hot(def: Name, B: HTerm, force: boolean,
 function facts_ctr(def: Name, c: Bend.Ctr, xs: HTerm[]): void {
   const ds = ctr_tail(c, xs);
   const local = !ds.every(dom_live);
-  ds.filter(dom_live).forEach(([, , A]) => facts_hot(def, A, true, local));
+  ds.filter(dom_live).forEach(([, , A]) => facts_hot(def, A, local));
 }
 
 function file_push(sc: Scope, ...lines: string[]): void {
@@ -1423,11 +1406,21 @@ function seg_open(sc: Scope, name: string, ret: Lay, frame: Seg["frame"],
 // ====
 
 function node_fill(sc: Scope, k: string, alloc: string,
-  exprs: string[], seal = false): string {
+  exprs: string[]): string {
   const nd = name_local(sc, k);
   file_push(sc, `u64 ${nd} = ${alloc};`, ...exprs.map((w, j) =>
-    `e.mem[${nd} + ${j}] = ${seal ? `rfc_seal(e, ${w})` : w};`));
+    `e.mem[${nd} + ${j}] = ${w};`));
   return nd;
+}
+
+function popcount(m: number): number {
+  return m ? (m & 1) + popcount(m >>> 1) : 0;
+}
+
+// the words of k's node a seal walk reads (all, past 32)
+function node_bm(k: Name): number {
+  const ws = lay_node(k).ks.flatMap((x, j) => x === "box" ? [j] : []);
+  return ws.reduce((m, j) => j > 31 ? ~0 : m | 1 << j, 0) >>> 0;
 }
 
 function node_fields(sc: Scope, t: string, r: string | null, k: Name,
@@ -1601,10 +1594,13 @@ function arr_op(sc: Scope, k: string, el: Lay, args: Val[]): Val {
   const [l, at] = emit_hold(sc, [arr_loc(sc, a), raw
     ? `((u32)${args[1].ws[0]} << ${lgs})`
     : `blk_at(${a}, ${args[1].ws[0]}, ${lgs})`], "at");
-  const old = arr_cells(sc, l, at, el, get ? "blk_keep(e, $)" : "e.mem[$]");
+  const old = arr_cells(sc, l, at, el,
+    get ? `blk_keep(e, $, blk_shr(${a}))` : "e.mem[$]");
   if (!get) {
+    // a shared array's cells stay sealed (rfc_wrap)
     val_own(val_to(sc, args[2], el)).forEach((w, j) => file_push(sc,
-      `blk_write(e.mem, ${arr}, ${l}, ${at} + ${j}, ${w});`));
+      `blk_write(e.mem, ${arr}, ${l}, ${at} + ${j}, ${arr_q(el.ks[j])
+        ? `blk_shr(${a}) ? rfc_seal(e, ${w}) : ${w}` : w});`));
     if (k !== "Array.swap") {
       val_sink(sc, old);
       return val_new([a], BOX);
@@ -1615,7 +1611,7 @@ function arr_op(sc: Scope, k: string, el: Lay, args: Val[]): Val {
 
 function arr_leaf(sc: Scope, s: string, el: Lay): Val {
   const got = arr_cells(sc, arr_loc(sc, s), "0", el,
-    `blk_shr(${s}) ? blk_keep(e, $) : e.mem[$]`);
+    `blk_shr(${s}) ? blk_keep(e, $, 1) : e.mem[$]`);
   file_push(sc, `blk_free(e, ${s});`);
   return got;
 }
@@ -1647,7 +1643,7 @@ function bind_pop(sc: Scope, x: HTerm, at: Lay | null): Val {
     return `${to}${w} = term_keep(e, ${w}, 1);`;
   }));
   if (owned.length > 0) {
-    facts_hot(sc.def, b.A, true);
+    facts_hot(sc.def, b.A);
   }
   return b.val;
 }
@@ -1655,7 +1651,9 @@ function bind_pop(sc: Scope, x: HTerm, at: Lay | null): Val {
 function bind_uses(sc: Scope, p: Of<"Var">, v: Val, rest: HTerm[],
   A: HTerm): void {
   const n = rest_use(rest, p);
-  facts_hot(sc.def, A, fact("open"));
+  if (fact("open")) {
+    facts_hot(sc.def, A);
+  }
   bind_set(sc, p, { val: v, n, A }, n);
 }
 
@@ -2011,7 +2009,7 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false): Val[] {
   const lays = fun_of(k).lays;
   const brw = brw_of(k);
   ck.all.forEach((a, q) =>
-    fact("arg", arg_key(k, q)) && facts_hot(sc.def, a, true));
+    fact("arg", arg_key(k, q)) && facts_hot(sc.def, a));
   const xs = ck.xs.map(term_strip);
   const vars = xs.filter((x) => x.$ === "Var");
   const vs = ck.xs.map((a, i) => xs[i].$ === "Var" ? null
@@ -2124,7 +2122,7 @@ function emit_intr(sc: Scope, k: Name, m: Spine, ty: HTerm | null): Val {
   if (/^Array\.(get|get_unchecked|new|clone)$/.test(k)
     && lay_el(m.all[0]).ks.includes("box")
     && !(k === "Array.new" && ctr_packed(m.all[2]))) {
-    facts_hot(sc.def, m.all[0], true);
+    facts_hot(sc.def, m.all[0]);
   }
   if (C === null) {
     return arr_op(sc, k, lay_el(m.all[0]), args);
@@ -2175,11 +2173,6 @@ function emit_ctr(sc: Scope, x: Of<"Ctr">, ty: HTerm | null,
       : vs[0].ws.length > 1
       ? `(${vs[0].ws.map((w, i) => `((u64)${w} << ${i})`).join(" | ")})`
       : `term_word(e, ${vs[0].ws[0]})`], word ?? BOX);
-  }
-  const d = sc.def, hot = ["ctr", d, x.k, ty_key(adt)].join(" ");
-  if (!FL.heat.has(hot)) {
-    FL.heat.add(hot);
-    fact_when("ctr", x.k, () => facts_ctr(d, ctr, adt.x));
   }
   const pos = at ?? lay_of(adt);
   const seen = memo(FL.consts, pos, () => new Map<HTerm, Val>());
@@ -2768,7 +2761,12 @@ function c_header(segs: Seg[], clos: string[]): string {
     FL.bangs.has(s.def), !forky.has(s.fid)].map(Number).join(", ")} }`)
     .join(", ")} };`,
   `CONSTV Cid CID_T[] = { ${[...cids].map(([k, [n, d]]) => `{ ${[n,
-    fact("ctr", k), d].map(Number).join(", ")} }`).join(", ")} };`,
+    fact("ctr", k), d].map(Number).join(", ")}, ${node_bm(k)}u }`).join(", ")} };`,
+  `#define SEAL_CASES ${[...cids.keys()].map((k) => [k, node_bm(k)] as const)
+    .filter(([k, m]) => fact("ctr", k) && m && ~m && popcount(m) <= 8)
+    .map(([k, m]) => `case ${cid_mac(k)}: ${[...Array(32).keys()]
+      .filter((j) => m >> j & 1).map((j) => `SEAL_AT(${j});`).join(" ")
+    } break;`).join(" ")}`,
   `#define STAT_LEN ${FL.img.length}`, `#define WL_RESW ${resw}`,
   `#define BANGS ${FL.bangs.size}`, `#define WL_BANK Term ${ws.join(", ")};`,
   "#define WL_LOAD(A, N) do { "
@@ -3459,7 +3457,7 @@ static bool corpus_grow(u64* H, u64 need);
 // ======
 
 typedef struct { u8 ar, resw, bangs, nofk; } Fid;
-typedef struct { u8 ar, hot; u16 spine; } Cid;
+typedef struct { u8 ar, hot; u16 spine; u32 bm; } Cid;
 
 ${tabs}
 
@@ -3843,10 +3841,177 @@ INLINE bool term_triv(Term t) {
   return term_tag(t) <= TAG_PAK || t == TERM_HOLE || term_loc(t) < HEAP_OFF;
 }
 
+// A raw word is its holder's alone, and so is all it reaches through raw
+// words: before it is first shared, each raw box field below it gets a cell
+// of 1 (a shared array's cells too), so a shared node's fields are counted
+// or trivial, as span_fade checks, and a node is sealed once.
+
+// the words of t a seal reads: an array's cells, a node's words
+INLINE u64 seal_size(Term t) {
+  u32 n = term_tag(t) == TAG_ARR ? 0 : cid_arity(term_aux(t));
+  return term_tag(t) == TAG_ARR ? 1ull << (term_aux(t) & 31)
+    : n > ${WIDE} ? 1ull << (n - 240) : n;
+}
+
+// t's first word at or past j that a seal wraps (seal_size, if none)
+INLINE u64 seal_next(DEV u64* H, Term t, u64 j) {
+  u64 n  = seal_size(t);
+  u32 bm = term_tag(t) == TAG_ARR ? ~0u : CID_T[term_aux(t)].bm;
+  for (; j < n; j += 1) {
+    if (bm != ~0u && (j > 31 || !(bm >> j))) {
+      return n;
+    }
+    Term f = H[term_loc(t) + j];
+    u64  g = term_tag(f);
+    if ((bm == ~0u || bm >> j & 1) && !term_rfc(f) && !term_triv(f)
+      && (g == TAG_CTR || (BLK_SHR && (g == TAG_ARR || g == TAG_BUF)))) {
+      return j;
+    }
+  }
+  return n;
+}
+
+// a wrapped word whose own words a seal reads
+INLINE bool seal_down(Term f) {
+  return term_tag(f) == TAG_ARR || (term_tag(f) == TAG_CTR
+    && CID_T[term_aux(f)].hot && CID_T[term_aux(f)].bm);
+}
+
+// t's word j behind a cell of 1 (left raw when out of memory)
+INLINE Term seal_wrap(Env e, Term t, u64 j) {
+  Term f = e.mem[term_loc(t) + j];
+  u64  r = heap_alloc(e, 0);
+  if (err_seen(e.mem)) {
+    return f;
+  }
+  e.mem[r] = term_loc(f) << 24 | 1;
+  e.mem[term_loc(t) + j] = (f & ~LOC_MASK) | RFC_BIT | r;
+  return f;
+}
+
+// Past SEAL_DEEP frames, a walk that reverses pointers (no stack on the host
+// or the device): a field it descends holds its node's word over that node's
+// cell, and the child's new cell holds the field's place (an array's high
+// index bits in the word's spare aux) until the child is done.
+OUTLINE void seal_deep(Env e, Term t) {
+  DEV u64* H = e.mem;
+  u64 up = 0, j = seal_next(H, t, 0);
+  for (;;) {
+    u64 loc = term_loc(t);
+    if (j < seal_size(t) && seal_down(H[loc + j])) {
+      Term f = H[loc + j];
+      u64  r = heap_alloc(e, 0);
+      if (err_seen(H)) {
+        return;
+      }
+      H[r] = (loc + j) << 24 | (j & RFC_CNT);
+      H[loc + j] = term_make(term_tag(t), term_aux(t)
+        | (term_tag(t) == TAG_ARR ? (u32)(j >> 24) << 5 : 0), up);
+      up = r;
+      t  = f;
+      j  = seal_next(H, f, 0);
+    } else if (j < seal_size(t)) {
+      seal_wrap(e, t, j);
+      if (err_seen(H)) {
+        return;
+      }
+      j = seal_next(H, t, j + 1);
+    } else if (up == 0) {
+      return;
+    } else {
+      u64  w  = H[up], at = w >> 24;
+      Term b  = H[at];
+      bool pa = term_tag(b) == TAG_ARR;
+      j = (w & RFC_CNT) | (pa ? (u64)(term_aux(b) >> 5) << 24 : 0);
+      H[up] = loc << 24 | 1;
+      H[at] = (t & ~LOC_MASK) | RFC_BIT | up;
+      t  = term_make(term_tag(b), pa ? term_aux(b) & 31 : term_aux(b), at - j);
+      up = term_loc(b);
+      j  = seal_next(H, t, j + 1);
+    }
+  }
+}
+
+// The walk wraps a node's raw words in one pass and goes down the last one it
+// must read: the others wait on a stack (a spine, or a path, needs none), and
+// past SEAL_DEEP of them it seals one with seal_deep. A hot constructor with
+// up to 8 box words has its own case (SEAL_CASES), with no loop or mask.
+#define SEAL_DEEP 16
+
+#define SEAL_AT(j) do { \
+  Term f = H[loc + (j)]; \
+  u64  g = term_tag(f); \
+  if (!term_rfc(f) && !term_triv(f) \
+    && (g == TAG_CTR || (BLK_SHR && (g == TAG_ARR || g == TAG_BUF)))) { \
+    u64 r = heap_alloc(e, 0); \
+    if (err_seen(H)) { \
+      return; \
+    } \
+    H[r] = term_loc(f) << 24 | 1; \
+    H[loc + (j)] = (f & ~LOC_MASK) | RFC_BIT | r; \
+    if (seal_down(f)) { \
+      if (dn && sp < SEAL_DEEP) { \
+        st[sp] = dn; \
+        sp += 1; \
+      } else if (dn) { \
+        seal_deep(e, dn); \
+      } \
+      dn = f; \
+    } \
+  } \
+} while (0)
+
+OUTLINE void ctr_seal(Env e, Term t) {
+  DEV u64* H = e.mem;
+  Term st[SEAL_DEEP];
+  u32  sp = 0;
+  for (;;) {
+    u64  loc = term_loc(t);
+    Term dn  = 0;
+    switch (term_tag(t) == TAG_CTR ? term_aux(t) : ~0u) {
+      SEAL_CASES
+      default: {
+        u64 n  = seal_size(t);
+        u32 bm = term_tag(t) == TAG_ARR ? ~0u : CID_T[term_aux(t)].bm;
+        for (u64 j = 0; j < n && (bm == ~0u || (j < 32 && bm >> j)); j += 1) {
+          if (bm == ~0u || bm >> j & 1) {
+            SEAL_AT(j);
+          }
+        }
+      }
+    }
+    if (dn) {
+      t = dn;
+    } else if (sp) {
+      sp -= 1;
+      t = st[sp];
+    } else {
+      return;
+    }
+  }
+}
+
+// a raw box word under a constructor's root (past 32 words: maybe); one
+// read per box word, no branch per word
+INLINE bool ctr_raw(DEV u64* H, Term t) {
+  u32 bm = CID_T[term_aux(t)].hot ? CID_T[term_aux(t)].bm : 0;
+  u64 at = term_loc(t);
+  bool r = bm == ~0u;
+  for (bm = r ? 0 : bm; bm; bm &= bm - 1) {
+    Term w = H[at + 31 - clz(bm & (0u - bm))];
+    r |= !term_rfc(w) & !term_triv(w);
+  }
+  return r;
+}
+
 OUTLINE Term rfc_wrap(Env e, Term t, u32 cnt) {
   if (term_tag(t) == TAG_CLO || term_tag(t) == TAG_TSK) {
     err_post(e.mem, ERR_RFCS);
     return t;
+  }
+  if ((BLK_SHR && term_tag(t) == TAG_ARR)
+    || (term_tag(t) == TAG_CTR && ctr_raw(e.mem, t))) {
+    ctr_seal(e, t);
   }
   u64 r = heap_alloc(e, 0);
   e.mem[r] = (term_loc(t) << 24) | cnt;
@@ -4083,8 +4248,12 @@ INLINE u32 blk_at(Term a, u64 i, u32 lgs) {
   return ((u32)i & (u32)((1ull << (blk_cls(a) - lgs)) - 1)) << lgs;
 }
 
-INLINE Term blk_keep(Env e, u64 at) {
+// a shared array's cells are sealed (rfc_wrap): a raw one fails stop
+INLINE Term blk_keep(Env e, u64 at, bool shr) {
   Term w = e.mem[at];
+  if (shr && !term_rfc(w) && !term_triv(w)) {
+    err_post(e.mem, ERR_RFCS);
+  }
   Term v = term_keep(e, w, 1);
   if (v != w) {
     e.mem[at] = v;
@@ -5549,12 +5718,14 @@ OUTLINE void io_errs(Env e, Term s) {
 
 #define io_nul(s, n) (strlen(s) != (n))
 
-#define io_seal(e, t, cid) (CID_T[cid].hot ? rfc_seal(e, t) : (t))
+// foreign effects (bend2-libs/posix-at) still build with io_seal: a value is
+// sealed at its first share, so a word built here is kept as it is
+#define io_seal(e, t, cid) (t)
 
 static Term io_node(Env e, u64 cid, Term a, Term b) {
   u64 l = heap_alloc(e, 1);
-  e.mem[l]     = io_seal(e, a, cid);
-  e.mem[l + 1] = io_seal(e, b, cid);
+  e.mem[l]     = a;
+  e.mem[l + 1] = b;
   return term_ctr(cid, l);
 }
 
@@ -5589,7 +5760,7 @@ static Term io_str(Env e, const char* p, u64 n) {
     u64  l = heap_alloc(e, 1);
     Term t = term_ctr(CID(SCon), l);
     e.mem[l] = c;
-    *hole = hole == &s ? t : io_seal(e, t, CID(SCon));
+    *hole = t;
     hole = &e.mem[l + 1];
   }
   *hole = term_pak(CID(SNil), 0);
@@ -5620,7 +5791,7 @@ static Term io_list(Env e, const char* p, u64 n) {
 
 static Term io_box(Env e, u64 cid, Term v) {
   u64 l = heap_alloc(e, 0);
-  e.mem[l] = io_seal(e, v, cid);
+  e.mem[l] = v;
   return term_ctr(cid, l);
 }
 
