@@ -2106,8 +2106,8 @@ function emit_native(sc: Scope, k: Name): string {
       val_new(seg.ret.ks.map((_, j) => `o[${j}]`), seg.ret));
     const body = [...seg_text([...seg.ks.flatMap((kd, i) =>
       arr_q(kd) ? [`Term h${i} = r${i};`] : []), ...seg_take(seg),
-      seg.spin ? "WL_SPIN" : "for (;;) {"],
-      1), ...seg_text(seg.lines, 2), "  break;", "  }", "  return 1;", "}"];
+      seg.spin ? "WL_RUNS" : "for (;;) {"], 1), ...seg_text(seg.lines, 2),
+    "  break;", seg.spin ? "  WL_RAN" : "  }", "  return 1;", "}"];
     const text = body.join("\n");
     const q = text.length + 1 < SPIN_FAR ? "INLINE"
       : seg.spin && /\bf32_(?:unbox|rewrap)\(/.test(text) ? "FAR" : "DFAR";
@@ -3267,6 +3267,17 @@ using namespace metal;
 #define WL_SPIN     for (u32 wpoll = 0;;) { if (err_spun(e, &wpoll)) { return 0; }
 #define WL_SPUN     } break;
 #define WL_AGAIN(F) continue
+
+// A native spin on the device tests the error word between runs of 4096
+// turns: a count and an atomic load in its loop cost a hot one 17%.
+#if DEVICE
+#define WL_RUNS  for (u32 wn = 0; wn == 0;) { \
+  for (wn = 4096; wn; wn -= 1) { if (*e.stop) { return 0; }
+#define WL_RAN   } if (!wn && err_seen(e.mem)) { return 0; } }
+#else
+#define WL_RUNS  WL_SPIN
+#define WL_RAN   }
+#endif
 
 #define LANE_STEP (DEVICE ? (long)CUBE : 1)
 #define STK(I)    sp[(long)(I) * LANE_STEP]
