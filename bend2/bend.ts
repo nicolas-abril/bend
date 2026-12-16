@@ -3291,11 +3291,14 @@ function compare_go(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: 
         return false;
       }
       return b.r.every((c) => a.r.includes(c)) && a.x.every((x, j) => {
+        // EQ implies LE at any variance: one is asked only where EQ fails
+        if (compare_go("EQ", book, x, b.x[j], dep)) {
+          return true;
+        }
         const v = mode === "LE" ? adt_variance(book, a.k, j) : 2;
         return v === 0
-          || (v === 1 ? compare_go(mode, book, Typ(x), Typ(b.x[j]), dep)
-          : v === -1 ? compare_go(mode, book, Typ(b.x[j]), Typ(x), dep)
-          : compare_go("EQ", book, x, b.x[j], dep));
+          || (v === 1 && compare_go(mode, book, Typ(x), Typ(b.x[j]), dep))
+          || (v === -1 && compare_go(mode, book, Typ(b.x[j]), Typ(x), dep));
       });
     }
     case "Ctr": {
