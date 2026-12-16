@@ -2818,11 +2818,30 @@ function lits_book(book: Bend.Book): Bend.Book {
       return out;
     };
     const tlds = Object.assign(Object.create(null), book.tlds);
+    const lits = (d: Bend.Def): Bend.Def => {
+      const e = d.e && go(d.e);
+      return e === d.e ? d : { ...d, e, v: Bend.term_higher(e) };
+    };
     for (const k of Object.keys(tlds)) {
       const d = tlds[k];
-      const e = d.$ === "Def" && d.e ? go(d.e) : null;
-      if (e && e !== d.e) {
-        tlds[k] = { ...d, e, v: Bend.term_higher(e) };
+      if (d.$ !== "Def" || !("e" in d)) {
+        continue;
+      }
+      if (!d.b) {
+        tlds[k] = lits(d);
+        continue;
+      }
+      // a program reads few of base's defs: each turns when first read
+      const o = tlds[k] = Object.defineProperties({},
+        Object.getOwnPropertyDescriptors(d)) as Bend.Def;
+      for (const f of ["e", "v"] as const) {
+        Object.defineProperty(o, f, { enumerable: true, configurable: true,
+          get: () => {
+            const { e, v } = lits(d);
+            Object.defineProperties(o, { e: { value: e, writable: true },
+              v: { value: v, writable: true } });
+            return o[f];
+          } });
       }
     }
     return { ...book, tlds };
