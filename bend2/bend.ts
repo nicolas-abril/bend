@@ -3952,8 +3952,12 @@ export function def_inst(book: Book, lhs: LHS, tm: Extract<HTerm, { $: "Ref" }>,
 // Valid
 // =====
 
-// t declared, bodiless (a deferred body stays unparsed)
+// t declared, bodiless (what base defers stays so: only its defs are copied
+// by descriptors, at some 30 times a spread's cost)
 function def_decl(t: Def): Def {
+  if (!t.b) {
+    return { ...t, v: null };
+  }
   const d = Object.defineProperties({}, Object.getOwnPropertyDescriptors(t)) as Def;
   return Object.defineProperty(d, "v", { value: null, writable: true, enumerable: true, configurable: true });
 }
