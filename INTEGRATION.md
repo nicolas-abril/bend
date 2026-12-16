@@ -8,7 +8,7 @@
 | Parallel ports, 99 programs, 10 threads | 0.64× (90 faster, none slower) |
 | Perf gate, 1 thread / 16 threads / GPU | 0.81× / 0.81× / 0.85× |
 | Perf gate peak memory, 1 thread / 16 threads / GPU | 0.995× / 1.09× / 1.03× |
-| Checker benches | 1.06× |
+| Checker benches (at `839d8b5a`) | 1.03× |
 | tar on Silesia (create, list, extract) | 0.72× |
 | CardDemo batch chain | 0.72× |
 | Compile time (emit + clang), collection | 1.45× |
@@ -44,8 +44,8 @@ The 356 programs of [bend-benchmarks](https://github.com/nicolas-abril/bend-benc
 Slower than main at one thread by over 3%: tacle/st (1.039), tacle/jfdctint (1.035), calx/text (1.034). In a 16-position placement sweep their medians are 1.040, 1.035 and 1.037. operf-micro/lens is 1.030 in the table and 1.032 in the sweep. None passes 5%. Other losses:
 - Perf gate, GPU (re-measured at `fa80db7a`): tree-bitonic 1.04 (1.02 on three more nodes) and terrain 1.03 (1.02 on six). raytrace is 1.02 here and 1.04 on four more nodes, 3 points of it from #87. histogram, 1.10 before #87 and #6's fix, is 0.96.
 - Perf gate, CPU: tree-bitonic at 16 threads, 1.06, is 1.03 in the sweep (0.99 to 1.05 over the positions).
-- Checker benches, 1.01 to 1.09: #80's lazily parsed Base adds 5 to 7 points on defs_12800 and generics_3200 and about 2 on proofs_3200, #70 about 4 on compute_1600, #4 about 2 on generics_3200.
-- Emit: #85 walks the body of every Base def, which undoes #80: gameoflife's emit is 1.27 before #85 and 1.62 after. #76 adds 0.4 to kmeans's (2.16).
+- Checker benches, 1.01 to 1.04 at `839d8b5a` (1.01 to 1.09 at `e5873c28`). What is left is #70's failed tries, about 2 points on compute_1600 and proofs_3200, and loading a comp.ts three times the size of main's, 1 to 2 points.
+- Emit, re-measured at `839d8b5a` (its C is that of `ea20ba3d`, the head it merges): 1.50 over the collection, 1.80 at `e5873c28` in the same runs, 11 a side. gameoflife 1.59 to 1.15, kmeans 2.17 to 1.39, tar 1.89 to 1.84, CardDemo 3.04 to 2.95. #85 no longer walks the Base defs #80 leaves unread, and #76 no longer folds a match's arms whose type is boxed. The compile and emit columns of the tables, and the compile time row above, are from `e5873c28`.
 - clang on tar: 1.91, of which 0.36 is #53's change of 2026-12-16 to the growth cap.
 
 Per program (× is the run-time ratio; "runs" = timed runs per side of the 1-thread cell; compile = emit + clang medians; RSS = peak at one thread):
@@ -117,16 +117,16 @@ Perf gate cells (`gates/perf.ts`: its build and flags; COMPILER is `bend main.be
 | tree-radix | 651 MB | 651 MB | 1.000 | 656 MB | 657 MB | 1.001 | 14.1 MB | 14.8 MB | 1.050 | 1998173798 | 47,48,b1 |
 | geomean | | | 0.995 | | | 1.087 | | | 1.027 | | |
 
-Checker benches (`bench/checker`):
+Checker benches (`bench/checker`), re-measured on 2026-12-16 at `839d8b5a`: 15 interleaved runs a side on each of 5 nodes, × the geomean over the nodes of the ratio of medians.
 
-| bench | main | int | × | runs/side | node |
+| bench | main | int | × | runs/side | nodes |
 |---|---:|---:|---:|---:|---|
-| compute_1600 | 493 ms ± 4.6 ms | 522 ms ± 6.5 ms | 1.062 | 6 | cluster-0e |
-| defs_12800 | 283 ms ± 4.5 ms | 305 ms ± 2.9 ms | 1.079 | 10 | cluster-0f |
-| generics_3200 | 366 ms ± 2.9 ms | 399 ms ± 3.1 ms | 1.091 | 8 | cluster-12 |
-| proofs_3200 | 745 ms ± 22.8 ms | 794 ms ± 23.0 ms | 1.068 | 6 | cluster-13 |
-| trees_400 | 593 ms ± 5.5 ms | 604 ms ± 4.3 ms | 1.014 | 6 | cluster-14 |
-| geomean | | | 1.062 | | |
+| compute_1600 | 497 ms ± 5.8 ms | 512 ms ± 3.9 ms | 1.027 | 75 | 02, 03, 04, 05, 06 |
+| defs_12800 | 285 ms ± 4.3 ms | 292 ms ± 3.8 ms | 1.025 | 75 | 07, 09, 0a, 0b, 0c |
+| generics_3200 | 369 ms ± 2.9 ms | 377 ms ± 2.4 ms | 1.023 | 75 | 0d, 0e, 0f, 12, 13 |
+| proofs_3200 | 751 ms ± 24.0 ms | 788 ms ± 30.5 ms | 1.041 | 75 | 14, 15, 16, 17, 18 |
+| trees_400 | 596 ms ± 5.0 ms | 604 ms ± 4.9 ms | 1.014 | 75 | 19, 1b, 1c, 1d, 1e |
+| geomean | | | 1.026 | | |
 
 </details>
 
@@ -621,7 +621,7 @@ Checker benches (`bench/checker`):
 - Machines: Cluster Mac minis (Apple M4, 4 performance + 6 efficiency cores, 16 GB), macOS 26.5.2, Apple clang 21.0.0, bun 1.3.14. 82 nodes; nodes with a 1-minute load ≥ 2 or another user's process over 50% CPU were skipped. 21 jobs that met other load, were noisy or showed a loss were rerun and the rerun is the one kept (run times agreed within 3%, except polybench trmm, 0.76 then 0.85, and covariance, 0.32 then 0.30).
 - Timing: [hyperfine](https://github.com/sharkdp/hyperfine) 1.20.0, `-N --warmup 1 --export-json`. Each benchmark is one job on one node: both compilers build there, then four rounds in the order main, integration, integration, main. At least 6 runs per side; cells under 0.3 s get at least 10 runs and 3 s. Peak RSS is hyperfine's per-run `ru_maxrss`, median. Placement sweeps build each side 16 times with 4 to 64 bytes of `nop`s before the segments, run them interleaved, and take the median over the positions of the ratio. Causes are from timing commits of integration's first-parent history on one node.
 - Commands: Collection: emit `bun bend2/main.ts P.bend -o x.c`, clang `cc -std=c11 -O3 -w x.c -lpthread -lm` (bend-benchmarks' `tools/run.py`), run `./x +RTS --threads 1 --gpu off` (and `--threads 10` for the parallel ports), outputs checked against `expected.txt` up to trailing newlines. Perf gate: `gates/perf.ts`'s builds and flags (16 threads for PAR, the Metal build for GPU). Demos: built as `bend x.bend -o x` builds them; tar with `BENDRTS="--threads 1|10"`; CardDemo with `bend/run-chain.sh` on one thread.
-- Data and scripts: [`bench/integration-data/`](bench/integration-data/): `data.json` (every timed run), `cells.json` (summaries, checks, node, load, instructions), `sweeps.jsonl` (the sweeps and the timed commits), `nodes.txt`, and the scripts `drive.ts` (packs both compilers, hyperfine and the programs and sends jobs through `gates/_lib.ts`), `nodejob.py` (one job on a node), `cmp.ts`, `nodecmp.py` and `cmpsum.py` (sweeps and commits), `analyze.py` and `make_doc.py` (these tables), `cleanup.ts`.
+- Data and scripts: [`bench/integration-data/`](bench/integration-data/): `data.json` (every timed run), `cells.json` (summaries, checks, node, load, instructions), `sweeps.jsonl` (the sweeps and the timed commits), `compile.json` (the checker and emit runs at `839d8b5a`), `nodes.txt`, and the scripts `drive.ts` (packs both compilers, hyperfine and the programs and sends jobs through `gates/_lib.ts`), `nodejob.py` (one job on a node), `cmp.ts`, `nodecmp.py` and `cmpsum.py` (sweeps and commits), `analyze.py` and `make_doc.py` (these tables), `cleanup.ts`.
 
 ## Changes
 
