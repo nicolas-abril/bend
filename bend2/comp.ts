@@ -1181,6 +1181,12 @@ function file_new(book: Bend.Book, js: boolean) {
     fids: new Set<Name>(),
     effs: new Map<string, [string, string]>(),
     hold: new Map<string, boolean>(),
+    defs: new Map<Of<"Var">, HTerm>(),
+    params: new Map<Of<"Var">, [Name, number]>(),
+    heads: new Map<Name, HTerm>(),
+    pfix: new Map<Of<"Var">, boolean>(),
+    picks: new Map<Name, boolean>(),
+    brs: new WeakSet<Val>(),
   };
 }
 
@@ -2138,6 +2144,200 @@ function emit_intr(sc: Scope, k: Name, m: Spine, ty: HTerm | null): Val {
     : val_new([tpl(C, as)], lay.ks.length === 1 ? lay : BOX);
 }
 
+// Pick
+// ====
+
+// A pick is a match on an enumeration (constructors with no live field,
+// as Bool), as a def's body or in a tail, whose arms are picks or leaves:
+// a variable, a constant, a pick def's call or up to PICK_FUEL cheap word
+// ops (PICK_OPS: one instruction each, no fault, no Nat, no read). Its
+// words are a select per word, an F32 word in a float register; a pick def
+// called on words is inlined so as to know its type there (Bool.pick's A).
+
+const PICK_OPS = new Set(["U32.not", "U32.is_zero", "U32.to_f32",
+  "U32.to_nat", "U32.from_nat",
+  "F32.bits", "F32.neg", "F32.abs", "Bool.or", "Bool.xor",
+  ..."add sub mul and or xor inc shl shr shln shrn".split(" ")
+    .map((o) => "U32." + o),
+  ..."add sub mul".split(" ").map((o) => "F32." + o),
+  ...["U32.", "F32."].flatMap((t) => CMPS.split(" ")
+    .map((o) => t + o.split(":")[0]))]);
+
+const PICK_FUEL = { ops: 4, leaves: 8 };
+
+function enum_k(k: Name): number {
+  const f = FL.book.ctrs[k]?.f;
+  const tld = f && tld_of(f);
+  return tld?.$ === "ADT" && tld.c.length > 1 && !WORDS[f]
+    && tld.c.every((c) => ctr_live(c).length === 0) ? tld.c.length : 0;
+}
+
+function pick_tree(t: HTerm, fuel: typeof PICK_FUEL): boolean {
+  const s = term_strip(t);
+  if (s.$ === "Lam") {
+    return pick_tree(term_open(s).b, fuel);
+  }
+  if (s.$ === "Mat") {
+    const { arms, end } = mat_arms(s);
+    return arms.every(([, h]) => pick_tree(h, fuel))
+      && (arms.length >= enum_k(arms[0][0]) || pick_tree(end, fuel))
+      && enum_k(arms[0][0]) > 0;
+  }
+  if (s.$ === "Var" || term_const(s)) {
+    return --fuel.leaves >= 0;
+  }
+  const m = term_spine(s);
+  const k = m.t.$ === "Ref" ? m.t.k : "";
+  return (PICK_OPS.has(k) && intr_of(k) !== undefined || m.k !== null
+    && !m.b && pick_def(m.k)) && --fuel.ops >= 0
+    && m.args.every((a) => pick_tree(a, fuel));
+}
+
+function pick_def(k: Name): boolean {
+  return memo(FL.picks, k, () => {
+    FL.picks.set(k, false);
+    let s = term_strip(fun_of(k).h ?? Bend.Efq());
+    while (s.$ === "Lam") {
+      s = term_strip(term_open(s).b);
+    }
+    return s.$ === "Mat" && pick_tree(s, { ...PICK_FUEL });
+  });
+}
+
+// A pick def's call on words is its body inlined, its type's leading
+// erased arguments put in.
+function emit_pick(sc: Scope, m: Spine): Val | null {
+  if (FL.js || m.k === null || m.b || !pick_def(m.k)) {
+    return null;
+  }
+  let h = fun_of(m.k).h!;
+  let T = m.tld!.T;
+  let U: HTerm | null = null;
+  const lays: Lay[] = [];
+  m.all.forEach((a, i) => {
+    const all = ty_all(T);
+    const s = term_strip(h);
+    if (U === null && all.q.$ === "None" && s.$ === "Lam") {
+      h = s.f(a);
+    } else {
+      U ??= T;
+    }
+    if (m.live[i]) {
+      lays.push(lay_of(all.A));
+    }
+    T = all.B(a);
+  });
+  const ret = lay_of(T);
+  if ([...lays, ret].some((l) => l.ks.includes("box"))) {
+    return null;
+  }
+  const vs = emit_each(sc, m.args, lays).map((v, i) =>
+    val_hold(sc, val_to(sc, v, lays[i]), "a"));
+  const dst = val_new(emit_hold(sc, ret.ks.map(() => "0"), "k", ret.ks), ret);
+  FL.brs.add(dst);
+  emit_body({ ...sc, def: m.k, uses: new Map(), rest: [], spares: [] }, h,
+    U ?? T, vs, dst);
+  return dst;
+}
+
+// A pick def's call whose values are all one U32 index moved by constants
+// (a scan's next index), or all an enumeration's constructors (a state
+// machine's next state), is its body inlined as branches on the host
+// (PICK: __builtin_expect), when each match tests a loop invariant or a
+// condition that tests values only against constants, loop invariants or
+// the index itself (a byte against a delimiter or a class, the index
+// against its end): as a select, a scan that picks its next index on the
+// byte it just read waits on that read every step, and such tests come out
+// the same way for runs of bytes. A condition that compares two loaded
+// values (a merge's keys), or that comes from a call or a match, stays a
+// select: a branch on it mispredicts.
+function pick_step(m: Spine): boolean {
+  const sh = FL.js ? null : pick_shape(m);
+  return sh !== null
+    && (sh.ix === null || sh.vs.some((v) => term_strip(v).$ !== "Var"));
+}
+
+// What a pick def's call m picks among: one index (ix) moved by constants,
+// or (ix null) an enumeration's constructors, each test of the kind
+// pick_test takes; null when neither. A value that is a pick itself is
+// neither: as branches, csv's end-of-field pick over its comma pick ran
+// 1.4x the cycles, with or without the state's own branch.
+function pick_shape(m: Spine): { ix: Of<"Var"> | null; vs: HTerm[] } | null {
+  const ts: HTerm[] = [];
+  const vs: HTerm[] = [];
+  if (m.k === null || m.b || !pick_def(m.k)
+    || !pick_leaves(fun_of(m.k).h!, m.all, ts, vs)) {
+    return null;
+  }
+  // each value's index ("" for a constructor), null for neither
+  const at = vs.map((v): Of<"Var"> | "" | null => {
+    const s = term_strip(v);
+    const g = term_spine(s);
+    const k = g.t.$ === "Ref" ? g.t.k : "";
+    if (s.$ === "Ctr") {
+      return enum_k(s.k) > 0 ? "" : null;
+    }
+    const [x, c] = /^U32\.(add|sub)$/.test(k) ? g.args.map(term_strip) : [s];
+    const y = c && term_const(x) && k === "U32.add" ? [c, x] : [x, c];
+    return y[0].$ === "Var" && (y[1] === undefined || term_const(y[1])
+      && Bend.u32_from_term(y[1]) !== null) ? probe_of(y[0]) : null;
+  });
+  const ix = at[0];
+  return ix !== null && at.every((p) => p === ix)
+    && ts.every((t) => pick_test(t, ix || null, 8)) ? { ix: ix || null, vs }
+    : null;
+}
+
+// The tests and the values of a pick def's body on the arguments xs.
+function pick_leaves(b: HTerm, xs: HTerm[], ts: HTerm[], vs: HTerm[]): boolean {
+  let s = term_strip(b);
+  for (; s.$ === "Lam" && xs.length > 0; xs = xs.slice(1)) {
+    s = term_strip(s.f(xs[0]));
+  }
+  if (s.$ !== "Mat" || xs.length === 0) {
+    return s.$ !== "Mat" && xs.length === 0 && vs.push(s) > 0;
+  }
+  const { arms, end } = mat_arms(s);
+  ts.push(xs[0]);
+  return arms.every(([, h]) => pick_leaves(h, xs.slice(1), ts, vs))
+    && (arms.length >= enum_k(arms[0][0]) || pick_leaves(end, xs, ts, vs));
+}
+
+// t is a loop invariant, or Bool.and/or/not over comparisons with a
+// constant, a loop invariant or ix on one side.
+function pick_test(t: HTerm, ix: Of<"Var"> | null, n: number): boolean {
+  const s = term_strip(t);
+  if (s.$ === "Var") {
+    const v = FL.defs.get(probe_of(s));
+    return v === undefined ? param_fixed(probe_of(s))
+      : n > 0 && pick_test(v, ix, n - 1);
+  }
+  const m = term_spine(s);
+  const f = m.t.$ === "Ref" ? m.t.k : "";
+  const free = (x: HTerm) => {
+    const y = term_strip(x);
+    return term_const(y) || y.$ === "Var"
+      && (probe_of(y) === ix || param_fixed(probe_of(y)));
+  };
+  return /^Bool\.(and|or|not)$/.test(f) && n > 0
+    ? m.args.every((x) => pick_test(x, ix, n - 1))
+    : /\.is_(eq|ne|lt|le|gt|ge)$/.test(f) && m.args.length === 2
+      && m.args.some(free);
+}
+
+// p is a parameter of the def being emitted that each call of the def to
+// itself passes back as it is.
+function param_fixed(p: Of<"Var">): boolean {
+  const at = FL.params.get(p);
+  return at !== undefined && memo(FL.pfix, p, () => !term_any(
+    FL.heads.get(at[0])!, (s) => {
+      const m = term_spine(s);
+      const x = m.args[at[1]];
+      const y = m.k === at[0] && x ? term_strip(x) : null;
+      return m.k === at[0] && !(y?.$ === "Var" && probe_of(y) === p);
+    }));
+}
+
 function emit_clo(sc: Scope, x: HTerm, ty: HTerm | null): Val {
   const live = [...sc.uses].filter(([p]) => rest_use([x], p) > 0);
   live.forEach(([p, b]) => {
@@ -2303,6 +2503,10 @@ function emit_expr(sc: Scope, tm: HTerm, ty0: HTerm | null,
         return emit_expr(sc, got, ty, at);
       }
       const m = term_spine(x);
+      const p = pick_step(m) ? emit_pick(sc, m) : null;
+      if (p !== null) {
+        return p;
+      }
       if (flat_call(x)) {
         return emit_spin(sc, m);
       }
@@ -2355,6 +2559,7 @@ function emit_zero(ty: HTerm | null): Val {
 
 function emit_let(sc: Scope, x: Of<"Let">): void {
   const o = term_open(x);
+  FL.defs.set(o.ps[0], x.v[0]);
   bind_uses(sc, o.ps[0], val_hold(sc, emit_expr(sc, x.v[0], null, null),
     x.k[0]), [o.b], ty_ann(x.v[0])!);
 }
@@ -2378,6 +2583,10 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
         return emit_body(sc, x.f(t), all.B(t), args, dst);
       }
       const o = term_open(x);
+      if (sc.def === sc.seg.def) {
+        FL.params.set(o.ps[0], [sc.def, fun_of(sc.def).lays.length - args.length]);
+        FL.heads.set(sc.def, o.b);
+      }
       const at = lay_at(all.A, args[0]);
       const lay = lay_lazy(args[0], at) ? BOX : at;
       bind_uses(sc, o.ps[0], val_hold(sc, val_to(sc, args[0], lay), x.k),
@@ -2406,6 +2615,10 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
       const ck = term_spine(x);
       if (ck.k === null) {
         return emit_put(sc, dst, emit_expr(sc, x, ty, dst?.lay ?? sc.seg.ret));
+      }
+      const p = pick_step(ck) ? emit_pick(sc, ck) : null;
+      if (p !== null) {
+        return emit_put(sc, dst, p);
       }
       const { h, ret } = fun_of(ck.k);
       const once = FL.sites.get(ck.k) === 1 && !ck.b && !def_foreign(ck.tld)
@@ -2603,7 +2816,8 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
         : [`${sw} == ${Object.keys(lay.arms!).indexOf(k)}`, h,
           () => val_arm(u, k)];
     });
-  emit_chain(sc, lv.map(([c, h, fs]) => [c, () => {
+  const br = dst !== null && FL.brs.has(dst);
+  emit_chain(sc, lv.map(([c, h, fs]) => [br ? `PICK(${c})` : c, () => {
     const al = { ...sc, uses: new Map(sc.uses), spares: sc.spares.slice() };
     bind_dead(al, [h]);
     emit_body(al, h, null, [...fs(al), ...args.slice(1)], dst);
@@ -3243,6 +3457,11 @@ using namespace metal;
 #endif
 #endif
 #define FAR static __attribute__((noinline))
+#if DEVICE
+#define PICK(c) (c)
+#else
+#define PICK(c) __builtin_expect(!!(c), 0)
+#endif
 
 // The device inlines a spin once per caller, so a long one is a call there.
 // The host lets clang decide, but for a long F32 loop (emit_native).
