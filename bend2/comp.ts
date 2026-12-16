@@ -11195,7 +11195,7 @@ export function compile_book(book0: Bend.Book): string {
 
 static Term wl_hop(Env e, THR Wl* w) {
   switch (w->fid < ${segs.length} ? WL_GRP[w->fid] : 65535) {${[...parts.keys()].map((p) => `
-  case ${p}: return wl_part_${p}(e, w);`).join("")}
+  case ${p}: return wl_part_${p}(e.mem, e.alc, e.stop, w);`).join("")}
   }
   err_post(e.mem, ERR_FIDS);
   return 0;
@@ -13899,7 +13899,8 @@ OUTLINE Term fk_defer(Env e, DEV Term* sp, u32 fid, Term* w) {
 // =====
 
 // A part is a switch of its own; a lane leaves it for an id out of it, its
-// state stowed in a Wl.
+// state stowed in a Wl. Its stop flag is restrict: a spin would load it again
+// each turn, for the heap's stores between (histogram 4%).
 #if DEVICE
 typedef struct { DEV Term* sp; u32 seq, rn, fid; Term r[WL_REGS]; } Wl;
 #define WL_IN(F) ((F) >= FID_EXIT ? WL_RESW : fid_resw(F) ? fid_resw(F) \
@@ -13908,7 +13909,8 @@ typedef struct { DEV Term* sp; u32 seq, rn, fid; Term r[WL_REGS]; } Wl;
   (W).rn = rn; (W).fid = fid;
 #define WL_DRAW(W, N) sp = (W).sp; seq = (W).seq; rn = (W).rn; \
   fid = (W).fid; WL_GET((W).r, N)
-#define WL_PART(P, N) FAR Term wl_part_##P(Env e, THR Wl* w) { WL_BANK \
+#define WL_PART(P, N) FAR Term wl_part_##P(DEV u64* em, DEV u64* ea, \
+  THR u32* __restrict es, THR Wl* w) { Env e = { em, ea, es }; WL_BANK \
   DEV Term* sp; u32 seq, rn, fid, wpoll = 0; WL_DRAW(*w, N) WL_SPIN \
   switch (fid) {
 #define WL_TRAP(N) default: WL_STOW(*w, N) return 1; }}}
