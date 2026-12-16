@@ -1181,6 +1181,8 @@ function file_new(book: Bend.Book, js: boolean) {
     fids: new Set<Name>(),
     effs: new Map<string, [string, string]>(),
     hold: new Map<string, boolean>(),
+    picks: new Map<Name, boolean>(),
+    floats: new WeakMap<Val, boolean[]>(),
   };
 }
 
@@ -2060,7 +2062,9 @@ function emit_put(sc: Scope, dst: Val | null, v: Val): void {
     spare_flush(sc);
   }
   const ws = val_own(val_to(sc, v, dst?.lay ?? sc.seg.ret));
-  file_push(sc, ...ws.map((w, j) => `${dst?.ws[j] ?? "r" + j} = ${w};`));
+  // a word already in place (a select's branch put it) is no line
+  file_push(sc, ...ws.flatMap((w, j) => dst?.ws[j] === w ? []
+    : [`${dst?.ws[j] ?? "r" + j} = ${w};`]));
   if (dst === null) {
     file_push(sc, `WL_RETN(${ws.length});`);
   }
@@ -2136,6 +2140,212 @@ function emit_intr(sc: Scope, k: Name, m: Spine, ty: HTerm | null): Val {
   return Array.isArray(C)
     ? val_new(C.map((p) => emit_alias(sc, tpl(p, as), "a")), lay)
     : val_new([tpl(C, as)], lay.ks.length === 1 ? lay : BOX);
+}
+
+// Pick
+// ====
+
+// A pick is a match on an enumeration (constructors with no live field,
+// as Bool), as a def's body or in a tail, whose arms are picks or leaves:
+// a variable, a constant, a pick def's call or up to PICK_FUEL cheap word
+// ops (PICK_OPS: one instruction each, no fault, no Nat, no read). Its
+// words are a select per word, an F32 word in a float register; a pick def
+// called on words is inlined so as to know its type there (Bool.pick's A).
+
+const PICK_OPS = new Set(["U32.not", "U32.is_zero", "U32.to_f32",
+  "U32.to_nat", "U32.from_nat",
+  "F32.bits", "F32.neg", "F32.abs", "Bool.or", "Bool.xor",
+  ..."add sub mul and or xor inc shl shr shln shrn".split(" ")
+    .map((o) => "U32." + o),
+  ..."add sub mul".split(" ").map((o) => "F32." + o),
+  ...["U32.", "F32."].flatMap((t) => CMPS.split(" ")
+    .map((o) => t + o.split(":")[0]))]);
+
+const PICK_FUEL = { ops: 4, leaves: 8 };
+
+const PICK_TAB = 4;
+
+function enum_k(k: Name): number {
+  const f = FL.book.ctrs[k]?.f;
+  const tld = f && tld_of(f);
+  return tld?.$ === "ADT" && tld.c.length > 1 && !WORDS[f]
+    && tld.c.every((c) => ctr_live(c).length === 0) ? tld.c.length : 0;
+}
+
+function pick_tree(t: HTerm, fuel: typeof PICK_FUEL): boolean {
+  const s = term_strip(t);
+  if (s.$ === "Lam") {
+    return pick_tree(term_open(s).b, fuel);
+  }
+  if (s.$ === "Mat") {
+    const { arms, end } = mat_arms(s);
+    return arms.every(([, h]) => pick_tree(h, fuel))
+      && (arms.length >= enum_k(arms[0][0]) || pick_tree(end, fuel))
+      && enum_k(arms[0][0]) > 0;
+  }
+  if (s.$ === "Var" || term_const(s)) {
+    return --fuel.leaves >= 0;
+  }
+  const m = term_spine(s);
+  const k = m.t.$ === "Ref" ? m.t.k : "";
+  return (PICK_OPS.has(k) && intr_of(k) !== undefined || m.k !== null
+    && !m.b && pick_def(m.k)) && --fuel.ops >= 0
+    && m.args.every((a) => pick_tree(a, fuel));
+}
+
+function pick_def(k: Name): boolean {
+  return memo(FL.picks, k, () => {
+    FL.picks.set(k, false);
+    let s = term_strip(fun_of(k).h ?? Bend.Efq());
+    while (s.$ === "Lam") {
+      s = term_strip(term_open(s).b);
+    }
+    return s.$ === "Mat" && pick_tree(s, { ...PICK_FUEL });
+  });
+}
+
+// The words of a value of type T that are F32s.
+function ty_floats(T: HTerm | null, lay: Lay): boolean[] {
+  const t = ty_adt(T);
+  const tld = t && tld_of(t.k);
+  const fs = t?.k === "F32" ? [true] : tld?.$ === "ADT" && tld.c.length === 1
+    && !WORDS[t!.k] ? ctr_doms(tld.c[0], t!.x).flatMap((F) =>
+      ty_floats(F, lay_of(F))) : [];
+  return fs.length === lay.ks.length ? fs : lay.ks.map(() => false);
+}
+
+// A pick def's call on words is its body inlined, its type's leading
+// erased arguments put in.
+function emit_pick(sc: Scope, m: Spine): Val | null {
+  if (FL.js || m.k === null || m.b || !pick_def(m.k)) {
+    return null;
+  }
+  let h = fun_of(m.k).h!;
+  let T = m.tld!.T;
+  let U: HTerm | null = null;
+  const lays: Lay[] = [];
+  m.all.forEach((a, i) => {
+    const all = ty_all(T);
+    const s = term_strip(h);
+    if (U === null && all.q.$ === "None" && s.$ === "Lam") {
+      h = s.f(a);
+    } else {
+      U ??= T;
+    }
+    if (m.live[i]) {
+      lays.push(lay_of(all.A));
+    }
+    T = all.B(a);
+  });
+  const ret = lay_of(T);
+  if ([...lays, ret].some((l) => l.ks.includes("box"))) {
+    return null;
+  }
+  const vs = emit_each(sc, m.args, lays).map((v, i) =>
+    pick_hold(sc, val_to(sc, v, lays[i])));
+  const dst = val_new(emit_hold(sc, ret.ks.map(() => "0"), "k", ret.ks), ret);
+  FL.floats.set(dst, ty_floats(T, ret));
+  emit_body({ ...sc, def: m.k, uses: new Map(), rest: [], spares: [] }, h,
+    U ?? T, vs, dst);
+  return dst;
+}
+
+// A pick's argument is held once, as each arm may read it, unless its
+// words are literals: a pick's lines count as a call's (HOT's and Ix's
+// caps on a function's lines, with its HOT calls inlined).
+function pick_hold(sc: Scope, v: Val): Val {
+  return v.ws.every((w) => /^\d+u?l*$/.test(w)) ? v : val_hold(sc, v, "a");
+}
+
+// A pick in a tail is a table if its arms are 4+ constants, else a select
+// of its arms' words, each arm emitted in turn: what no arm reads is
+// dropped first, and what an arm reads is words.
+function emit_select(sc: Scope, x: Of<"Mat">, ty: HTerm | null,
+  args: Val[], dst: Val | null, sw: string,
+  lv: [string, HTerm, (al: Scope) => Val[]][]): boolean {
+  const lay = dst?.lay ?? sc.seg.ret;
+  const { arms, end } = mat_arms(x);
+  if (FL.js || !enum_k(arms[0][0]) || lay.ks.includes("box")
+    || args.some((v) => v.lay.ks.includes("box"))
+    || [...sc.uses].some(([p, b]) => rest_use([x], p) > 0
+      && b.val.lay.ks.includes("box"))) {
+    return false;
+  }
+  let T = ty;
+  args.forEach(() => {
+    T = T && ty_all(T).B(DUMMY);
+  });
+  const by = new Map(arms);
+  const tab = lv.length >= PICK_TAB && args.length === 1 && T !== null
+    && lay.ks.length === 1 ? emit_tab(sc, tld_of(FL.book.ctrs[arms[0][0]].f)
+      .c.map((c) => by.get(c.k) ?? end), T, sw) : null;
+  if (tab === null && !pick_tree(x, { ...PICK_FUEL })) {
+    return false;
+  }
+  bind_dead(sc, [x]);
+  if (tab !== null) {
+    emit_put(sc, dst, val_new([tab], lay));
+    return true;
+  }
+  const fl = (dst && FL.floats.get(dst)) ?? ty_floats(T, lay);
+  const rest = args.slice(1).map((v) => pick_hold(sc, v));
+  // which words each arm puts as literals, directly or through a name it
+  // binds to one
+  const lits: boolean[][] = [];
+  const outs = lv.map(([, h, fs], i) => {
+    const o = val_new(emit_hold(sc, lay.ks.map(() => "0"), "k", lay.ks), lay);
+    const al = { ...sc, uses: new Map(sc.uses), spares: [] };
+    FL.floats.set(o, fl);
+    // an arm that only puts names (variables, literals) is those names; an
+    // expression keeps its temp (x >> 1 put in the select ran closures/cps
+    // 1.30x the cycles: clang laid the loop out differently)
+    const at = sc.seg.lines.length - o.ws.length;
+    emit_body(al, h, null, [...fs(al), ...rest], o);
+    const xs = sc.seg.lines.slice(at + o.ws.length);
+    const ws = o.ws.map((w, j) => new RegExp(`^\\s*${w} = (.*);$`)
+      .exec(xs[j] ?? "")?.[1]);
+    const put = (w: string) => xs.map((x) => new RegExp(`^\\s*(?:\\w+ )?${w}`
+      + ` = (\\w+);$`).exec(x)?.[1]).findLast((v) => v !== undefined);
+    const lit = (v: string | undefined, n: number): boolean => v !== undefined
+      && (/^\d+u?l*$/.test(v) || n > 0 && lit(put(v), n - 1));
+    lits[i] = o.ws.map((w) => lit(w, 2));
+    if (xs.length !== o.ws.length || ws.some((w) => !/^\w+$/.test(w ?? ""))) {
+      return o;
+    }
+    sc.seg.lines.length = at;
+    return val_new(ws as string[], lay);
+  });
+  // a word's select of no literal is a branch in C: clang makes it a select
+  // itself once inlining shows its operands, but canonicalizes a ternary
+  // before, and missed gsm_dec's I32.asr (on a's sign, ~(~a >> n) or a >> n)
+  // as one ashr: 1.55x the instructions. A literal arm keeps the ternary,
+  // which clang folds to arithmetic (lift's stim, b | l | t | d of picks
+  // between a word and 0, ran 1.04x the instructions as branches), and so
+  // does an F32 (a float register). The branch puts a local word of the
+  // pick itself (unless a test or an arm reads it), one line as the ternary:
+  // caps count a function's lines, and a temp and its copy per word took HOT
+  // off deflate's match loop on the integration (tar create 1.25x the time).
+  // A word of the result (o[j]) keeps a temp: clang holds a store per branch
+  // as blocks until late, and inlined awfy/json's vec_new less (1.21x)
+  const rd = new Set([...lv.map(([c]) => c), ...outs.flatMap((o) => o.ws)]
+    .flatMap((r) => r.match(/\w+/g) ?? []));
+  const ws = lay.ks.map((kd, j) => {
+    if (!fl[j] && !lits.some((l) => l[j])) {
+      const at = dst?.ws[j] ?? "";
+      const own = /^\w+$/.test(at) && !rd.has(at);
+      const t = own ? at : name_local(sc, "k");
+      file_push(sc, (own ? "" : `${lay_c(kd)} ${t} = 0; `) + outs.map((o, i) =>
+        `${i === 0 ? "" : "} else "}${i < outs.length - 1
+          ? `if (${lv[i][0]}) ` : ""}{ ${t} = ${o.ws[j]};`).join(" ") + " }");
+      return t;
+    }
+    const w = (o: Val) => fl[j] ? `f32_unbox(${o.ws[j]})` : o.ws[j];
+    const e = outs.slice(0, -1).reduceRight((r, o, i) =>
+      `${lv[i][0]} ? ${w(o)} : ${r}`, w(outs.at(-1)!));
+    return fl[j] ? `f32_rewrap(${e})` : `(${e})`;
+  });
+  emit_put(sc, dst, val_new(ws, lay));
+  return true;
 }
 
 function emit_clo(sc: Scope, x: HTerm, ty: HTerm | null): Val {
@@ -2303,6 +2513,10 @@ function emit_expr(sc: Scope, tm: HTerm, ty0: HTerm | null,
         return emit_expr(sc, got, ty, at);
       }
       const m = term_spine(x);
+      const p = emit_pick(sc, m);
+      if (p !== null) {
+        return p;
+      }
       if (flat_call(x)) {
         return emit_spin(sc, m);
       }
@@ -2407,6 +2621,10 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
       if (ck.k === null) {
         return emit_put(sc, dst, emit_expr(sc, x, ty, dst?.lay ?? sc.seg.ret));
       }
+      const p = emit_pick(sc, ck);
+      if (p !== null) {
+        return emit_put(sc, dst, p);
+      }
       const { h, ret } = fun_of(ck.k);
       const once = FL.sites.get(ck.k) === 1 && !ck.b && !def_foreign(ck.tld)
         && (ret !== BOX || sc.seg.ret === BOX);
@@ -2501,7 +2719,16 @@ function emit_fork(sc: Scope, x: Of<"Let">): void {
 function emit_row(sc: Scope, t: HTerm, ty: HTerm): number | null {
   const k = ty_adt(ty)?.k ?? "";
   if (!WORDS[k]) {
-    return null;
+    // a box is no word: folding t for it would only spend the unit's fuel
+    const ks = FL.js ? [] : lay_of(ty).ks;
+    const c = ks.length !== 1 || ks[0] === "box" ? null
+      : term_strip(row_term(sc, t));
+    const fs = c?.$ === "Ctr" ? ctr_flds(c) : [];
+    return c?.$ !== "Ctr" || FL.book.ctrs[c.k]?.f !== k ? null
+      : enum_k(c.k) ? tld_of(k).c.findIndex((d) => d.k === c.k)
+      : fs.length === 1 && tld_of(k).c.length === 1
+      ? emit_row(sc, fs[0], ctr_doms(FL.book.ctrs[c.k], ty_adt(ty)!.x)[0])
+      : null;
   }
   const s = row_term(sc, t);
   if (k === "F32" && term_const(s)) {
@@ -2603,6 +2830,9 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
         : [`${sw} == ${Object.keys(lay.arms!).indexOf(k)}`, h,
           () => val_arm(u, k)];
     });
+  if (x.$ === "Mat" && emit_select(sc, x, ty, args, dst, sw, lv)) {
+    return;
+  }
   emit_chain(sc, lv.map(([c, h, fs]) => [c, () => {
     const al = { ...sc, uses: new Map(sc.uses), spares: sc.spares.slice() };
     bind_dead(al, [h]);
