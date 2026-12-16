@@ -315,7 +315,7 @@ export type Env = List<HTerm | ((s?: Span) => HTerm)>;
 export type Ctr  = { k: Name; n: number; T: HTerm; f: Name }
 export type Ctrs = Array<Ctr>;
 export type ADT  = { $: "ADT"; n: number; g: number; T: HTerm; c: Ctrs; b?: Bool; };
-export type Def  = { $: "Def"; n: number; x: number; T: HTerm; v: HTerm | null; e?: LTerm; b?: Bool; u?: Bool; i?: string[]; m?: string; l?: Bool; w?: LTerm; };
+export type Def  = { $: "Def"; n: number; x: number; T: HTerm; v: HTerm | null; e?: LTerm; b?: Bool; u?: Bool; i?: string[]; m?: string; l?: Bool; w?: Def; };
 export type TLD  = ADT | Def;
 export type Book = { tlds: Record<Name, TLD>; ctrs: Record<Name, Ctr>; order: Name[]; hols: number; tmps: Record<Name, Map<string, Name>>; };
 
@@ -2585,13 +2585,13 @@ export function parse_def(p: Parse, u: Bool): void {
     }
   } else {
     const vars = tele.map((cell): PVar => ({ $: "PVar", k: cell[1], i: cell[2], q: Lone(), s: cell[4] }));
-    const body = (p: Parse) => term_lower(term_higher(body_flatten(parse_body(p), vars, () => p.frs++)));
+    const body = (p: Parse) => term_higher(term_lower(term_higher(body_flatten(parse_body(p), vars, () => p.frs++))));
     if (p.lazy) {
       parse_later(p, def, tele, body);
     } else {
-      def.w = body(p);
-      def.v = term_higher(def.w);
+      def.v = body(p);
     }
+    def.w = def;
   }
   book.order.push(k);
 }
@@ -2601,7 +2601,7 @@ export function parse_def(p: Parse, u: Bool): void {
 // scope, as it would have been here.
 export const LAZY_V = new WeakSet<Def>();
 
-function parse_later(p: Parse, def: Def, tele: Array<[Quant, Name, number, LTerm, Span]>, body: (p: Parse) => LTerm): void {
+function parse_later(p: Parse, def: Def, tele: Array<[Quant, Name, number, LTerm, Span]>, body: (p: Parse) => HTerm): void {
   const at  = p.pos;
   const top = /\n(?=(?:def|type|law|@unsafe)\b)/g;
   top.lastIndex = at;
@@ -2610,32 +2610,21 @@ function parse_later(p: Parse, def: Def, tele: Array<[Quant, Name, number, LTerm
   const frs = p.frs;
   const ann = new Set(p.ann);
   p.pos = end;
-  const put = (f: "v" | "w", x: unknown) => Object.defineProperty(def, f, { value: x, writable: true, enumerable: true, configurable: true });
-  const force = () => {
-    put("v", null);
-    put("w", undefined);
+  const set = (v: HTerm | null) => Object.defineProperty(def, "v", { value: v, writable: true, enumerable: true, configurable: true });
+  LAZY_V.add(def);
+  Object.defineProperty(def, "v", { enumerable: true, configurable: true, set, get: () => {
     const q: Parse = { ...p, pos: at, stk: [], idx: new Map(), frs, ann, lazy: false };
     for (const cell of tele) {
       cell[1] !== "_" && parse_push(q, cell[1], cell[2]);
     }
-    const w = body(q);
+    const v = body(q);
     parse_skip(q);
     if (q.pos !== end && q.pos !== p.str.length) {
       throw new Error("bend: a base body parsed past its end (" + String(q.pos) + " != " + String(end) + ")");
     }
-    put("w", w);
-    put("v", term_higher(w));
-  };
-  LAZY_V.add(def);
-  for (const f of ["v", "w"] as const) {
-    Object.defineProperty(def, f, { enumerable: true, configurable: true, set: (x) => {
-      force();
-      put(f, x);
-    }, get: () => {
-      force();
-      return def[f];
-    } });
-  }
+    set(v);
+    return v;
+  } });
 }
 
 export function parse_book(book: Book, dir: string, src: string, ns: string, al: Record<Name, Name>, lazy = false): void {
@@ -3247,7 +3236,9 @@ function def_hgt(book: Book, k: Name): number {
   let h = HGT.get(k);
   if (h === undefined) {
     HGT.set(k, h = 0);
-    const st: unknown[] = [(book.tlds[k] as Def | undefined)?.w];
+    // w, the def as parsed, has its body before its turn declares it here
+    const w = (book.tlds[k] as Def | undefined)?.w;
+    const st: unknown[] = [w && term_lower(w.v as HTerm)];
     const seen = new Set<unknown>();
     while (st.length > 0) {
       const o = st.pop();
@@ -3330,10 +3321,10 @@ function compare_go(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: 
   if (lhs.$ === "Var" && rhs.$ === "Var" && cell_class(lhs) === cell_class(rhs)) {
     return true;
   }
-  if (book !== RIGID && MISS < MISSES) {
+  if (book !== RIGID && MISS < MISSES && (lazy_call(book, lhs) !== null || lazy_call(book, rhs) !== null)) {
     const row = TRIED.get(lhs) ?? new Set<HTerm>();
     TRIED.set(lhs, row);
-    if (!row.has(rhs) && row.add(rhs) && (lazy_call(book, lhs) !== null || lazy_call(book, rhs) !== null)) {
+    if (!row.has(rhs) && row.add(rhs)) {
       if (lazy_eq(book, lhs, rhs, dep, { n: 4096 })) {
         MISS = 0;
         return true;
