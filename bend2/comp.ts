@@ -2070,7 +2070,11 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false): Val[] {
     }
     const v = val_to(sc, b, lays[i]);
     if (!brw[i]) {
-      val_own(v);
+      // a word read under a borrowed copy's root comes back counted
+      const ws = val_own(v);
+      if (ws.some((w, j) => w !== v.ws[j])) {
+        return val_new(ws.map((w) => emit_alias(sc, w, "c")), v.lay);
+      }
     } else if (!(vs[i] === null && v === b) && !ctr_packed(x)) {
       val_own(v, at);
     }
