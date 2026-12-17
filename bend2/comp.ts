@@ -714,6 +714,7 @@ function wide_let(t: Of<"Let">): boolean {
   return memo(FL.wides, t, () => {
     const r = t.k.length === 1 ? nat_rng(t.v[0]) : NAT_TOP;
     const { ps: [p], b } = term_open(t);
+    FL.rngs.set(p.i, rng_fits(r, false) ? r : NAT_TOP);
     if (rng_fits(r, false) || !rng_fits(r, true)
       || term_any(b, (s, tail) => s.$ === "Let" && s.k.length > 1
         || !tail && term_spine(s).k !== null && !flat_call(s))) {
