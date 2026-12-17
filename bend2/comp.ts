@@ -118,6 +118,8 @@ const WORDS: Record<string, Lay> = Object.setPrototypeOf(
 
 const WIDE = 247;
 
+const INST_GEN = 2;
+
 const ERRS = ("|*|*|out of memory: run again with a bigger span, as in"
   + " +RTS --gpu 8GB|a function the device does not hold|a Nat past the"
   + " largest immediate 2^48-1|*|memory fault (machine stack overflow?)|an"
@@ -1860,6 +1862,178 @@ function main_pure(book: Bend.Book, whole = false): Bend.Book {
   return b;
 }
 
+// Inst
+// ====
+
+// A flat generic def called with closed erased leading arguments at which
+// its parameters or result take other layouts (a record or a word where the
+// generic def takes a box) gets a copy per instance, those arguments
+// applied, and the call names the copy; the copy's own calls at the same
+// arguments name it, so a loop stays one. The copy's spin takes and returns
+// the instance's words (#1588, lost in #1817: bendlang/bend#2375). Past WIDE
+// words fun_of boxes the parameters as for any def. Runs after file_book
+// (flat_of), which runs again, in a new file, over the book with the copies
+// and the calls written again.
+
+function inst_book(): boolean {
+  const copies = new Map<string, Name | null>();
+  const tlds: Record<Name, Bend.TLD> = Object.assign(Object.create(null),
+    FL.book.tlds);
+  const old = FL.book;
+  FL.book = { ...old, tlds };
+  const todo = [...FL.srcs.keys()].filter((d) => done_live(tld_of(d)));
+  // copies of copies stop at INST_GEN (a call that grows its erased
+  // argument, as polymorphic recursion does, would copy without end)
+  const gen = new Map<Name, number>();
+  let at = 0;
+  const lead = (k: Name): number => {
+    const tld = tld_of(k);
+    if (!done_live(tld) || def_foreign(tld) || tld.x !== 0 || !tld.e
+      || !flat_of(k)) {
+      return 0;
+    }
+    const doms = tele_unbind(tld.T).doms;
+    return Math.max(doms.findIndex(dom_live), 0);
+  };
+  const copy = (k: Name, xs: Bend.LTerm[]): Name | null => {
+    const key = k + "\0" + xs.map((x) => lt_text(lt_bare(x))).join("\0");
+    if (!copies.has(key) && at >= INST_GEN) {
+      return null;
+    }
+    return memo(copies, key, () => {
+      const tld = tld_of(k) as Bend.Def;
+      const as = xs.map((x) => Bend.term_higher(lt_bare(x)));
+      const T = as.reduce((T: HTerm, a) => ty_all(T).B(a), tld.T);
+      const lays = (U: HTerm) => {
+        const { doms, ret } = tele_unbind(U);
+        return [...doms.filter(dom_live).map(([, , A]) => lay_of(A)),
+          lay_of(ret)];
+      };
+      const [ls, gs] = [lays(T), lays(tld.T)];
+      if (ls.length === gs.length && ls.every((l, i) => lay_eq(l, gs[i]))) {
+        return null;
+      }
+      const k2 = memo(FL.ids, "inst " + key, () => {
+        let n = copies.size;
+        while (tlds[k + "~at" + n]) {
+          n++;
+        }
+        return k + "~at" + n;
+      });
+      // the body applied, elaborated again at the instance's type
+      const def: Bend.Def = { ...tld, n: tld.n - xs.length, T,
+        v: as.reduce((v, a) => Bend.term_apply(v, a),
+          Bend.term_higher(lt_bare(tld.e))) };
+      try {
+        tlds[k2] = { ...def, v: null };
+        def.e = Bend.def_check(FL.book, k2, def);
+        tlds[k2] = def;
+      } catch {
+        delete tlds[k2];
+        return null;
+      }
+      todo.push(k2);
+      gen.set(k2, at + 1);
+      return k2;
+    });
+  };
+  // a call's head and its arguments, through annotations
+  const call = (t: any): [any, any[]] | null => {
+    const xs: any[] = [];
+    for (; t.$ === "App" || t.$ === "Ann"; t = t.$ === "App" ? t.f : t.x) {
+      if (t.$ === "App") {
+        xs.unshift(t.x);
+      }
+    }
+    return t.$ === "Ref" ? [t, xs] : null;
+  };
+  const go = (t: any): any => {
+    if (t === null || typeof t !== "object") {
+      return t;
+    }
+    if (Array.isArray(t)) {
+      const ys = t.map(go);
+      return ys.some((y, i) => y !== t[i]) ? ys : t;
+    }
+    if (t.$ === "App") {
+      const c = call(t);
+      const m = c ? lead(c[0].k) : 0;
+      if (c && m > 0 && c[1].length >= m
+        && c[1].slice(0, m).every((x) => term_shut(x))) {
+        const k2 = copy(c[0].k, c[1].slice(0, m));
+        if (k2 !== null) {
+          return c[1].slice(m).reduce((f, x) => ({ $: "App", f, x: go(x) }),
+            { ...c[0], k: k2 });
+        }
+      }
+    }
+    // a variable's v is its type or value, an annotation's T a type
+    let o: any = null;
+    for (const k in t) {
+      const v = k === "s" || k === "c" || (k === "T" && t.$ === "Ann")
+        || (k === "v" && t.$ === "Var") ? t[k] : go(t[k]);
+      if (v !== t[k]) {
+        o ??= { ...t };
+        o[k] = v;
+      }
+    }
+    return o ?? t;
+  };
+  for (let d = todo.pop(); d !== undefined; d = todo.pop()) {
+    const tld = tlds[d] as Bend.Def;
+    at = gen.get(d) ?? 0;
+    const e = go(tld.e);
+    if (e !== tld.e) {
+      tlds[d] = { ...tld, e };
+    }
+  }
+  if ([...copies.values()].every((k) => k === null)) {
+    FL.book = old;
+    return false;
+  }
+  return true;
+}
+
+// Whether a lowered term names no variable (a closed type argument): a
+// solved hole's variable is its value.
+function term_shut(t: unknown, seen = new Set<unknown>()): boolean {
+  if (t === null || typeof t !== "object" || seen.has(t)) {
+    return true;
+  }
+  seen.add(t);
+  const x = t as { $?: string; i?: number; v?: unknown };
+  return x.$ === "Var" ? x.i! < 0 && x.v !== undefined && term_shut(x.v, seen)
+    : Object.entries(t).every(([k, v]) => k === "s" || term_shut(v, seen));
+}
+
+// A lowered term without annotations, solved holes read as their values
+// (a value's free variables are levels of the term's own scope).
+function lt_bare(t: any): any {
+  if (t === null || typeof t !== "object") {
+    return t;
+  }
+  if (Array.isArray(t)) {
+    return t.map(lt_bare);
+  }
+  if (t.$ === "Ann") {
+    return lt_bare(t.x);
+  }
+  if (t.$ === "Var" && t.i < 0 && t.v !== undefined) {
+    return lt_bare(Bend.term_lower(t.v));
+  }
+  const o: any = {};
+  for (const k in t) {
+    if (k !== "s" && k !== "c") {
+      o[k] = lt_bare(t[k]);
+    }
+  }
+  return o;
+}
+
+function lt_text(t: unknown): string {
+  return JSON.stringify(t, (k, v) => k === "s" ? undefined : v);
+}
+
 // ANF
 // ===
 
@@ -2788,6 +2962,10 @@ function c_header(segs: Seg[], clos: string[]): string {
 export function compile_book(book: Bend.Book): string {
   FL = file_new(main_pure(book), false);
   file_book(["main", ...RUNTIME_ADTS]);
+  if (inst_book()) {
+    FL = file_new(FL.book, false);
+    file_book(["main", ...RUNTIME_ADTS]);
+  }
   const us = c_units();
   const all = us.flatMap((u) => u.segs);
   const clos = us.flatMap((u) => [...u.clos]);
