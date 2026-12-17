@@ -619,6 +619,12 @@ function rng_fits(r: Rng, wide: boolean | undefined): boolean {
   return r[1] <= (wide ? WIDE_TOP : NAT_TOP)[1];
 }
 
+// An operand past what a few Nats summed reach (2^52): a product of
+// words, a word shifted; a sum of Nats is left to the Nat checks.
+function rng_wide(r: Rng): boolean {
+  return r[1] >= 1n << 52n;
+}
+
 // JS holds it as a BigInt
 function rng_big(r: Rng): boolean {
   return r[1] >= 1n << 53n;
@@ -759,7 +765,7 @@ function wide_hit(x: HTerm): boolean {
   const m = term_spine(x);
   const op = wide_op(m);
   return op !== null && rng_fits(nat_rng(x), true) && (op.JS === undefined
-    || m.args.some((a) => !rng_fits(nat_rng(a), false)));
+    || m.args.some((a) => rng_wide(nat_rng(a))));
 }
 
 // Such an x in C or JS, over its operands', each in a wide place.
@@ -777,6 +783,9 @@ function wide_emit(x: HTerm, wide: boolean | undefined,
     && Bend.pmap_to_array(term_uses(t)).every(([, n]) => n === 0);
   if (shut(x, r) && rng_fits(r, wide)) {
     return String(r[0]) + (!FL.js ? "ull" : rng_big(r) ? "n" : "");
+  }
+  if (!rng_fits(r, wide) && !as.some(rng_wide)) {
+    return null;
   }
   const es = each(m.args.filter((a, i) => !shut(a, as[i])));
   const ws = m.args.map((a, i) => shut(a, as[i])
