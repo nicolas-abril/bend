@@ -93,7 +93,11 @@ type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 // CLO_APPLY and IO~emit are runtime segments (~ keeps files from declaring
 // them). FOLD_FUEL caps what unfolds add to a segment; a SPIN_FAR-char spin
 // is a device call (DFAR), and a host call too if it loops on F32 math (SLP
-// misjudges it); a node past WIDE pads to its size class.
+// misjudges it); one that does not loop, whose call passes SPIN_MEM words or
+// more through memory, of at most SPIN_WORD chars for each, is always inlined
+// on the host (SPIN, less spin_cap's); a node past WIDE pads to its size class.
+// A literal count entering an innermost cycle of several defs is hidden from
+// clang if it times the cycle's terms passes HIDE_BIG (emit_spin).
 
 const CLO_APPLY = "Clo~apply";
 
@@ -104,6 +108,14 @@ const EXACT = { fround: Math.fround, imul: Math.imul };
 const ROWS = new Map<string, (...xs: unknown[]) => Cell>();
 
 const SPIN_FAR = 8192;
+
+const SPIN_MEM = 6;
+
+const SPIN_WORD = 256;
+
+const SPIN_GROW = 16384;
+
+const HIDE_BIG = 12288;
 
 const USE0 = Bend.Emp<number>();
 
@@ -1009,6 +1021,9 @@ function mat_ops(eq: (k: Name) => string): string {
 // fun_of raises a def's arity by the lambdas its body opens past its
 // parameters under every arm. A def is flat if it and its callees have no
 // fork, no bang call and only tail self-calls; loop_of is its tail cycle.
+// A cycle of several defs is flat too if none calls another in an argument
+// and one is a head: each other def is named once in the cycle, so the
+// head's spin holds its body in place of that call.
 
 function fun_of(k: Name): Fun {
   return memo(FL.funs, k, () => {
@@ -1095,11 +1110,116 @@ function loop_of(k: Name): Name[] {
   return memo(FL.loops, k, () => (visit(k), FL.loops.get(k)!));
 }
 
+function loop_head(h: Name): boolean {
+  const all = loop_of(h);
+  return all.every((d) => d === h || all.reduce((n, c) => {
+    const k = FL.sites.get(c + " " + d) ?? 0;
+    return n + (k > 1 ? row_count(fun_of(c).h!, (s) => s.$ === "Ref"
+      && s.k === d) : k);
+  }, 0) === 1);
+}
+
+// The nodes of t that p holds of, as the emitter meets them: a literal match
+// on a word is its rows (mat_lits), each arm once. Walked as a term it is a
+// match per bit, so a default after one literal is there 32 times.
+function row_count(t: HTerm, p: (s: HTerm) => boolean): number {
+  const s = term_force(t);
+  const ks = s.$ === "Mat" && s.k === "U32"
+    ? mat_lits(s, s.k, DUMMY).map(([arm]) => arm) : term_kids(s);
+  return ks.reduce((n, x) => n + row_count(x, p), Number(p(s)));
+}
+
+// loop_count answers the parameters that count k's tail cycle down: a Nat
+// each def of the cycle matches or passes on, as itself or less, in one place
+// of every call in the cycle, less at least once in each turn.
+
+function loop_count(k: Name): number[] {
+  return memo(FL.counts, k, () => {
+    const all = loop_of(k);
+    all.forEach((d) => FL.counts.set(d, []));
+    const doms = all.length < 2 ? [] : tele_unbind(tld_of(k)!.T).doms;
+    doms.slice(0, fun_of(k).n).forEach((dm, i) => dom_live(dm)
+      && ty_adt(dm[2])?.k === "Nat" && loop_down(all, k, i)?.forEach((j, d) =>
+        FL.counts.get(d)!.push(j)));
+    return FL.counts.get(k) ?? [];
+  });
+}
+
+// the size of k's cycle in terms, 0 if a loop other than it is reachable
+// from it: clang runtime-unrolls an innermost loop only
+
+function loop_size(k: Name): number {
+  const all = loop_of(k);
+  const seen = new Set(all);
+  const bare = (d: Name): boolean => [...FL.srcs.get(d) ?? []].every((x) =>
+    seen.has(x) || (seen.add(x), loop_of(x).length === 0 && bare(x)));
+  let n = 0;
+  all.forEach((d) => term_any(fun_of(d).h!, () => (n++, false)));
+  return all.every(bare) ? n : 0;
+}
+
+function loop_down(all: Name[], k: Name, i: number): Map<Name, number> | null {
+  const at = new Map([[k, i]]);
+  const same: Name[][] = [];
+  const id = (x?: HTerm) => x && term_strip(x).$ === "Var"
+    ? (term_strip(x) as Of<"Var">).i : -1;
+  for (const d of at.keys()) {
+    const ps = Array.from({ length: fun_of(d).n }, () => probe("c"));
+    const less = new Map([[ps[at.get(d)!].i, false]]);
+    const go = (t: HTerm, xs: HTerm[]): boolean => {
+      const w = term_strip(t);
+      if (w.$ === "Lam" || w.$ === "Let" || w.$ === "Rwt") {
+        return w.$ === "Rwt" ? go(w.f, xs) : w.$ === "Lam" && xs.length > 0
+          ? go(w.f(xs[0]), xs.slice(1)) : go(term_open(w).b, xs);
+      }
+      if (w.$ === "Mat") {
+        const { arms, end } = mat_arms(w);
+        return go(end, xs) && arms.every(([c, h]) => {
+          const fs = Array.from({ length: FL.book.ctrs[c].n }, () => probe("f"));
+          fs.forEach((f) => c === "Succ" && less.has(id(xs[0]))
+            && less.set(f.i, true));
+          return go(h, xs.length > 0 ? [...fs, ...xs.slice(1)] : []);
+        });
+      }
+      const m = term_spine(w);
+      if (m.all.length > 0 && mat_head(term_strip(m.t))) {
+        return go(m.t, [...m.all, ...xs]);
+      }
+      const g = m.t.$ === "Ref" ? m.t.k : "";
+      if (!all.includes(g)) {
+        return true;
+      }
+      const js = m.all.map(id);
+      at.set(g, at.get(g) ?? js.findIndex((j) => less.has(j)));
+      const j = js[at.get(g)!];
+      if (!less.get(j)) {
+        same.push([d, g]);
+      }
+      return xs.length === 0 && m.k === g && less.has(j);
+    };
+    if (!go(fun_of(d).h!, ps)) {
+      return null;
+    }
+  }
+  // peel the defs no call passes the same count to: all go if each turn lessens
+  const left = new Set(all);
+  all.forEach(() => left.forEach((d) =>
+    same.some(([a, b]) => a === d && left.has(b)) || left.delete(d)));
+  return at.size === all.length && left.size === 0 ? at : null;
+}
+
 function flat_of(k: Name): boolean {
   return memo(FL.flats, k, () => {
-    const deps = FL.srcs.get(k);
-    FL.flats.set(k, false);
-    return deps != null && [...deps].every(flat_of);
+    const all = [k, ...loop_of(k)];
+    all.forEach((d) => FL.flats.set(d, false));
+    const ok = all.some(loop_head) && all.every((d) => {
+      const deps = FL.srcs.get(d);
+      return deps != null && [...deps].every((x) => all.includes(x)
+        || flat_of(x)) && !term_any(fun_of(d).h!, (s, tail) =>
+        !tail && all.includes(term_spine(s).k!));
+    });
+    all.forEach((d) => FL.flats.set(d, ok));
+    return ok;
   });
 }
 
@@ -1150,6 +1270,7 @@ function file_new(book: Bend.Book, js: boolean) {
     srcs: new Map<Name, Set<Name> | null>(),
     loops: new Map<Name, Name[]>(),
     flats: new Map<Name, boolean>(),
+    counts: new Map<Name, number[]>(),
     funs: new Map<Name, Fun>(),
     nodes: new Map<Name, Lay>(),
     lays: new Map<string, Lay>(),
@@ -1238,7 +1359,8 @@ function file_book(roots: Name[]): void {
         }
         if (!intr_of(s.k)) {
           src_add(s.k);
-          FL.sites.set(s.k, (FL.sites.get(s.k) ?? 0) + 1);
+          [s.k, d + " " + s.k].forEach((k) =>
+            FL.sites.set(k, (FL.sites.get(k) ?? 0) + 1));
         }
       }
       const ck = term_spine(s);
@@ -1864,12 +1986,17 @@ function main_pure(book: Bend.Book, whole = false): Bend.Book {
 // ===
 
 // A statement in normal form is a fork, a cut, a let of a value, or a tail.
-// A live over-application cuts its call prefix.
+// A live over-application cuts its call prefix. A call among arguments is
+// cut, a flat one too: it runs before the constructors around it, so what
+// it reads is still theirs (lent, not kept for it). In a fork a flat call
+// stays in its branch (cut, its result would wait for every call forked), and
+// in a partial application it runs when that is applied, if it ever is.
 
 function anf(t: HTerm, ty: HTerm | null = null): HTerm {
   const binds: [Of<"Var">, HTerm][] = [];
+  let stay = false;
   const cut = (r: HTerm, T: HTerm | null) => {
-    if (term_spine(r).k === null || flat_call(r)) {
+    if (term_spine(r).k === null || stay && flat_call(r)) {
       return r;
     }
     const p = probe("h");
@@ -1910,7 +2037,10 @@ function anf(t: HTerm, ty: HTerm | null = null): HTerm {
           const x = on ? go(f.x, false, null) : f.x;
           return g === f.f && x === f.x ? f : Bend.App(g, x, f.s);
         };
+        const was = stay;
+        stay ||= call_eta(s) !== null;
         const r = spine(s);
+        stay = was;
         return top ? r : cut(r, T);
       }
       case "Let": {
@@ -1953,6 +2083,7 @@ function anf(t: HTerm, ty: HTerm | null = null): HTerm {
   if (ps.length >= 2 && vs.some((v) => term_spine(v).k === null)) {
     return anf(ps.reduceRight((b, p, j) => let_open([p], [vs[j]], b), o.b));
   }
+  stay = ps.length >= 2;
   const ws = vs.map((v) => go(v, true, null));
   return wrap(on.every(Boolean) && ws.every((w, j) => w === x.v[j]) ? x
     : let_open(ps, ws, o.b));
@@ -2069,7 +2200,15 @@ function emit_put(sc: Scope, dst: Val | null, v: Val): void {
 function emit_spin(sc: Scope, ck: Spine): Val {
   const k = ck.k!;
   const { lays, ret } = fun_of(k);
-  const ws = emit_args(sc, ck).flatMap((v) => v.ws);
+  // clang runtime-unrolls a loop of an unknown count only: a known count it
+  // cannot unroll fully is hidden, if no other loop is in its cycle
+  const hid = loop_of(k).includes(sc.seg.def) ? []
+    : loop_count(k).map((q) => ck.live.slice(0, q).filter(Boolean).length);
+  const ws = emit_args(sc, ck).flatMap((v, i) => {
+    const n = Number(/^(\d+)ull$/.exec(v.ws[0])?.[1] ?? -1);
+    return hid.includes(i) && n * loop_size(k) > HIDE_BIG
+      ? [`NAT_HIDE(${v.ws[0]})`] : v.ws;
+  });
   const name = emit_native(sc, k);
   const o = name_local(sc, "o");
   const out = val_new(ret.ks.map((kd, j) =>
@@ -2109,8 +2248,13 @@ function emit_native(sc: Scope, k: Name): string {
       seg.spin ? "WL_SPIN" : "for (;;) {"],
       1), ...seg_text(seg.lines, 2), "  break;", "  }", "  return 1;", "}"];
     const text = body.join("\n");
-    const q = text.length + 1 < SPIN_FAR ? "INLINE"
-      : seg.spin && /\bf32_(?:unbox|rewrap)\(/.test(text) ? "FAR" : "DFAR";
+    // a call's results (o) and its words past six registers go through memory
+    const w = seg.ret.ks.length + Math.max(0, seg.ks.length
+      + seg.ks.filter(arr_q).length - 6);
+    const q = text.length + 1 >= SPIN_FAR
+      ? seg.spin && /\bf32_(?:unbox|rewrap)\(/.test(text) ? "FAR" : "DFAR"
+      : !seg.spin && w >= SPIN_MEM && text.length <= SPIN_WORD * w ? "SPIN"
+      : "INLINE";
     const head = `${q} Term ${name}(Env e, THR Term* o${seg.ks.map((kd, i) =>
       `, ${lay_c(kd)} r${i}` + (arr_q(kd) ? `, u64 q${i}` : "")).join("")})`;
     FL.unit!.segs.push({ ...seg, head, lines: [head + " {", ...body] });
@@ -2411,7 +2555,9 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
       const once = FL.sites.get(ck.k) === 1 && !ck.b && !def_foreign(ck.tld)
         && (ret !== BOX || sc.seg.ret === BOX);
       if (sc.seg.def !== ck.k && (flat_call(x) || (dst === null && once))) {
-        return flat_of(ck.k) ? emit_put(sc, dst, emit_spin(sc, ck))
+        return flat_of(ck.k) && !(dst && loop_head(sc.seg.def)
+          && loop_of(ck.k).includes(sc.seg.def))
+          ? emit_put(sc, dst, emit_spin(sc, ck))
           : emit_body({ ...sc, def: ck.k }, h!, ck.tld!.T,
             emit_args(sc, ck, true), dst);
       }
@@ -2729,6 +2875,20 @@ function c_units(): Unit[] {
   return [...FL.units.values()];
 }
 
+// A SPIN's copies may add SPIN_GROW chars over its call sites; past that clang
+// decides (its time on tacle/gsm_enc grew 6x).
+function spin_cap(segs: Seg[]): void {
+  const calls = segs.flatMap((s) => s.lines).join("\n")
+    .match(/\bspin_\w+\(e,/g);
+  for (const s of segs.filter((s) => s.head?.startsWith("SPIN "))) {
+    const n = calls?.filter((c) => c === s.fid + "(e,").length ?? 0;
+    if ((n - 1) * s.lines.join("\n").length > SPIN_GROW) {
+      s.head = s.head!.replace("SPIN", "INLINE");
+      s.lines[0] = s.head + " {";
+    }
+  }
+}
+
 function c_header(segs: Seg[], clos: string[]): string {
   const arg = val_new([""], W64);
   const entries = [...segs, seg_new("IO~emit", BOX, [arg]),
@@ -2799,6 +2959,7 @@ export function compile_book(book: Bend.Book): string {
   const dev = reach([...[...FL.bangs].map(seg_fid), ...wide ? clos : []]);
   const segs = all.filter((s) => !s.native && live.has(s.fid));
   const spins = all.filter((s) => s.native && live.has(s.fid));
+  spin_cap([...segs, ...spins]);
   const tabs = c_header(segs, clos);
   // a spin may call one defined after it
   const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
@@ -3245,9 +3406,13 @@ using namespace metal;
 #define FAR static __attribute__((noinline))
 
 // The device inlines a spin once per caller, so a long one is a call there.
-// The host lets clang decide, but for a long F32 loop (emit_native).
+// The host lets clang decide, but for a long F32 loop and for a spin short
+// for the words its call passes through memory, which clang does not price
+// (emit_native).
 #if DEVICE
 #define DFAR       FAR
+#define SPIN       INLINE
+#define NAT_HIDE(x) x
 #define LOCK(l)
 #define UNLOCK(l)
 #define WL_CASE(F) case F: {
@@ -3256,6 +3421,8 @@ using namespace metal;
 #define WL_DYN     WL_JMP
 #else
 #define DFAR       INLINE
+#define SPIN       INLINE __attribute__((always_inline))
+#define NAT_HIDE(x) ({ u64 h_ = (x); __asm__("" : "+r"(h_)); h_; })
 #define LOCK(l)    while (__atomic_exchange_n(&(l), 1, __ATOMIC_ACQUIRE)) {}
 #define UNLOCK(l)  __atomic_store_n(&(l), 0, __ATOMIC_RELEASE)
 #define WL_FN      FAR PRESERVE(preserve_none) Term
@@ -4394,6 +4561,9 @@ ${segs}
     WL_DYN(f);
   }}
 
+  // A task's continuation is a heap task, made by code running in turns:
+  // on the host it runs so, as a scheduler that took it would (a drain
+  // task's sequence ends with the task).
   WL_CASE(FID_EXIT)
     u32  n = rn;
     Term rv[WL_RESW];
@@ -4410,7 +4580,7 @@ ${segs}
       u64 wa = term_loc(cont);
       u32 wn = fid_arity(wf);
       WL_FRAME(cont)
-      seq = (seq & 1) | fid_nofk(wf) << 1;
+      seq = (DEVICE ? seq & 1 : 0) | fid_nofk(wf) << 1;
       WL_ARGS(wa, wn - n)
       heap_free(e, cls_fit(wn + 2), wa);
       WL_TAKE(rv)
