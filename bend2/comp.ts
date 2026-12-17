@@ -1877,8 +1877,8 @@ function main_pure(book: Bend.Book, whole = false): Bend.Book {
 
 function inst_book(): boolean {
   const copies = new Map<string, Name | null>();
-  const tlds: Record<Name, Bend.TLD> = Object.assign(Object.create(null),
-    FL.book.tlds);
+  // over the book's own (a book may inherit its defs: lits_book, io_base)
+  const tlds: Record<Name, Bend.TLD> = Object.create(FL.book.tlds);
   const old = FL.book;
   FL.book = { ...old, tlds };
   const todo = [...FL.srcs.keys()].filter((d) => done_live(tld_of(d)));
