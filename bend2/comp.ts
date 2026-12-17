@@ -2020,7 +2020,8 @@ function inst_book(): boolean {
       || !flat_of(k)) {
       return 0;
     }
-    const doms = tele_unbind(tld.T).doms;
+    // only among its own params: an eta-short def's type binds more
+    const doms = tele_unbind(tld.T).doms.slice(0, tld.n);
     return Math.max(doms.findIndex(dom_live), 0);
   };
   const copy = (k: Name, xs: Bend.LTerm[]): Name | null => {
