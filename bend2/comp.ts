@@ -89,6 +89,8 @@ type Scope = {
   low?: number;
   hole?: string;
   then?: (sc: Scope) => void;
+  // its expression's reader takes any 64-bit word as a Nat (Wide)
+  wide?: boolean;
 };
 
 // A spare an owned match left (not taken: read in place) knows its node's
@@ -146,6 +148,9 @@ type Unit = { name: string; segs: Seg[]; n: number; lent: Set<string>;
   miss?: Map<Has, Set<string>>; amiss: Set<string> };
 
 type Has = { has(k: string): boolean };
+
+// bounds, both included
+type Rng = [bigint, bigint];
 
 type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 
@@ -695,6 +700,235 @@ function tpl_ops(pre: string, names: string, C: string, JS = C) {
     const [k, o = k, jo = o] = p.split(":");
     return [pre + k, { C: C.replaceAll("$o", o), JS: JS.replaceAll("$o", jo) }];
   }));
+}
+
+// Wide
+// ====
+
+// A Nat past 2^48 - 1 fails stop where it is made, but one that only ends
+// in an op with a small answer (a word's low bits, a quotient, a remainder,
+// a comparison) never needs to be a Nat a value can hold. Where its bounds
+// stay under 2^64 it is one unsigned 64-bit word in C (a BigInt in JS past
+// 2^53): so U32.to_nat(a) * U32.to_nat(b) + U32.to_nat(c) + U32.to_nat(d),
+// at most 2^64 - 1, gives its low word by U32.from_nat and its high word by
+// Nat.div, as one 32 by 32 to 64-bit multiply. nat_rng bounds an expression
+// by its operations. An expression is in a wide place (sc.wide) if what
+// reads it takes any 64-bit word: an arithmetic op then takes wide operands
+// itself if its own bound is under 2^64, and is checked only where its place
+// is not wide and its bound past a Nat's. A let is wide
+// if all its uses are in wide places and it stays in C locals (no call that
+// is not flat follows it), and so is a flat def's parameter whose every use
+// reads it directly (Nat.is_eq's, or a user's high-word def).
+
+const NAT_TOP: Rng = [0n, (1n << 48n) - 1n];
+
+const WIDE_TOP: Rng = [0n, (1n << 64n) - 1n];
+
+const U32_TOP: Rng = [0n, (1n << 32n) - 1n];
+
+const WIDE_EATS = new Set(["U32.from_nat", "Nat.cmp", "Nat.is_lt"]);
+
+// by: the operator alone, for a divisor that is not 0
+type WideOp = { C: string; JS?: string; by?: string;
+  of: (a: Rng, b: Rng) => Rng };
+
+const WIDE_OPS: Record<Name, WideOp> = Object.setPrototypeOf({
+  "Nat.add": { C: "($0 + $1)",
+    of: ([a, b], [c, d]) => [a + c, b + d] },
+  "Nat.double": { C: "($0 + $0)",
+    of: ([a, b]) => [a + a, b + b] },
+  "Nat.mul": { C: "($0 * $1)",
+    of: ([a, b], [c, d]) => [a * c, b * d] },
+  "Nat.sub": { C: "($0 < $1 ? 0 : $0 - $1)", JS: "($0 < $1 ? 0n : $0 - $1)",
+    of: ([a, b], [c, d]) => [a > d ? a - d : 0n, b > c ? b - c : 0n] },
+  "Nat.div": { C: "($1 == 0 ? 0 : $0 / $1)", JS: "($1 ? $0 / $1 : 0n)",
+    by: "/",
+    of: ([a, b], [c, d]) => [c ? a / d : 0n, b / (c || 1n)] },
+  "Nat.mod": { C: "($1 == 0 ? $0 : $0 % $1)", JS: "($1 ? $0 % $1 : $0)",
+    by: "%",
+    of: ([a, b], [c, d]) => b < c ? [a, b] : [0n, c && d <= b ? d - 1n : b] },
+} satisfies Record<Name, WideOp>, null);
+
+function rng_fits(r: Rng, wide: boolean | undefined): boolean {
+  return r[1] <= (wide ? WIDE_TOP : NAT_TOP)[1];
+}
+
+// An operand past what a few Nats summed reach (2^52): a product of
+// words, a word shifted; a sum of Nats is left to the Nat checks.
+function rng_wide(r: Rng): boolean {
+  return r[1] >= 1n << 52n;
+}
+
+// JS holds it as a BigInt
+function rng_big(r: Rng): boolean {
+  return r[1] >= 1n << 53n;
+}
+
+function wide_op(m: Spine): WideOp | null {
+  const op = m.t.$ === "Ref" ? WIDE_OPS[m.t.k] : undefined;
+  return op !== undefined && (m.tld as Bend.Def).b && m.args.length
+    === (op === WIDE_OPS["Nat.double"] ? 1 : 2) ? op : null;
+}
+
+// The bounds of a Nat expression; one that is no op's is a value's. A flat
+// def of no arguments is its body.
+function nat_rng(t: HTerm): Rng {
+  const s = term_strip(t);
+  if (s.$ === "Var") {
+    return FL.rngs.get(s.i) ?? NAT_TOP;
+  }
+  if (s.$ === "Ctr") {
+    const [b, n] = nat_peel(s);
+    return b === null ? [BigInt(n), BigInt(n)] : NAT_TOP;
+  }
+  const m = term_spine(s);
+  const op = wide_op(m);
+  if (op !== null) {
+    const [x, y = x] = m.args.map(nat_rng);
+    return op.of(x, y);
+  }
+  return m.k !== null && m.all.length === 0 && flat_of(m.k)
+    ? nat_rng(fun_of(m.k).h!)
+    : m.t.$ === "Ref" && m.t.k === "U32.to_nat" && m.args.length === 1
+    && intr_of(m.t.k) ? u32_rng(m.args[0]) : NAT_TOP;
+}
+
+function u32_rng(t: HTerm): Rng {
+  const s = term_strip(t);
+  const u = term_const(s) ? Bend.u32_from_term(s) : null;
+  if (u !== null) {
+    return [BigInt(u), BigInt(u)];
+  }
+  const m = term_spine(s);
+  const k = m.t.$ === "Ref" && intr_of(m.t.k) && m.args.length === 2
+    ? m.t.k : "";
+  return k === "U32.and" ? [0n, m.args.map((a) => u32_rng(a)[1])
+    .reduce((a, b) => a < b ? a : b)]
+    : k === "U32.or" ? [m.args.map((a) => u32_rng(a)[0])
+    .reduce((a, b) => a > b ? a : b), U32_TOP[1]]
+    : k === "U32.shrn" ? [0n, u32_rng(m.args[0])[1] >> nat_rng(m.args[1])[0]]
+    : U32_TOP;
+}
+
+// Whether argument i of t is a wide place.
+function wide_arg(t: HTerm, i: number): boolean {
+  const m = term_spine(t);
+  return wide_op(m) !== null ? rng_fits(nat_rng(t), true)
+    : m.k !== null ? !m.b && wide_par(m.k, i)
+    : m.t.$ === "Ref" && WIDE_EATS.has(m.t.k) && intr_of(m.t.k) !== undefined;
+}
+
+// Whether every use of p in t is in a wide place, none of them in a closure
+// or an arm.
+function wide_use(t: HTerm, p: Of<"Var">, wide = false): boolean {
+  const s = term_force(t);
+  if (rest_use([s], p) === 0) {
+    return true;
+  }
+  switch (s.$) {
+    case "Var": {
+      return wide;
+    }
+    case "Ann": {
+      return wide_use(s.x, p, wide);
+    }
+    case "App": {
+      const m = term_spine(s);
+      return m.t.$ === "Ref" && m.k !== CLO_APPLY
+        && m.args.every((a, i) => wide_use(a, p, wide_arg(s, i)));
+    }
+    case "Let": {
+      return s.k.length === 1 && wide_use(s.v[0], p, wide_let(s))
+        && wide_use(term_open(s).b, p);
+    }
+    case "Ctr": {
+      return term_kids(s).every((x) => wide_use(x, p));
+    }
+    default: {
+      return false;
+    }
+  }
+}
+
+function wide_let(t: Of<"Let">): boolean {
+  return memo(FL.wides, t, () => {
+    const r = t.k.length === 1 ? nat_rng(t.v[0]) : NAT_TOP;
+    const { ps: [p], b } = term_open(t);
+    FL.rngs.set(p.i, rng_fits(r, false) ? r : NAT_TOP);
+    if (rng_fits(r, false) || !rng_fits(r, true)
+      || term_any(b, (s, tail) => s.$ === "Let" && s.k.length > 1
+        || !tail && term_spine(s).k !== null && !flat_call(s))) {
+      return false;
+    }
+    FL.rngs.set(p.i, r);
+    const ok = wide_use(b, p);
+    FL.rngs.set(p.i, ok ? r : NAT_TOP);
+    return ok;
+  });
+}
+
+function wide_par(k: Name, i: number): boolean {
+  return flat_of(k) && memo(FL.wpars, k + " " + String(i), () => {
+    FL.wpars.set(k + " " + String(i), false);
+    const { h, live, n } = fun_of(k);
+    if (ty_adt(live[i][2])?.k !== "Nat" || live.length !== n) {
+      return false;
+    }
+    let x = term_strip(h!);
+    for (let j = 0; x.$ === "Lam" && j < i; j++) {
+      x = term_strip(term_open(x).b);
+    }
+    if (x.$ !== "Lam") {
+      return false;
+    }
+    const { ps: [p], b } = term_open(x);
+    FL.rngs.set(p.i, WIDE_TOP);
+    let y = term_strip(b);
+    while (y.$ === "Lam") {
+      y = term_strip(term_open(y).b);
+    }
+    const ok = wide_use(y, p);
+    FL.rngs.set(p.i, ok ? WIDE_TOP : NAT_TOP);
+    return ok;
+  });
+}
+
+// Whether x is an op to emit as a word: its bounds stay under 2^64, and it
+// takes an operand past a Nat, or is one whose check that may spare.
+function wide_hit(x: HTerm): boolean {
+  const m = term_spine(x);
+  const op = wide_op(m);
+  return op !== null && rng_fits(nat_rng(x), true) && (op.JS === undefined
+    || m.args.some((a) => rng_wide(nat_rng(a))));
+}
+
+// Such an x in C or JS, over its operands', each in a wide place.
+function wide_emit(x: HTerm, wide: boolean | undefined,
+  each: (xs: HTerm[]) => string[]): string | null {
+  if (!wide_hit(x)) {
+    return null;
+  }
+  const m = term_spine(x);
+  const op = wide_op(m)!;
+  const r = nat_rng(x);
+  const as = m.args.map(nat_rng);
+  const big = FL.js && (op.JS !== undefined || [r, ...as].some(rng_big));
+  const shut = (t: HTerm, [a, b]: Rng) => a === b
+    && Bend.pmap_to_array(term_uses(t)).every(([, n]) => n === 0);
+  if (shut(x, r) && rng_fits(r, wide)) {
+    return String(r[0]) + (!FL.js ? "ull" : rng_big(r) ? "n" : "");
+  }
+  if (!rng_fits(r, wide) && !as.some(rng_wide)) {
+    return null;
+  }
+  const es = each(m.args.filter((a, i) => !shut(a, as[i])));
+  const ws = m.args.map((a, i) => shut(a, as[i])
+    ? String(as[i][0]) + (big ? "n" : FL.js ? "" : "ull")
+    : big ? `BigInt(${es.shift()!})` : es.shift()!);
+  const e = op.by && as[1][0] > 0n ? `(${ws[0]} ${op.by} ${ws[1]})`
+    : tpl(big && op.JS !== undefined ? op.JS : op.C, ws);
+  const ok = rng_fits(r, wide) ? e : `nat_chk(${FL.js ? "" : "e, "}${e})`;
+  return big && !(wide && rng_big(r)) ? `Number(${ok})` : ok;
 }
 
 // Tele
@@ -5070,6 +5304,9 @@ function file_new(book: Bend.Book, js: boolean) {
     effs: new Map<string, [string, string]>(),
     plain: false,
     hold: new Map<string, boolean>(),
+    rngs: new Map<number, Rng>(),
+    wides: new Map<Of<"Let">, boolean>(),
+    wpars: new Map<string, boolean>(),
     defs: new Map<Of<"Var">, HTerm>(),
     params: new Map<Of<"Var">, [Name, number]>(),
     heads: new Map<Name, HTerm>(),
@@ -6339,8 +6576,9 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false,
   const g = FL.grps.get(k);
   const at = (i: number) => g?.gs.find((y) => y.i === i)?.lay ?? lays[i];
   const vs = ck.xs.map((a, i) => xs[i].$ === "Var" ? null
-    : emit_expr({ ...sc, rest: [...xs.slice(i + 1).filter((x) =>
-      x.$ !== "Var"), ...vars, ...sc.rest] }, a, null, at(i)));
+    : emit_expr({ ...sc, wide: !ck.b && wide_par(k, i), rest: [
+      ...xs.slice(i + 1).filter((x) => x.$ !== "Var"), ...vars, ...sc.rest] },
+    a, null, at(i)));
   const gout = g ? grp_args(sc, ck, vs) : new Map<number, Val>();
   // A flat def that does not loop is lent an owned box its caller still
   // uses: the def keeps it where it owns it.
@@ -8009,6 +8247,15 @@ function nv_call(k: Name, as: (Nv | null | undefined)[]): Nv | undefined {
   return op ?? FL.nv?.R.get(k) ?? undefined;
 }
 
+// A wide op's answer by its operands' types, where one of them may pass a
+// Nat's bound: nv_op's bounds take each to fail there.
+function wide_nv(x: HTerm): Nv | null {
+  const [lo, hi] = nat_rng(x).map((n) => Number(n < NAT_TOP[1] ? n
+    : NAT_TOP[1]));
+  return rng_fits(nat_rng(x), false) || term_spine(x).args.some((a) =>
+    rng_wide(nat_rng(a))) ? [lo, hi] : null;
+}
+
 function nv_book(): void {
   const st: NvBook = FL.nv = { P: new Map(), E: new Map(), R: new Map(),
     top: new Set(), rel: new Map(), sites: new Map(), rels: false,
@@ -8278,6 +8525,7 @@ function nv_ev(t: HTerm, ty0: HTerm | null, pend: (NvArg & { p?: number })[],
       const o = term_open(x);
       x.v.forEach((v, j) => {
         const p = o.ps[j].i;
+        wide_let(x);
         env.set(p, nv_ev(v, null, [], cx) ?? NV_TOP);
         const d = nv_step(v, cx);
         if (d && d !== "same") {
@@ -8358,6 +8606,10 @@ function nv_ev(t: HTerm, ty0: HTerm | null, pend: (NvArg & { p?: number })[],
         return null;
       }
       const k = m.t.k;
+      const nv = wide_hit(x) ? wide_nv(x) : null;
+      if (nv !== null) {
+        return nv;
+      }
       if (intr_of(k)) {
         return nv_split(x, m, cx) ?? nv_op(k, as.map((a) => a.v)) ?? NV_TOP;
       }
@@ -8596,7 +8848,7 @@ function emit_intr(sc: Scope, k: Name, m: Spine, ty: HTerm | null): Val {
   }
   const steal = k === "Array.set" && place_take(sc, m.args.map(term_strip));
   const { bare, via } = ix_site(sc, k, m);
-  const args = emit_each(sc, m.args);
+  const args = emit_each({ ...sc, wide: WIDE_EATS.has(k) }, m.args);
   const nvs = args.map((v) => v.nv);
   const C = !FL.js && nv_safe(k, nvs) ? NV_BARE[k] : intr_of(k)!.C!;
   if (/^Array\.(new|clone)$/.test(k)
@@ -9244,6 +9496,8 @@ function emit_unfold(sc: Scope, m: Spine, deep = false): HTerm | null {
 function emit_expr(sc: Scope, tm: HTerm, ty0: HTerm | null,
   at: Lay | null): Val {
   const [x, ty] = ty_peel(tm, ty0);
+  const { wide } = sc;
+  sc = wide ? { ...sc, wide: false } : sc;
   switch (x.$) {
     case "Var": {
       return bind_pop(sc, x, at);
@@ -9252,7 +9506,14 @@ function emit_expr(sc: Scope, tm: HTerm, ty0: HTerm | null,
     case "App": {
       const got = emit_refold(sc, x);
       if (got !== x) {
-        return emit_expr(sc, got, ty, at);
+        return emit_expr({ ...sc, wide }, got, ty, at);
+      }
+      const op = wide_emit(x, wide, (xs) => emit_each({ ...sc, wide: true }, xs)
+        .map((v) => val_own(val_to(sc, v, W64))[0])
+        .map((w, i) => op_bare(xs[i]) ? w : emit_alias(sc, w, "a")));
+      if (op !== null) {
+        const nv = wide_nv(x);
+        return { ...val_new([op], W64), ...nv && { nv } };
       }
       const m = term_spine(x);
       const crc = emit_crc(sc, m);
@@ -9321,7 +9582,8 @@ function emit_zero(ty: HTerm | null): Val {
 function emit_let(sc: Scope, x: Of<"Let">): void {
   const o = term_open(x);
   FL.defs.set(o.ps[0], x.v[0]);
-  const v = val_hold(sc, emit_expr(sc, x.v[0], null, null), x.k[0]);
+  const v = val_hold(sc, emit_expr({ ...sc, wide: wide_let(x) }, x.v[0], null,
+    null), x.k[0]);
   if (FL.ix) {
     const got = iv(sc, x.v[0]);
     FL.ix.info.set(o.ps[0].i, got.hi === IX_MAX && got.p === undefined
@@ -9427,7 +9689,7 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
       }
       sc = { ...sc, rest: [] };
       const c0 = term_spine(x);
-      if (c0.k === null || crc_call(c0) !== null) {
+      if (c0.k === null || wide_hit(x) || crc_call(c0) !== null) {
         return emit_put(sc, dst, emit_expr(sc, x, ty, dst?.lay ?? sc.seg.ret));
       }
       if (dst_call(sc, c0)) {
@@ -11388,14 +11650,17 @@ function js_call(sc: Scope, k: Name, args: HTerm[], tail = false): string {
     return "null";
   }
   unit_need(k);
-  const exprs = args.map((x) => js_expr(sc, x));
+  const exprs = args.map((x, i) => js_expr({ ...sc, wide: WIDE_EATS.has(k)
+    || k !== CLO_APPLY && !intr_of(k) && i < fun_of(k).live.length
+    && wide_par(k, i) }, x));
   if (k === CLO_APPLY) {
     const [f, x] = exprs;
     return tail ? `run_tail(${f}, ${x})` : `${f}(${x})`;
   }
   const intr = intr_of(k);
   if (intr) {
-    return tpl(intr.JS!, exprs.map((e, i) => op_bare(args[i]) ? e
+    return tpl(k === "U32.from_nat" && rng_big(nat_rng(args[0]))
+      ? "nat_low($0)" : intr.JS!, exprs.map((e, i) => op_bare(args[i]) ? e
       : emit_hold(sc, [e], "x")[0]));
   }
   if (!fun_runs(tld)) {
@@ -11416,7 +11681,8 @@ function js_call(sc: Scope, k: Name, args: HTerm[], tail = false): string {
 function js_open(sc: Scope, x: Of<"Let">): HTerm {
   const o = term_open(x);
   let_live(x).forEach((on, j) => FL.names.set(o.ps[j].i, !on ? "null"
-    : emit_hold(sc, [js_expr(sc, x.v[j])], x.k[j])[0]));
+    : emit_hold(sc, [js_expr({ ...sc, wide: wide_let(x) }, x.v[j])],
+      x.k[j])[0]));
   return o.b;
 }
 
@@ -11446,12 +11712,20 @@ function js_key(n: Name): string {
 
 function js_expr(sc: Scope, tm: HTerm, ty0: HTerm | null = null): string {
   const [x, ty] = ty_peel(tm, ty0);
+  const { wide } = sc;
+  sc = wide ? { ...sc, wide: false } : sc;
   switch (x.$) {
     case "Var": {
       return FL.names.get(x.i) ?? x.k;
     }
     case "Ref":
     case "App": {
+      const op = wide_emit(x, wide, (xs) => xs.map((a) =>
+        js_expr({ ...sc, wide: true }, a)).map((e, i) => op_bare(xs[i]) ? e
+        : emit_hold(sc, [e], "x")[0]));
+      if (op !== null) {
+        return op;
+      }
       const m = term_spine(x);
       if (m.k !== null) {
         return js_call(sc, m.k, m.xs);
@@ -11540,10 +11814,11 @@ function js_func(sc: Scope, tm: HTerm, ty0: HTerm | null,
   const loop = loop_of(sc.seg.def);
   const at = loop.indexOf(ck.k ?? "");
   if (at >= 0) {
-    return file_push(sc, ...ck.xs.map((a, i) => `$${i} = ${js_expr(sc, a)};`),
+    return file_push(sc, ...ck.xs.map((a, i) => `$${i} = ${js_expr({ ...sc,
+      wide: wide_par(ck.k!, i) }, a)};`),
       `${loop.length > 1 ? `$pc = ${at}; ` : ""}continue;`);
   }
-  file_push(sc, `return ${ck.k === null ? js_expr(sc, x, ty)
+  file_push(sc, `return ${ck.k === null || wide_hit(x) ? js_expr(sc, x, ty)
     : js_call(sc, ck.k, ck.xs, true)};`);
 }
 
@@ -16103,7 +16378,7 @@ function u32_to_word(x) {
 }
 
 function cmp_new(a, b) {
-  return {$: a < b ? "LT" : a === b ? "EQ" : "GT"};
+  return {$: a < b ? "LT" : a > b ? "GT" : "EQ"};
 }
 
 function tup_new(a, b) {
@@ -16119,6 +16394,11 @@ function nat_chk(n) {
     throw "bend: ${ERRS[5]}";
   }
   return n;
+}
+
+// the low word of a Nat that may be a BigInt (Wide)
+function nat_low(n) {
+  return typeof n === "bigint" ? Number(BigInt.asUintN(32, n)) : n >>> 0;
 }
 
 function nat_in(n) {
