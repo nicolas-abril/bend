@@ -1879,12 +1879,17 @@ function main_pure(book: Bend.Book, whole = false): Bend.Book {
 // ===
 
 // A statement in normal form is a fork, a cut, a let of a value, or a tail.
-// A live over-application cuts its call prefix.
+// A live over-application cuts its call prefix. A call among arguments is
+// cut, a flat one too: it runs before the constructors around it, so what
+// it reads is still theirs (lent, not kept for it). In a fork a flat call
+// stays in its branch (cut, its result would wait for every call forked), and
+// in a partial application it runs when that is applied, if it ever is.
 
 function anf(t: HTerm, ty: HTerm | null = null): HTerm {
   const binds: [Of<"Var">, HTerm][] = [];
+  let stay = false;
   const cut = (r: HTerm, T: HTerm | null) => {
-    if (term_spine(r).k === null || flat_call(r)) {
+    if (term_spine(r).k === null || stay && flat_call(r)) {
       return r;
     }
     const p = probe("h");
@@ -1925,7 +1930,10 @@ function anf(t: HTerm, ty: HTerm | null = null): HTerm {
           const x = on ? go(f.x, false, null) : f.x;
           return g === f.f && x === f.x ? f : Bend.App(g, x, f.s);
         };
+        const was = stay;
+        stay ||= call_eta(s) !== null;
         const r = spine(s);
+        stay = was;
         return top ? r : cut(r, T);
       }
       case "Let": {
@@ -1968,6 +1976,7 @@ function anf(t: HTerm, ty: HTerm | null = null): HTerm {
   if (ps.length >= 2 && vs.some((v) => term_spine(v).k === null)) {
     return anf(ps.reduceRight((b, p, j) => let_open([p], [vs[j]], b), o.b));
   }
+  stay = ps.length >= 2;
   const ws = vs.map((v) => go(v, true, null));
   return wrap(on.every(Boolean) && ws.every((w, j) => w === x.v[j]) ? x
     : let_open(ps, ws, o.b));
