@@ -3306,7 +3306,7 @@ function cf_low(t: any): number {
 // applied in place and no closure is built. A copy reached again with the
 // same lambda (k passing it on unchanged, or through a def k calls) is
 // called again, so a recursion keeps one copy. One copy per def and lambda,
-// CLO_MAX per def, none of a def over CLO_SIZE terms, and a copy of k that
+// CLO_GROW terms of copies per def (clo_cost), and a copy of k that
 // passes k a new lambda leaves it a closure, so copies stop: so does one
 // made further down from a copy of k (k and a def it calls passing each
 // other a new lambda each step), and one of a copy of k, whose captures
@@ -3314,9 +3314,7 @@ function cf_low(t: any): number {
 // or a constant in place, any other argument bound by a let. C only; it
 // runs before file_book reads a body.
 
-const CLO_MAX = 64;
-const CLO_SIZE = 4096;
-const CLO_GROW = 16384;
+const CLO_GROW = 4096;
 const CLO_FAIL = { clo: true };
 const CLO_VAL = 16;
 const CLO_SPLIT = 4;
@@ -3895,9 +3893,8 @@ function clo_site(c: CloDef, k: Name, all: HTerm[], is: number[], d: number):
       const of = FL.clo_of.get(d);
       return !!of && ((of.src === src(k) && n >= of.n) || grows(of.from));
     };
-    mine.set(key, (mine.size + 1) * clo_size(k) > CLO_GROW
-      || mine.size >= CLO_MAX || grows(c.d)
-      || clo_size(k) > CLO_SIZE ? null
+    mine.set(key, (mine.size + 1) * clo_cost(k) > CLO_GROW || grows(c.d)
+      ? null
       : clo_make(c, k, ks, xs, cs, qs, tys, n, is.filter((i) => i < tld.n
         && Bend.term_strip(all[i]).$ !== "Lam"), all.length));
   }
@@ -3919,6 +3916,23 @@ function clo_live(t: HTerm, d: number, n: number, out: Set<number>): void {
   } else {
     term_kids(s).forEach((x) => clo_live(x, d, n, out));
   }
+}
+
+// The terms a copy of k adds to the program: its types are erased, and a
+// word's literal match is an arm per row (row_count). By clo_size, a def of
+// four lines that matches a U32 on 0 is 9,201 nodes.
+function clo_cost(k: Name): number {
+  return memo(FL.ccost, k, () => row_count(fun_of(k).h!, () => true));
+}
+
+// The nodes of t that p holds of, as the emitter meets them: a literal match
+// on a word is its rows (mat_lits), each arm once. Walked as a term it is a
+// match per bit, so a default after one literal is there 32 times.
+function row_count(t: HTerm, p: (s: HTerm) => boolean): number {
+  const s = term_force(t);
+  const ks = s.$ === "Mat" && s.k === "U32"
+    ? mat_lits(s, s.k, DUMMY).map(([arm]) => arm) : term_kids(s);
+  return ks.reduce((n, x) => n + row_count(x, p), Number(p(s)));
 }
 
 function clo_size(k: Name): number {
@@ -4989,6 +5003,7 @@ function file_new(book: Bend.Book, js: boolean) {
     clos: new Map<Name, Map<string, Name | null>>(),
     clo_of: new Map<Name, { src: Name; n: number; from: Name }>(),
     csize: new WeakMap<object, number>(),
+    ccost: new Map<Name, number>(),
     trees: new Map<Name, boolean>(),
     counts: new Map<Name, number[]>(),
     funs: new Map<Name, Fun>(),
