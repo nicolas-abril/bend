@@ -1881,7 +1881,7 @@ function inst_book(): boolean {
   const tlds: Record<Name, Bend.TLD> = Object.create(FL.book.tlds);
   const old = FL.book;
   FL.book = { ...old, tlds };
-  const todo = [...FL.srcs.keys()].filter((d) => done_live(tld_of(d)));
+  const todo = [...FL.srcs.keys()].filter((d) => done_live(tlds[d]));
   // copies of copies stop at INST_GEN (a call that grows its erased
   // argument, as polymorphic recursion does, would copy without end)
   const gen = new Map<Name, number>();
