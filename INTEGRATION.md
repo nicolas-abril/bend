@@ -628,11 +628,11 @@ Checker benches (`bench/checker`), re-measured on 2026-12-16 at `839d8b5a`: 15 i
 Every open fork PR in `opt/integration`, by area. Each is on `main` unless marked stacked; PRs folded into a later one are in parentheses after it.
 
 ### Calls, returns and spins
-- [#14](https://github.com/nicolas-abril/bend/pull/14) continuations with the same code are one segment, so a return through them has one target.
+- [#14](https://github.com/nicolas-abril/bend/pull/14) continuations with the same code are one segment, so a return through them has one target. On `main` the device keeps the copies' cases (symreg's Metal program is 1.10x slower without them); here its switch is split in parts and that makes no difference, so only the test is in.
 - [#81](https://github.com/nicolas-abril/bend/pull/81) segments with the same code are one segment, of any kind (closures, continuations, def entries), to a fixpoint.
 - [#64](https://github.com/nicolas-abril/bend/pull/64) call returns: a call its callee answers at once runs the continuation in place; fork-free segments drop the seq test; answering arms copied where the jump they save is a call (replaces #19, #20, #45).
 - [#17](https://github.com/nicolas-abril/bend/pull/17) a statement's call unfolds into a def that is not flat.
-- [#22](https://github.com/nicolas-abril/bend/pull/22) defs that tail-call each other in a cycle run as one loop.
+- [#22](https://github.com/nicolas-abril/bend/pull/22) defs that tail-call each other in a cycle run as one loop; a flat call among arguments is cut ahead of its statement (2026-12-17: on integration kostya/bf 0.28x and clbg/k-nucleotide 0.62x the cycles, the collection 0.993x; the tables above predate it). It carries #33's change on `main`. Its rule that the host inlines a spin short for the words its call passes through memory is not here: HOT does that, and on top of it an earlier form of the rule cost ocaml-nbody 1.13x and gsm_enc 4.5x of clang's time.
 - [#36](https://github.com/nicolas-abril/bend/pull/36) parameters a cycle passes along unchanged go as one node.
 - [#18](https://github.com/nicolas-abril/bend/pull/18) a def whose tail adds calls to itself carries the sum in a parameter.
 - [#30](https://github.com/nicolas-abril/bend/pull/30) tail recursion modulo context: a constructor field filled by the call, and any associative op carried; a filter's step, and a hole behind a call that may drop nodes, keep their frames.
@@ -671,7 +671,7 @@ Every open fork PR in `opt/integration`, by area. Each is on `main` unless marke
 
 ### Parallel runtime and GPU
 - [#34](https://github.com/nicolas-abril/bend/pull/34) a hungry drain splits the oldest fork a sequential task has open.
-- [#33](https://github.com/nicolas-abril/bend/pull/33) a task's heap continuation runs in turns, not in the finished task's sequence.
+- [#33](https://github.com/nicolas-abril/bend/pull/33) a task's heap continuation runs in turns, not in the finished task's sequence (also in #22, which loses 3.2x on parallel-ml/delaunay at 10 threads without it).
 - [#43](https://github.com/nicolas-abril/bend/pull/43) a grow defers a forking def's leaf loop instead of running it whole (merged into `opt/integration`; no main-based PR).
 - [#44](https://github.com/nicolas-abril/bend/pull/44) adaptive yield budget for idle pool workers.
 - [#65](https://github.com/nicolas-abril/bend/pull/65) the IO wake pipe opens with the first IO helper, not at startup (replaces #46, whose other parts went to #16 and #34).
