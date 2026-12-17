@@ -96,6 +96,8 @@ type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 // misjudges it); one that does not loop, whose call passes SPIN_MEM words or
 // more through memory, of at most SPIN_WORD chars for each, is always inlined
 // on the host (SPIN, less spin_cap's); a node past WIDE pads to its size class.
+// A literal count entering an innermost cycle of several defs is hidden from
+// clang if it times the cycle's terms passes HIDE_BIG (emit_spin).
 
 const CLO_APPLY = "Clo~apply";
 
@@ -112,6 +114,8 @@ const SPIN_MEM = 6;
 const SPIN_WORD = 256;
 
 const SPIN_GROW = 16384;
+
+const HIDE_BIG = 12288;
 
 const USE0 = Bend.Emp<number>();
 
@@ -1112,6 +1116,85 @@ function loop_head(h: Name): boolean {
     n + (FL.sites.get(c + " " + d) ?? 0), 0) === 1);
 }
 
+// loop_count answers the parameters that count k's tail cycle down: a Nat
+// each def of the cycle matches or passes on, as itself or less, in one place
+// of every call in the cycle, less at least once in each turn.
+
+function loop_count(k: Name): number[] {
+  return memo(FL.counts, k, () => {
+    const all = loop_of(k);
+    all.forEach((d) => FL.counts.set(d, []));
+    const doms = all.length < 2 ? [] : tele_unbind(tld_of(k)!.T).doms;
+    doms.slice(0, fun_of(k).n).forEach((dm, i) => dom_live(dm)
+      && ty_adt(dm[2])?.k === "Nat" && loop_down(all, k, i)?.forEach((j, d) =>
+        FL.counts.get(d)!.push(j)));
+    return FL.counts.get(k) ?? [];
+  });
+}
+
+// the size of k's cycle in terms, 0 if a loop other than it is reachable
+// from it: clang runtime-unrolls an innermost loop only
+
+function loop_size(k: Name): number {
+  const all = loop_of(k);
+  const seen = new Set(all);
+  const bare = (d: Name): boolean => [...FL.srcs.get(d) ?? []].every((x) =>
+    seen.has(x) || (seen.add(x), loop_of(x).length === 0 && bare(x)));
+  let n = 0;
+  all.forEach((d) => term_any(fun_of(d).h!, () => (n++, false)));
+  return all.every(bare) ? n : 0;
+}
+
+function loop_down(all: Name[], k: Name, i: number): Map<Name, number> | null {
+  const at = new Map([[k, i]]);
+  const same: Name[][] = [];
+  const id = (x?: HTerm) => x && term_strip(x).$ === "Var"
+    ? (term_strip(x) as Of<"Var">).i : -1;
+  for (const d of at.keys()) {
+    const ps = Array.from({ length: fun_of(d).n }, () => probe("c"));
+    const less = new Map([[ps[at.get(d)!].i, false]]);
+    const go = (t: HTerm, xs: HTerm[]): boolean => {
+      const w = term_strip(t);
+      if (w.$ === "Lam" || w.$ === "Let" || w.$ === "Rwt") {
+        return w.$ === "Rwt" ? go(w.f, xs) : w.$ === "Lam" && xs.length > 0
+          ? go(w.f(xs[0]), xs.slice(1)) : go(term_open(w).b, xs);
+      }
+      if (w.$ === "Mat") {
+        const { arms, end } = mat_arms(w);
+        return go(end, xs) && arms.every(([c, h]) => {
+          const fs = Array.from({ length: FL.book.ctrs[c].n }, () => probe("f"));
+          fs.forEach((f) => c === "Succ" && less.has(id(xs[0]))
+            && less.set(f.i, true));
+          return go(h, xs.length > 0 ? [...fs, ...xs.slice(1)] : []);
+        });
+      }
+      const m = term_spine(w);
+      if (m.all.length > 0 && mat_head(term_strip(m.t))) {
+        return go(m.t, [...m.all, ...xs]);
+      }
+      const g = m.t.$ === "Ref" ? m.t.k : "";
+      if (!all.includes(g)) {
+        return true;
+      }
+      const js = m.all.map(id);
+      at.set(g, at.get(g) ?? js.findIndex((j) => less.has(j)));
+      const j = js[at.get(g)!];
+      if (!less.get(j)) {
+        same.push([d, g]);
+      }
+      return xs.length === 0 && m.k === g && less.has(j);
+    };
+    if (!go(fun_of(d).h!, ps)) {
+      return null;
+    }
+  }
+  // peel the defs no call passes the same count to: all go if each turn lessens
+  const left = new Set(all);
+  all.forEach(() => left.forEach((d) =>
+    same.some(([a, b]) => a === d && left.has(b)) || left.delete(d)));
+  return at.size === all.length && left.size === 0 ? at : null;
+}
+
 function flat_of(k: Name): boolean {
   return memo(FL.flats, k, () => {
     const all = [k, ...loop_of(k)];
@@ -1172,6 +1255,7 @@ function file_new(book: Bend.Book, js: boolean) {
     srcs: new Map<Name, Set<Name> | null>(),
     loops: new Map<Name, Name[]>(),
     flats: new Map<Name, boolean>(),
+    counts: new Map<Name, number[]>(),
     funs: new Map<Name, Fun>(),
     nodes: new Map<Name, Lay>(),
     lays: new Map<string, Lay>(),
@@ -2101,7 +2185,15 @@ function emit_put(sc: Scope, dst: Val | null, v: Val): void {
 function emit_spin(sc: Scope, ck: Spine): Val {
   const k = ck.k!;
   const { lays, ret } = fun_of(k);
-  const ws = emit_args(sc, ck).flatMap((v) => v.ws);
+  // clang runtime-unrolls a loop of an unknown count only: a known count it
+  // cannot unroll fully is hidden, if no other loop is in its cycle
+  const hid = loop_of(k).includes(sc.seg.def) ? []
+    : loop_count(k).map((q) => ck.live.slice(0, q).filter(Boolean).length);
+  const ws = emit_args(sc, ck).flatMap((v, i) => {
+    const n = Number(/^(\d+)ull$/.exec(v.ws[0])?.[1] ?? -1);
+    return hid.includes(i) && n * loop_size(k) > HIDE_BIG
+      ? [`NAT_HIDE(${v.ws[0]})`] : v.ws;
+  });
   const name = emit_native(sc, k);
   const o = name_local(sc, "o");
   const out = val_new(ret.ks.map((kd, j) =>
@@ -3309,6 +3401,7 @@ using namespace metal;
 #if DEVICE
 #define DFAR       FAR
 #define SPIN       INLINE
+#define NAT_HIDE(x) x
 #define LOCK(l)
 #define UNLOCK(l)
 #define WL_CASE(F) case F: {
@@ -3318,6 +3411,7 @@ using namespace metal;
 #else
 #define DFAR       INLINE
 #define SPIN       INLINE __attribute__((always_inline))
+#define NAT_HIDE(x) ({ u64 h_ = (x); __asm__("" : "+r"(h_)); h_; })
 #define LOCK(l)    while (__atomic_exchange_n(&(l), 1, __ATOMIC_ACQUIRE)) {}
 #define UNLOCK(l)  __atomic_store_n(&(l), 0, __ATOMIC_RELEASE)
 #define WL_FN      FAR PRESERVE(preserve_none) Term
