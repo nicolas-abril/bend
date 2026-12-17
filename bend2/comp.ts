@@ -1862,6 +1862,127 @@ function main_pure(book: Bend.Book, whole = false): Bend.Book {
   return b;
 }
 
+// Unbuilt
+// =======
+
+// A constructor that no def main reaches builds (in Bend or in a foreign
+// def's C) is never a value, so a datatype that enters itself only through
+// such constructors (Box{v: T} beside a BoxRec{b: Box<T>} nothing builds)
+// is a plain record, laid out flat. Each such type loses them, and each
+// reached def that matches one is written again without its arm and
+// elaborated by bend.ts' def_check against the type; if one is refused, the
+// type stays. The runtime's types (OWNED), a type a foreign def's or main's
+// type names, and one with a dropped constructor a def's type names, stay.
+// C only.
+
+function unbuilt_book(): void {
+  const reach = new Set<Name>();
+  const built = new Set<Name>();
+  const todo: Name[] = ["main"];
+  const scan = (x: unknown, seen: Set<unknown>): void => {
+    if (x === null || typeof x !== "object" || seen.has(x)) {
+      return;
+    }
+    seen.add(x);
+    const t = x as { $?: string; k?: Name };
+    if (t.$ === "Ref" && !reach.has(t.k!)) {
+      todo.push(t.k!);
+    } else if (t.$ === "Ctr") {
+      built.add(t.k!);
+    }
+    Object.entries(x).forEach(([k, v]) => k !== "s" && scan(v, seen));
+  };
+  while (todo.length > 0) {
+    const k = todo.pop()!;
+    const tld = tld_of(k);
+    if (reach.has(k) || tld?.$ !== "Def") {
+      continue;
+    }
+    reach.add(k);
+    scan(Bend.term_lower(tld.T), new Set());
+    scan(tld.e ?? null, new Set());
+    if (def_foreign(tld)) {
+      const path = tld.i.find((x) => x.endsWith(".c"));
+      if (path === undefined) {
+        return;
+      }
+      c_ids(fs.readFileSync(fs.realpathSync(path), "utf8"), tld.m ?? "",
+        (p, q) => p === "CID" && built.add(q));
+    }
+  }
+  const names = (text: string, ks: Name[]) =>
+    ks.some((k) => text.includes(`"k":${JSON.stringify(k)}`));
+  let texts: Map<Name, [string, string]> | null = null;
+  for (const [T, adt] of Object.entries(FL.book.tlds)) {
+    if (adt.$ !== "ADT" || adt.b || OWNED.includes(T)) {
+      continue;
+    }
+    const dead = adt.c.filter((c) => !built.has(c.k)).map((c) => c.k);
+    const self = () => (tld_of(T) as Bend.ADT).c.some((c) =>
+      ctr_doms(c).some((F) => ty_holds(F, T)));
+    if (dead.length === 0 || dead.length === adt.c.length || !self()) {
+      continue;
+    }
+    texts ??= new Map([...reach].map((k) => [k, [lt_text(Bend.term_lower(
+      tld_of(k).T)), lt_text((tld_of(k) as Bend.Def).e ?? null)]]));
+    if ([...texts].some(([k, [tT]]) => names(tT, dead) || (names(tT, [T])
+      && (k === "main" || def_foreign(tld_of(k)))))) {
+      continue;
+    }
+    const old = FL.book;
+    const ctrs = Object.assign(Object.create(null), old.ctrs);
+    dead.forEach((k) => delete ctrs[k]);
+    const book = { ...old, ctrs, tlds: Object.assign(Object.create(null),
+      old.tlds, { [T]: { ...adt, c: adt.c.filter((c) => built.has(c.k)) } }) };
+    FL.book = book;
+    FL.hold.clear();
+    let ok = !self();
+    for (const [k, [, te]] of texts) {
+      const tld = old.tlds[k] as Bend.Def;
+      if (!ok || !tld.e || !names(te, dead)) {
+        continue;
+      }
+      const def: Bend.Def = { ...tld,
+        v: Bend.term_higher(lt_unarm(tld.e, dead)) };
+      try {
+        ok &&= tld.x === 0;
+        book.tlds[k] = { ...def, v: null };
+        def.e = Bend.def_check(book, k, def);
+        book.tlds[k] = def;
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok) {
+      FL.book = old;
+    }
+    FL.hold.clear();
+  }
+}
+
+// An unannotated lowered term without the arms of the constructors ks.
+function lt_unarm(t: any, ks: Name[]): any {
+  if (t === null || typeof t !== "object") {
+    return t;
+  }
+  if (Array.isArray(t)) {
+    return t.map((x) => lt_unarm(x, ks));
+  }
+  if (t.$ === "Ann") {
+    return lt_unarm(t.x, ks);
+  }
+  if (t.$ === "Mat" && ks.includes(t.k)) {
+    return lt_unarm(t.m, ks);
+  }
+  const o: any = {};
+  for (const k in t) {
+    if (k !== "s" && k !== "c") {
+      o[k] = lt_unarm(t[k], ks);
+    }
+  }
+  return o;
+}
+
 // Inst
 // ====
 
@@ -2961,6 +3082,7 @@ function c_header(segs: Seg[], clos: string[]): string {
 
 export function compile_book(book: Bend.Book): string {
   FL = file_new(main_pure(book), false);
+  unbuilt_book();
   file_book(["main", ...RUNTIME_ADTS]);
   if (inst_book()) {
     FL = file_new(FL.book, false);
