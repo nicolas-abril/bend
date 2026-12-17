@@ -6545,8 +6545,10 @@ function inst_book(): boolean {
         return [...doms.filter(dom_live).map(([, , A]) => lay_of(A)),
           lay_of(ret)];
       };
+      // a word goes in one register either way: only records gain
       const [ls, gs] = [lays(T), lays(tld.T)];
-      if (ls.length === gs.length && ls.every((l, i) => lay_eq(l, gs[i]))) {
+      if (ls.length === gs.length && ls.every((l, i) => lay_eq(l, gs[i])
+        || l.arms === null && l.ks.length === 1)) {
         return null;
       }
       const k2 = memo(FL.ids, "inst " + key, () => {
