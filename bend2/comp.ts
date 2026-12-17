@@ -1913,7 +1913,8 @@ function unbuilt_book(): void {
   const names = (text: string, ks: Name[]) =>
     ks.some((k) => text.includes(`"k":${JSON.stringify(k)}`));
   let texts: Map<Name, [string, string]> | null = null;
-  for (const [T, adt] of Object.entries(FL.book.tlds)) {
+  for (const T in FL.book.tlds) {
+    const adt = FL.book.tlds[T];
     if (adt.$ !== "ADT" || adt.b || OWNED.includes(T)) {
       continue;
     }
@@ -1929,11 +1930,17 @@ function unbuilt_book(): void {
       && (k === "main" || def_foreign(tld_of(k)))))) {
       continue;
     }
+    // over the book's own (a book may inherit its defs: lits_book, io_base)
     const old = FL.book;
-    const ctrs = Object.assign(Object.create(null), old.ctrs);
-    dead.forEach((k) => delete ctrs[k]);
-    const book = { ...old, ctrs, tlds: Object.assign(Object.create(null),
-      old.tlds, { [T]: { ...adt, c: adt.c.filter((c) => built.has(c.k)) } }) };
+    const ctrs = Object.create(null);
+    for (const k in old.ctrs) {
+      if (!dead.includes(k)) {
+        ctrs[k] = old.ctrs[k];
+      }
+    }
+    const tlds = Object.create(old.tlds);
+    tlds[T] = { ...adt, c: adt.c.filter((c) => built.has(c.k)) };
+    const book = { ...old, ctrs, tlds };
     FL.book = book;
     FL.hold.clear();
     let ok = !self();
