@@ -172,6 +172,8 @@ type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 // that needs more than one part of 2^PART segments splits into calls of them:
 // Metal is superlinear in one switch, and a call costs with its callee's size.
 // 8 runs fastest; a bigger part compiles slower and gains nothing.
+// A literal count entering an innermost cycle of several defs is hidden from
+// clang if it times the cycle's terms passes HIDE_BIG (emit_spin).
 
 const CLO_APPLY = "Clo~apply";
 
@@ -204,6 +206,8 @@ const BASE_MAX = 8;
 const LANES = 16;
 
 const LANE_MIN = 8;
+
+const HIDE_BIG = 12288;
 
 const USE0 = Bend.Emp<number>();
 
@@ -2098,6 +2102,85 @@ function acc_def(d: Name): void {
     f.h = Bend.term_higher(Bend.term_lower(term_eta(Bend.App(Bend.Ref(w),
       unit), T, f.n, true)));
   }
+}
+
+// loop_count answers the parameters that count k's tail cycle down: a Nat
+// each def of the cycle matches or passes on, as itself or less, in one place
+// of every call in the cycle, less at least once in each turn.
+
+function loop_count(k: Name): number[] {
+  return memo(FL.counts, k, () => {
+    const all = loop_of(k);
+    all.forEach((d) => FL.counts.set(d, []));
+    const doms = all.length < 2 ? [] : tele_unbind(tld_of(k)!.T).doms;
+    doms.slice(0, fun_of(k).n).forEach((dm, i) => dom_live(dm)
+      && ty_adt(dm[2])?.k === "Nat" && loop_down(all, k, i)?.forEach((j, d) =>
+        FL.counts.get(d)!.push(j)));
+    return FL.counts.get(k) ?? [];
+  });
+}
+
+// the size of k's cycle in terms, 0 if a loop other than it is reachable
+// from it: clang runtime-unrolls an innermost loop only
+
+function loop_size(k: Name): number {
+  const all = loop_of(k);
+  const seen = new Set(all);
+  const bare = (d: Name): boolean => [...FL.srcs.get(d) ?? []].every((x) =>
+    seen.has(x) || (seen.add(x), loop_of(x).length === 0 && bare(x)));
+  let n = 0;
+  all.forEach((d) => term_any(fun_of(d).h!, () => (n++, false)));
+  return all.every(bare) ? n : 0;
+}
+
+function loop_down(all: Name[], k: Name, i: number): Map<Name, number> | null {
+  const at = new Map([[k, i]]);
+  const same: Name[][] = [];
+  const id = (x?: HTerm) => x && term_strip(x).$ === "Var"
+    ? (term_strip(x) as Of<"Var">).i : -1;
+  for (const d of at.keys()) {
+    const ps = Array.from({ length: fun_of(d).n }, () => probe("c"));
+    const less = new Map([[ps[at.get(d)!].i, false]]);
+    const go = (t: HTerm, xs: HTerm[]): boolean => {
+      const w = term_strip(t);
+      if (w.$ === "Lam" || w.$ === "Let" || w.$ === "Rwt") {
+        return w.$ === "Rwt" ? go(w.f, xs) : w.$ === "Lam" && xs.length > 0
+          ? go(w.f(xs[0]), xs.slice(1)) : go(term_open(w).b, xs);
+      }
+      if (w.$ === "Mat") {
+        const { arms, end } = mat_arms(w);
+        return go(end, xs) && arms.every(([c, h]) => {
+          const fs = Array.from({ length: FL.book.ctrs[c].n }, () => probe("f"));
+          fs.forEach((f) => c === "Succ" && less.has(id(xs[0]))
+            && less.set(f.i, true));
+          return go(h, xs.length > 0 ? [...fs, ...xs.slice(1)] : []);
+        });
+      }
+      const m = term_spine(w);
+      if (m.all.length > 0 && mat_head(term_strip(m.t))) {
+        return go(m.t, [...m.all, ...xs]);
+      }
+      const g = m.t.$ === "Ref" ? m.t.k : "";
+      if (!all.includes(g)) {
+        return true;
+      }
+      const js = m.all.map(id);
+      at.set(g, at.get(g) ?? js.findIndex((j) => less.has(j)));
+      const j = js[at.get(g)!];
+      if (!less.get(j)) {
+        same.push([d, g]);
+      }
+      return xs.length === 0 && m.k === g && less.has(j);
+    };
+    if (!go(fun_of(d).h!, ps)) {
+      return null;
+    }
+  }
+  // peel the defs no call passes the same count to: all go if each turn lessens
+  const left = new Set(all);
+  all.forEach(() => left.forEach((d) =>
+    same.some(([a, b]) => a === d && left.has(b)) || left.delete(d)));
+  return at.size === all.length && left.size === 0 ? at : null;
 }
 
 function flat_of(k: Name): boolean {
@@ -4907,6 +4990,7 @@ function file_new(book: Bend.Book, js: boolean) {
     clo_of: new Map<Name, { src: Name; n: number; from: Name }>(),
     csize: new WeakMap<object, number>(),
     trees: new Map<Name, boolean>(),
+    counts: new Map<Name, number[]>(),
     funs: new Map<Name, Fun>(),
     fusable: new Map<Name, Bend.Def | null>(),
     hits: new Map<string, boolean>(),
@@ -6656,6 +6740,13 @@ function emit_spin(sc: Scope, ck: Spine): Val {
   const lend: boolean[] | null = ivs ? null : [];
   const vs = emit_args(sc, ck, false, false, false, lend);
   const ws = vs.flatMap((v) => v.ws);
+  // clang runtime-unrolls a loop of an unknown count only: a known count it
+  // cannot unroll fully is hidden, if no other loop is in its cycle
+  const hid = loop_of(k).includes(sc.seg.def) ? []
+    : loop_count(k).map((q) => ck.live.slice(0, q).filter(Boolean).length)
+      .filter((i) => Number(/^(\d+)ull$/.exec(vs[i].ws[0])?.[1] ?? -1)
+        * loop_size(k) > HIDE_BIG)
+      .map((i) => vs.slice(0, i).reduce((n, v) => n + v.ws.length, 0));
   const ls = sc.seg.lines.slice(at);
   const o = ivs ? "" : name_local(sc, "o");
   const out = val_new(ivs ? emit_hold(sc, ret.ks.map(() => "0"), "o", ret.ks)
@@ -6685,7 +6776,8 @@ function emit_spin(sc: Scope, ck: Spine): Val {
       }
     });
     const cand = spare_cand(sc, k, name, lend!, ws);
-    const xs = ws.flatMap((w, i) => !arr_q(ks[i]) ? [w]
+    const xs = ws.flatMap((w, i) => !arr_q(ks[i])
+      ? [hid.includes(i) ? `NAT_HIDE(${w})` : w]
       : [w = emit_alias(sc, w, "a"), arr_loc(sc, w)]);
     let n = 0;
     const big = (d: Name): boolean => term_any(fun_of(d).h!, (y) =>
@@ -11716,6 +11808,7 @@ using namespace metal;
 // The host lets clang decide, but for a long F32 loop (emit_native).
 #if DEVICE
 #define DFAR       FAR
+#define NAT_HIDE(x) x
 #define LOCK(l)
 #define UNLOCK(l)
 #define WL_CASE(F) case F: {
@@ -11724,6 +11817,7 @@ using namespace metal;
 #define WL_DYN     WL_JMP
 #else
 #define DFAR       INLINE
+#define NAT_HIDE(x) ({ u64 h_ = (x); __asm__("" : "+r"(h_)); h_; })
 #define LOCK(l)    while (__atomic_exchange_n(&(l), 1, __ATOMIC_ACQUIRE)) {}
 #define UNLOCK(l)  __atomic_store_n(&(l), 0, __ATOMIC_RELEASE)
 #define WL_FN      FAR PRESERVE(preserve_none) Term
