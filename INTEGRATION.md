@@ -644,6 +644,7 @@ Every open fork PR in `opt/integration`, by area. Each is on `main` unless marke
 - [#3](https://github.com/nicolas-abril/bend/pull/3) deforestation: a recursive consumer fused with the recursive producer it consumes.
 
 ### Memory, reuse and borrowing
+- [#89](https://github.com/nicolas-abril/bend/pull/89) a constant array is not a bare operand in C, so Array.clone builds it once (it was built twice and one copy leaked: one block a clone; gralha-bignum's dec.read, and 3 reg tests on main).
 - [#7](https://github.com/nicolas-abril/bend/pull/7) a spin that meets a shared cell borrows the rest instead of taking it apart.
 - [#8](https://github.com/nicolas-abril/bend/pull/8) a value read from an Array is borrowed or moved; a def may answer a borrowed part of its argument; a small sum's unpack into words whose arms only put words is a select per word.
 - [#69](https://github.com/nicolas-abril/bend/pull/69) a def that hands a parameter back borrows it (bendlang/bend#2073).
@@ -663,6 +664,7 @@ Every open fork PR in `opt/integration`, by area. Each is on `main` unless marke
 - [#49](https://github.com/nicolas-abril/bend/pull/49) a word funnel compiles to one 64-bit shift.
 - [#74](https://github.com/nicolas-abril/bend/pull/74) a pick, through any pick def, of a scan's next index (the index or the index moved by a constant) or a state machine's next state, on a predictable test, is a branch.
 - [#76](https://github.com/nicolas-abril/bend/pull/76) a match on an enumeration whose arms are words is a select per word (a branch in C that puts the pick's own word when no arm is a literal, one line as a select, an F32 in a float register, records field-wise) or a table of constants, inline or through any pick def.
+- [#88](https://github.com/nicolas-abril/bend/pull/88) a Nat below 2^64 that only U32.from_nat, a quotient, a remainder or a comparison reads is one 64-bit word, with no check: a product of words and a 64 by 32-bit division, for bignums on 32-bit limbs. clbg/pidigits on gralha-bignum (bend-benchmarks after `ba2da983`) runs in 1.00 s, against 3.47 s for the 15-bit port in the table and 0.24 s for the C on GMP; main stops at its first product past 2^48. Over the collection, 192 programs' C changes (mostly Nat.show's digit add, which loses its check); none moves past 3% in a placement sweep but parallel-ml/ocaml-mandelbrot, 1.029 (a wide parameter's k - 1 kept as a Nat is checked again). tar and CardDemo: same output, within 0.3%.
 
 ### Arrays and loops
 - [#61](https://github.com/nicolas-abril/bend/pull/61) array loops: index-bound copies without masks, helper bounds, countdown lanes, side-by-side turns, vectorized spins, array runs (replaces #9, #11, #15, #32, #41, #42).
