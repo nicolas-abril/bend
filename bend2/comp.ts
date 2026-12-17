@@ -775,7 +775,7 @@ function wide_emit(x: HTerm, wide: boolean | undefined,
   const big = FL.js && (op.JS !== undefined || [r, ...as].some(rng_big));
   const shut = (t: HTerm, [a, b]: Rng) => a === b
     && Bend.pmap_to_array(term_uses(t)).every(([, n]) => n === 0);
-  if (shut(x, r)) {
+  if (shut(x, r) && rng_fits(r, wide)) {
     return String(r[0]) + (!FL.js ? "ull" : rng_big(r) ? "n" : "");
   }
   const es = each(m.args.filter((a, i) => !shut(a, as[i])));
