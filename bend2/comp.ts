@@ -1986,8 +1986,21 @@ function loop_of(k: Name): Name[] {
 
 function loop_head(h: Name): boolean {
   const all = loop_of(h);
-  return all.every((d) => d === h || all.reduce((n, c) =>
-    n + (FL.sites.get(c + " " + d) ?? 0), 0) === 1);
+  return all.every((d) => d === h || all.reduce((n, c) => {
+    const k = FL.sites.get(c + " " + d) ?? 0;
+    return n + (k > 1 ? row_count(fun_of(c).h!, (s) => s.$ === "Ref"
+      && s.k === d) : k);
+  }, 0) === 1);
+}
+
+// The nodes of t that p holds of, as the emitter meets them: a literal match
+// on a word is its rows (mat_lits), each arm once. Walked as a term it is a
+// match per bit, so a default after one literal is there 32 times.
+function row_count(t: HTerm, p: (s: HTerm) => boolean): number {
+  const s = term_force(t);
+  const ks = s.$ === "Mat" && s.k === "U32"
+    ? mat_lits(s, s.k, DUMMY).map(([arm]) => arm) : term_kids(s);
+  return ks.reduce((n, x) => n + row_count(x, p), Number(p(s)));
 }
 
 // A def that answers a Nat, a U32 or a Bool and calls itself outside a tail
@@ -3923,16 +3936,6 @@ function clo_live(t: HTerm, d: number, n: number, out: Set<number>): void {
 // four lines that matches a U32 on 0 is 9,201 nodes.
 function clo_cost(k: Name): number {
   return memo(FL.ccost, k, () => row_count(fun_of(k).h!, () => true));
-}
-
-// The nodes of t that p holds of, as the emitter meets them: a literal match
-// on a word is its rows (mat_lits), each arm once. Walked as a term it is a
-// match per bit, so a default after one literal is there 32 times.
-function row_count(t: HTerm, p: (s: HTerm) => boolean): number {
-  const s = term_force(t);
-  const ks = s.$ === "Mat" && s.k === "U32"
-    ? mat_lits(s, s.k, DUMMY).map(([arm]) => arm) : term_kids(s);
-  return ks.reduce((n, x) => n + row_count(x, p), Number(p(s)));
 }
 
 function clo_size(k: Name): number {
