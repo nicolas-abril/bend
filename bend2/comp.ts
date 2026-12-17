@@ -2479,6 +2479,8 @@ function emit_native(sc: Scope, k: Name, to?: Name): string {
     // and both in one function cost more (nbody's pair loop in its body
     // loop: 2.27x the time)
     // (a call whose countdown is a literal under IX_RUN runs no copy)
+    // Nor does a loop past IX_BIG lines (powerwindow's 3,000-line step:
+    // 1.36x the time).
     const inner = (x: string) => [...x.matchAll(
       /(?:^|\n)\s*(?:HOT )?if \((spin_\w+)\(/g)].some((m) => {
       const d = [...Array(8).keys()].find((i) =>
@@ -2488,8 +2490,8 @@ function emit_native(sc: Scope, k: Name, to?: Name): string {
       return m[1] !== name && fact("ixb", m[1])
         && !(n !== undefined && Number(n) < IX_RUN);
     });
-    if (bare !== seg && !wish && ix.over.size === 0
-      && bare.lines.some(inner)) {
+    if (bare !== seg && !wish && (ix.over.size === 0
+      && bare.lines.some(inner) || bare.lines.length > IX_BIG)) {
       bare = seg;
       ix.conds.splice(0);
       ix.over.clear();
