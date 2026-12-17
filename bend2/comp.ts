@@ -2474,6 +2474,26 @@ function emit_native(sc: Scope, k: Name, to?: Name): string {
       ix.hold = true;
       bare = pass();
     }
+    // a loop that checks nothing for its callees and calls, unchecked, a loop
+    // with a copy of its own makes no copy: the inner copy holds the gain,
+    // and both in one function cost more (nbody's pair loop in its body
+    // loop: 2.27x the time)
+    // (a call whose countdown is a literal under IX_RUN runs no copy)
+    const inner = (x: string) => [...x.matchAll(
+      /(?:^|\n)\s*(?:HOT )?if \((spin_\w+)\(/g)].some((m) => {
+      const d = [...Array(8).keys()].find((i) =>
+        fact("ixd", m[1] + " " + i));
+      const n = d === undefined ? undefined : /^(\d+)ull$/.exec(
+        call_args(x, m.index! + m[0].length)[2 + d] ?? "")?.[1];
+      return m[1] !== name && fact("ixb", m[1])
+        && !(n !== undefined && Number(n) < IX_RUN);
+    });
+    if (bare !== seg && !wish && ix.over.size === 0
+      && bare.lines.some(inner)) {
+      bare = seg;
+      ix.conds.splice(0);
+      ix.over.clear();
+    }
     // the callees it would check for are asked for their copies ("ixw")
     ix.hold || ix.wants?.forEach((n) => fact_add("ixw", n));
     // (one too long once is dropped for good: "ixz" tells its callers)
@@ -2532,6 +2552,8 @@ function emit_native(sc: Scope, k: Name, to?: Name): string {
       [...ix.over.values()]], entry);
     const ok = !to && bare !== seg && all.length + over.length > 0;
     ok && fact_add("ixb", name);
+    ok && seg.spin && ix.roles?.includes("down")
+      && fact_add("ixd", name + " " + ix.roles!.indexOf("down"));
     const overs = [...more, ...over.map((x, i) => `u32 x${i} = ${x};`)];
     // the device runs the masked copy alone: its length is the spin's
     const masked = [...top, ...loop(seg, 1), "  return 1;", "}"];
@@ -2585,13 +2607,14 @@ function emit_native(sc: Scope, k: Name, to?: Name): string {
         hc + " {", ...seg_text(ok ? ts : [], 1),
         `  return ${ok ? [...used.map((x) => x + " && "), cs.length > 1 ? "("
           + cs.join("\n    & ") + ")" : cs[0] ?? 1].join("") : 0};`, "}"] });
+      // a loop keeps its own copy in place too: a call to its copy apart
+      // runs slower (wordcount's merge on #61 alone: 1.5x the time)
       if (seg.spin && down >= 0) {
-        seg.refs.add(n);
         body = [`  if (!DEVICE && r${down} >= ${IX_RUN}) {`,
           ...seg_text(tmps, 2), `    if (${all.join("\n      & ") || 1}) {`,
-          `      return ${n}(e, o${seg.ks.map((kd, i) =>
-            `, r${i}` + (arr_q(kd) ? `, q${i}` : "")).join("")});`,
-          "    }", "  }", ...masked];
+          ...seg_text(overs, 3), ...seg_text(top, 2), ...seg_text(apart, 3),
+          ...loop(bare, 3),
+          "      return 1;", "    }", "  }", ...masked];
       }
     } else if (all.length + over.length > 0) {
       // The mask-free copy runs when the countdown allows IX_RUN steps and
@@ -2678,6 +2701,25 @@ function ix_cap(segs: Seg[]): void {
     }
   }
   size.clear();
+}
+
+// The arguments of the call whose list opens at x[at], split at its own
+// commas.
+function call_args(x: string, at: number): string[] {
+  const out: string[] = [];
+  let depth = 0, from = at;
+  for (let i = at; i < x.length; i++) {
+    const c = x[i];
+    if (c === "(") {
+      depth++;
+    } else if (c === ")" && depth-- === 0) {
+      return [...out, x.slice(from, i).trim()];
+    } else if (c === "," && depth === 0) {
+      out.push(x.slice(from, i).trim());
+      from = i + 1;
+    }
+  }
+  return out;
 }
 
 // The C of the groups of checks xs, each after the temporaries it reads and
