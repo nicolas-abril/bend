@@ -167,7 +167,8 @@ type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 // copies of 65 to 81 words ran 0.74x); and not
 // one that would grow its caller, inlined HOT callees included, past
 // HOT_MAX lines, nor one into or out of a body of over HOT_OWN, nor one of
-// a loop grown past HOT_LOOP (hot_cap); a node past WIDE pads to its size
+// a loop grown past HOT_LOOP, nor one in a worklist segment of a spin grown
+// past it (hot_cap); a node past WIDE pads to its size
 // class. A device
 // that needs more than one part of 2^PART segments splits into calls of them:
 // Metal is superlinear in one switch, and a call costs with its callee's size.
@@ -7405,6 +7406,13 @@ function emit_spin(sc: Scope, ck: Spine): Val {
 // loops when an unrelated part grew. A call HOT by the one-site rule
 // (copied) adds no copy and counts nothing: counted, it cost deflate's match
 // loop its HOT calls (tar create 1.14x the time).
+// - In a worklist segment, a spin grown past HOT_LOOP lines with all its HOT
+//   calls, one-site ones too: the segment runs once a call of its def, and
+//   a body that big dwarfs the call. Inlined, tar's gzip start and refill
+//   (14,582 and 18,966 lines, in 5 segments, and the like) cost clang 2.8 of
+//   its 17.7 s and 12% of the binary for no time; in a spin such a call can
+//   pay (richards' scheduler: 1.13x the time called), and below HOT_LOOP in
+//   a segment too (mpeg2's 2,295-line search: 1.05x).
 function hot_cap(segs: Seg[]): void {
   const by = new Map(segs.map((s) => [s.fid, s]));
   const own = new Map(segs.map((s) => [s.fid, s.lines.reduce((n, x) =>
@@ -7414,7 +7422,7 @@ function hot_cap(segs: Seg[]): void {
     size.set(s.fid, Infinity);
     let n = 0;
     s.lines = s.lines.map((x) => {
-      const c = /^\s*HOT if \((\w+)\(/.exec(x)?.[1];
+      const c = hot_of(x);
       const k = c === undefined || FL.hot1.has(c) ? 0
         : by.has(c) ? grow(by.get(c)!) : 0;
       const keep = n + k <= HOT_MAX && (c === undefined
@@ -7426,6 +7434,12 @@ function hot_cap(segs: Seg[]): void {
     return n;
   });
   segs.forEach(grow);
+  const full = new Map<string, number>();
+  const all = (c = ""): number => !by.has(c) ? 0 : memo(full, c, () =>
+    (full.set(c, Infinity), by.get(c)!.lines.reduce((n, x) =>
+      n + x.split("\n").length + all(hot_of(x)), 0)));
+  segs.filter((s) => !s.native).forEach((s) => s.lines = s.lines.map((x) =>
+    all(hot_of(x)) > HOT_LOOP ? x.replace("HOT ", "") : x));
 }
 
 // A spin walking Strings by cursor. A String parameter qualifies when the
@@ -7588,6 +7602,11 @@ function pk_loop(seg: Seg): string[] {
   ...body, ...fall ? ["_pk_e = 1;", "break;"].map(pad(base + 4)) : [],
   ...["  }", ...fall ? ["  if (_pk_e) {", "    break;", "  }"] : [], "}"]
     .map(pad(base))];
+}
+
+// The spin a line calls HOT, if it does
+function hot_of(x: string): string | undefined {
+  return /^\s*HOT if \((\w+)\(/.exec(x)?.[1];
 }
 
 // Whether k, or a def it calls, loops (1) or does F32 math (2: SLP
