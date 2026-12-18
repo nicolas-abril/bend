@@ -687,8 +687,102 @@ function dom_live([q]: Dom): boolean {
 
 function intr_of(k: Name): Intr | undefined {
   const tld = tld_of(k);
-  const it = tld?.$ === "Def" && tld.i === undefined && tld.b && OPERATIONS[k];
+  const it = tld?.$ === "Def" && tld.i === undefined
+    && (tld.b && OPERATIONS[k] || !FL.js && idiom_of(k));
   return it && (FL.js ? it.JS : it.C !== undefined) ? it : undefined;
+}
+
+// Idiom
+// =====
+
+// A def of two U32s to a U32 whose body (lets and U32 operations) spells the
+// high word of their product from 16-bit halves is one 64-bit multiply in
+// C; JS runs the def. Sums, products and bit operations match in any order
+// and grouping, as U32 arithmetic is.
+
+type Sx = { o: string; xs: Sx[]; key: string };
+
+const SX_OPS: Record<string, string> = Object.setPrototypeOf({
+  "U32.add": "+", "U32.mul": "*", "U32.and": "&", "U32.or": "|",
+  "U32.xor": "^", "U32.sub": "-", "U32.shrn": ">>", "U32.shln": "<<",
+}, null);
+
+const MUL_HI = "((u64)(u32)(((u64)(u32)($0) * (u32)($1)) >> 32))";
+
+function sx(o: string, xs: Sx[]): Sx {
+  const ac = "+*&|^".includes(o);
+  const ys = !ac ? xs : xs.flatMap((x) => x.o === o ? x.xs : [x])
+    .sort((p, q) => p.key < q.key ? -1 : p.key > q.key ? 1 : 0);
+  return { o, xs: ys, key: o + "(" + ys.map((y) => y.key).join(",") + ")" };
+}
+
+function sx_of(t: HTerm, env: Map<number, Sx>, fuel: { n: number }): Sx | null {
+  const s = Bend.term_strip(t);
+  const u = Bend.u32_from_term(s);
+  if (--fuel.n < 0 || u !== null) {
+    return u === null ? null : sx("#" + u, []);
+  }
+  if (s.$ === "Var") {
+    return env.get(s.i) ?? null;
+  }
+  if (s.$ === "Let") {
+    const o = term_open(s);
+    o.ps.forEach((p, j) => {
+      const v = sx_of(s.v[j], env, fuel);
+      v && env.set(p.i, v);
+    });
+    return sx_of(o.b, env, fuel);
+  }
+  const m = s.$ === "App" ? term_spine(s) : null;
+  const op = m?.t.$ === "Ref" ? SX_OPS[m.t.k] : undefined;
+  if (!m || op === undefined || m.args.length !== 2) {
+    return null;
+  }
+  const [b, n] = op.length === 2 ? nat_peel(m.args[1]) : [m.args[1], 0];
+  const xs = [m.args[0], ...b ? [b] : []].map((x) => sx_of(x, env, fuel));
+  return xs.every((x) => x !== null) ? sx(b ? op : op + n, xs as Sx[]) : null;
+}
+
+// The two spellings: the middle word apart (Hacker's Delight's mulhs, as
+// mulhu), and the middle word chained through one product.
+const MUL_HI_KEYS = (() => {
+  const v = (k: string) => sx(k, []);
+  const c = (n: number) => sx("#" + n, []);
+  const lo = (x: Sx) => sx("&", [x, c(65535)]);
+  const hi = (x: Sx) => sx(">>16", [x]);
+  return new Set([["a", "b"], ["b", "a"]].flatMap(([p, q]) => {
+    const [a0, a1, b0, b1] = [lo(v(p)), hi(v(p)), lo(v(q)), hi(v(q))];
+    const [ll, lh, hl] = [sx("*", [a0, b0]), sx("*", [a0, b1]),
+      sx("*", [a1, b0])];
+    const hh = sx("*", [a1, b1]);
+    const mid = sx("+", [hi(ll), lo(lh), lo(hl)]);
+    const t = sx("+", [hl, hi(ll)]);
+    return [sx("+", [hh, hi(lh), hi(hl), hi(mid)]),
+      sx("+", [hh, hi(t), hi(sx("+", [lh, lo(t)]))])].map((x) => x.key);
+  }));
+})();
+
+function idiom_of(k: Name): Intr | undefined {
+  if (FL.idioms.has(k)) {
+    return FL.idioms.get(k)!;
+  }
+  FL.idioms.set(k, undefined);
+  const f = fun_of(k);
+  const ps: number[] = [];
+  let b = f.h;
+  for (let s = b && term_strip(b); s?.$ === "Lam" && ps.length < 2;
+    s = term_strip(b!)) {
+    const o = term_open(s);
+    ps.push(o.ps[0].i);
+    b = o.b;
+  }
+  const w32 = f.n === 2 && f.live.length === 2 && ps.length === 2
+    && [...f.lays, f.ret].every((l) => l.ks.join() === "w32");
+  const got = w32 ? sx_of(b!, new Map([[ps[0], sx("a", [])],
+    [ps[1], sx("b", [])]]), { n: 512 }) : null;
+  const it = got && MUL_HI_KEYS.has(got.key) ? { C: MUL_HI } : undefined;
+  FL.idioms.set(k, it);
+  return it;
 }
 
 function op_bare(t: HTerm): boolean {
@@ -5247,6 +5341,7 @@ function file_new(book: Bend.Book, js: boolean) {
     ccost: new Map<Name, number>(),
     trees: new Map<Name, boolean>(),
     counts: new Map<Name, number[]>(),
+    idioms: new Map<Name, Intr | undefined>(),
     funs: new Map<Name, Fun>(),
     fusable: new Map<Name, Bend.Def | null>(),
     hits: new Map<string, boolean>(),
