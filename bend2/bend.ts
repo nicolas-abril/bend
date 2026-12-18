@@ -684,11 +684,19 @@ export function term_unapply<X>(tm: TermOf<X>): [TermOf<X>, TermOf<X>[]] {
   return [cur, xs.reverse()];
 }
 
+// While CELLS.log is set, every cell made or passed on is pushed to it (a
+// def's body can hold cells of its own): the compiler's compile-time runs
+// read each in full afterwards, as a strict run would.
+export const CELLS: { log: HTerm[] | null } = { log: null };
+
 export function term_cell(t: HTerm, k: Name = "_"): HTerm {
   if (t.$ === "Var" && t.i < 0) {
+    CELLS.log?.push(t);
     return t;
   }
-  return Var(k, -1, t.s, t);
+  const c: HTerm = Var(k, -1, t.s, t);
+  CELLS.log?.push(c);
+  return c;
 }
 
 export function term_force<X>(t: TermOf<X>): TermOf<X> {

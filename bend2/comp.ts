@@ -3334,16 +3334,122 @@ function cf_eval(t: any): any | null {
     const xs = s.x.map(go);
     return xs.every((x) => x) ? Bend.Ctr(s.k, xs) : null;
   };
+  // The run is lazy, the program strict: every cell the run made (an
+  // argument, a let's value, a field) is read in full, a Nat to its end,
+  // and a call whose run would stop there (a Nat past 2^48-1 read only by
+  // a comparison, an argument nobody reads) is not folded.
+  const nat = new Map<HTerm, number>();
+  const whole = (y: HTerm): number | null => {
+    const ys: HTerm[] = [];
+    let s = wnf(y), k: number | undefined;
+    for (; k === undefined && s.$ === "Ctr" && s.k === "Succ"; s = wnf(y)) {
+      ys.push(y);
+      y = s.x[0];
+      k = nat.get(y);
+    }
+    k ??= s.$ === "Lit" && s.k === "Nat" ? s.v
+      : s.$ === "Ctr" && s.k === "Zero" ? 0 : undefined;
+    for (let i = ys.length - 1; k !== undefined && i >= 0; i--) {
+      nat.set(ys[i], ++k);
+    }
+    return k ?? null;
+  };
+  const type = (y: any): boolean => {
+    for (y = Bend.term_force(y); y.$ === "Ann" || y.$ === "App"; ) {
+      y = Bend.term_force(y.$ === "Ann" ? y.x : y.f);
+    }
+    return ["All", "Typ", "ADT", "Eql"].includes(y.$)
+      || (y.$ === "Ref" && FL.book.tlds[y.k]?.$ === "ADT");
+  };
+  const log: HTerm[] = [];
+  // a cell not yet read whose term names no def that may build a Nat, nor
+  // a successor, needs no strict read: what it runs cannot stop (Base's
+  // word bits); the cells it names are read on their own
+  const quiet = (y: any): boolean => {
+    for (const st = [y]; st.length > 0; ) {
+      const s = st.pop();
+      if (s.$ === "Ann" || s.$ === "App") {
+        st.push(s.$ === "Ann" ? s.x : s.f, ...s.$ === "App" ? [s.x] : []);
+      } else if (s.$ === "Ctr" && s.k !== "Succ") {
+        st.push(...s.x);
+      } else if (s.$ === "Var" && s.v !== undefined) {
+        log.push(s);
+      } else if (s.$ === "Ref" ? cf_builds(s.k) : s.$ !== "Lit") {
+        return false;
+      }
+    }
+    return true;
+  };
+  const was = Bend.CELLS.log;
+  Bend.CELLS.log = log;
+  let lazy = 0;
   try {
     const v = go(Bend.term_higher(t));
-    v === null && FL.cfno.set(key, n - fuel);
+    // the strict reads get fuel and nodes of their own: Base's bit-level
+    // words leave many cells the lazy run skipped (U32.pow's partial
+    // products), each cheap for the run's native op
+    [lazy, fuel, nodes] = [n - fuel, n, CF_NODES];
+    const seen = new Set<HTerm>();
+    for (let i = 0; v !== null && i < log.length; i++) {
+      const c = log[i] as Of<"Var">;
+      if (seen.has(c)) {
+        continue;
+      }
+      seen.add(c);
+      const s = type(c) || (c.i === -1 && quiet(c.v)) ? null : wnf(c);
+      // a call this evaluator cannot run (of a copy the closure pass made,
+      // not in the book) may stop the run: not folded
+      let h: any = s;
+      while (h?.$ === "App") {
+        h = term_strip(h.f);
+      }
+      if (h?.$ === "Ref" && !(h.k in FL.book.tlds)) {
+        throw CF_OUT;
+      }
+      const k = s?.$ === "Lit" && s.k === "Nat" || s?.$ === "Ctr"
+        && (s.k === "Succ" || s.k === "Zero") ? whole(log[i]) : 0;
+      if (k === null || k > 2 ** 48 - 1 || log.length > CF_NODES) {
+        throw CF_OUT;
+      }
+    }
+    v === null && FL.cfno.set(key, lazy + n - fuel);
     return v;
   } catch (x) {
-    x === CF_OUT && FL.cfno.set(key, n - fuel);
+    x === CF_OUT && FL.cfno.set(key, lazy + n - fuel);
     return null;
   } finally {
-    FL.cffuel -= n - Math.max(fuel, 0);
+    Bend.CELLS.log = was;
+    FL.cffuel -= lazy + n - Math.max(fuel, 0);
   }
+}
+
+// Whether running k may build a Nat (a successor, as Nat.add, mul and
+// double do, or a call of a def that may), by its body and every def it
+// names, types aside.
+function cf_builds(k: Name): boolean {
+  return memo(FL.cfb, k, () => {
+    const seen = new Set<Name>([k]);
+    const todo = [k];
+    let hit = false;
+    const go = (t: any): void => {
+      if (hit || !t || typeof t !== "object") {
+        return;
+      }
+      hit = t.$ === "Ctr" && t.k === "Succ";
+      if (t.$ === "Ref" && !seen.has(t.k)) {
+        seen.add(t.k);
+        todo.push(t.k);
+      }
+      for (const j in t) {
+        j !== "T" && j !== "s" && go(t[j]);
+      }
+    };
+    while (!hit && todo.length > 0) {
+      const d = tld_of(todo.pop()!);
+      d?.$ === "ADT" || (d?.$ === "Def" && d.e ? go(d.e) : hit = true);
+    }
+    return hit;
+  });
 }
 
 // A lower bound on the unfoldings a closed Nat sum, product or difference
@@ -5097,6 +5203,7 @@ function file_new(book: Bend.Book, js: boolean) {
     cfk: new Map<string, Name | null>(),
     cffuel: CF_ALL,
     cfn: new Map<Bend.Def, number>(),
+    cfb: new Map<Name, boolean>(),
     cfno: new Map<string, number>(),
     cfok: undefined as boolean | undefined,
     cfh: new Map<Name, HTerm>(),
