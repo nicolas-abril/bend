@@ -645,7 +645,7 @@ Every open fork PR in `opt/integration`, by area. Each is on `main` unless marke
 - [#3](https://github.com/nicolas-abril/bend/pull/3) deforestation: a recursive consumer fused with the recursive producer it consumes.
 
 ### Memory, reuse and borrowing
-- [#89](https://github.com/nicolas-abril/bend/pull/89) a constant array is not a bare operand in C, so Array.clone builds it once (it was built twice and one copy leaked: one block a clone; gralha-bignum's dec.read, and 3 reg tests on main).
+- [#89](https://github.com/nicolas-abril/bend/pull/89) a constant array is not a bare operand in C, so Array.clone builds it once (it was built twice and one copy leaked: one block a clone; gralha-bignum's dec.read, and 3 reg tests on main). Since 2026-12-18 it is on main as bendlang/bend#2428 (`6dda2093`, merged here with no change).
 - [#7](https://github.com/nicolas-abril/bend/pull/7) a spin that meets a shared cell borrows the rest instead of taking it apart.
 - [#8](https://github.com/nicolas-abril/bend/pull/8) a value read from an Array is borrowed or moved; a def may answer a borrowed part of its argument; a small sum's unpack into words whose arms only put words is a select per word.
 - [#69](https://github.com/nicolas-abril/bend/pull/69) a def that hands a parameter back borrows it (bendlang/bend#2073).
