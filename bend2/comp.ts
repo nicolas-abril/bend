@@ -2513,8 +2513,14 @@ function emit_native(sc: Scope, k: Name, to?: Name): string {
     // of words through its own base: clang tells one base's cells from
     // another's (and from the heap's) once told they are apart; not with a
     // read along a stride, which clang would gather (syrk 1.15x the cycles)
+    // Nor where the loop hands one of those arrays to a call: the callee
+    // reads it through the heap, beside the base (ocaml-game-of-life's row
+    // loop, its neighbour count in place: 1.18x the time).
+    const lent = (s: Seg) => [...s.lines.join("\n").matchAll(
+      /\b(?:spin|lane)_\w+\([^\n]*/g)].some((m) => [...ix.arrs ?? []]
+      .some((a) => m[0].includes(`== h${a} ? q${a}`)));
     if (bare !== seg && seg.spin && ix.wr && (ix.arrs?.size ?? 0) > 1
-      && !ix.stride) {
+      && !ix.stride && !lent(bare)) {
       ix.rt = true;
       bare = pass();
     }
