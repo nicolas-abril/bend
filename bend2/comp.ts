@@ -1386,7 +1386,7 @@ function cf_eval(t: any): any | null {
   // The run is lazy, the program strict: every cell the run made (an
   // argument, a let's value, a field) is read in full, a Nat to its end,
   // and a call whose run would stop there (a Nat past 2^48-1 read only by
-  // a comparison, an argument nobody reads) is not folded.
+  // a comparison, an argument of a branch not taken) is not folded.
   const nat = new Map<HTerm, number>();
   const whole = (y: HTerm): number | null => {
     const ys: HTerm[] = [];
@@ -1430,7 +1430,7 @@ function cf_eval(t: any): any | null {
     return true;
   };
   const was = Bend.CELLS.log;
-  Bend.CELLS.log = log;
+  Object.assign(Bend.CELLS, { log, run: Bend.CELLS.run + 1, dead: cf_free });
   let lazy = 0;
   try {
     const v = go(Bend.term_higher(t));
@@ -1445,7 +1445,12 @@ function cf_eval(t: any): any | null {
         continue;
       }
       seen.add(c);
-      const s = type(c) || (c.i === -1 && quiet(c.v)) ? null : wnf(c);
+      // a cell not yet read that only lambdas whose body never names it
+      // took (an argument or a field nobody reads) is not read either: a
+      // value nobody uses may pass 2^48-1 (the termination checker takes
+      // it as not run)
+      const s = type(c) || (c.i === -1 && ((c as any).d === Bend.CELLS.run
+        || quiet(c.v))) ? null : wnf(c);
       // a call this evaluator cannot run (of a copy the closure pass made,
       // not in the book) may stop the run: not folded
       let h: any = s;
@@ -1470,6 +1475,32 @@ function cf_eval(t: any): any | null {
     Bend.CELLS.log = was;
     FL.cffuel -= lazy + n - Math.max(fuel, 0);
   }
+}
+
+// Whether a lambda's body never names its variable, types aside.
+function cf_free(f: any): boolean {
+  return cf_dead(f[Bend.LOW] ?? memo(FL.cfl, f, () => Bend.term_lower(f)));
+}
+
+// The same for a lowered lambda. One walk answers for every lambda in it.
+function cf_dead(l: any): boolean {
+  if (!FL.cfd.has(l)) {
+    const at: any[] = [];
+    const go = (t: any): void => {
+      if (t?.$ === "Var") {
+        at[t.i] && !t.v && FL.cfd.set(at[t.i], false);
+        return;
+      }
+      const p = t?.$ === "Lam" ? at[t.i] : null;
+      t?.$ === "Lam" && FL.cfd.set(at[t.i] = t, true);
+      for (const j in t) {
+        j !== "s" && j !== "T" && typeof t[j] === "object" && go(t[j]);
+      }
+      t?.$ === "Lam" && (at[t.i] = p);
+    };
+    go(l);
+  }
+  return FL.cfd.get(l)!;
 }
 
 // Whether running k may build a Nat (a successor, as Nat.add, mul and
@@ -1616,6 +1647,8 @@ function file_new(book: Bend.Book, js: boolean) {
     cffuel: CF_ALL,
     cfn: new Map<Bend.Def, number>(),
     cfb: new Map<Name, boolean>(),
+    cfd: new Map<any, boolean>(),
+    cfl: new Map<any, any>(),
     cfno: new Map<string, number>(),
     cfok: undefined as boolean | undefined,
     cfh: new Map<Name, HTerm>(),
