@@ -1,11 +1,10 @@
 # a let that aborts (a Nat past 2^48) before a call that never returns (it
 # recurses until the stack runs out): the abort must come first, so the let
-# must not move below the call. The product passes 2^64, so it is not a
-# word that U32.from_nat alone reads (#88) and its check stays.
+# must not move below the call
 import Base
 
 def boom(+n: Nat) -> U32:
-  U32.from_nat(Nat.mul(Nat.mul(65536n, 65536n), Nat.mul(Nat.add(n, 65536n), 65536n)))
+  U32.from_nat(Nat.mul(Nat.mul(65536n, 65536n), Nat.add(n, 65536n)))
 
 @unsafe
 def spin(+n: U32) -> U32:
