@@ -901,8 +901,9 @@ function wide_par(k: Name, i: number): boolean {
 function wide_hit(x: HTerm): boolean {
   const m = term_spine(x);
   const op = wide_op(m);
-  return op !== null && rng_fits(nat_rng(x), true) && (op.JS === undefined
-    || m.args.some((a) => rng_wide(nat_rng(a))));
+  return op !== null && rng_fits(nat_rng(x), true)
+    && m.args.every((a) => nat_rng(a)[0] <= WIDE_TOP[1])
+    && (op.JS === undefined || m.args.some((a) => rng_wide(nat_rng(a))));
 }
 
 // Such an x in C or JS, over its operands', each in a wide place.
@@ -5342,6 +5343,7 @@ function file_new(book: Bend.Book, js: boolean) {
     brs: new WeakSet<Val>(),
     brts: new WeakMap<HTerm, Set<Of<"Var">>>(),
     crcs: new Set<number>(),
+    unfolded: new WeakSet<HTerm>(),
   };
 }
 
@@ -7890,6 +7892,8 @@ function lane_check(spins: Seg[]): void {
 function emit_open(k: Name, lend: boolean[] = []): [Scope, Val[]] {
   const sc = scope_new();
   const { live, lays, ret } = fun_of(k);
+  // a wide parameter's bounds hold whichever call comes first (Wide)
+  live.forEach((_, i) => wide_par(k, i));
   const vals = def_vals(k, lays.map((l, i) => l.ks.map(() =>
     name_local(sc, live[i]?.[1] ?? "k"))), lend);
   return [{ ...sc, seg: seg_new(k, ret, vals), def: k },
@@ -9795,15 +9799,18 @@ function emit_unfold(sc: Scope, m: Spine, deep = false): HTerm | null {
     l && all && (l.v = Bend.Ann(l.v, all.A));
   });
   const far = (l: typeof lets[0]) => Number(deep && l && far_call(l.v));
-  return [...lets].sort((x, y) => far(y) - far(x)).reduceRight((b2, l) =>
+  const got = [...lets].sort((x, y) => far(y) - far(x)).reduceRight((b2, l) =>
     l ? let_open([l.p], [l.v], b2, [Bend.Many()]) : b2, to);
+  FL.unfolded.add(ty_peel(got, null)[0]);
+  return got;
 }
 
 function emit_expr(sc: Scope, tm: HTerm, ty0: HTerm | null,
   at: Lay | null): Val {
   const [x, ty] = ty_peel(tm, ty0);
-  const { wide } = sc;
-  sc = wide ? { ...sc, wide: false } : sc;
+  // an unfolded call is a call, as in JS: its body is no wide place
+  const wide = sc.wide && !FL.unfolded.has(x);
+  sc = sc.wide ? { ...sc, wide: false } : sc;
   switch (x.$) {
     case "Var": {
       return bind_pop(sc, x, at);
@@ -12178,6 +12185,7 @@ function js_def(k: Name, def: Bend.Def): void {
   sc.seg.def = k;
   FL.unit!.segs.push(sc.seg);
   const { live, h } = fun_of(k);
+  live.forEach((_, i) => wide_par(k, i));
   const loop = loop_of(k);
   const params = loop.length > 0 ? [...Array(Math.max(...loop.map((d) =>
     fun_of(d).live.length))).keys()].map((i) => "$" + i)
