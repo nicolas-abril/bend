@@ -2496,6 +2496,15 @@ function emit_native(sc: Scope, k: Name, to?: Name): string {
       ix.conds.splice(0);
       ix.over.clear();
     }
+    // Nor does a search (ix_search): neither for itself nor for its callers
+    if (bare !== seg && seg.spin
+      && ix_search(seg, k, ix.roles!.indexOf("down"))) {
+      fact_add("ixs", name);
+      wish && fact_add("ixz", name);
+      bare = seg;
+      ix.conds.splice(0);
+      ix.over.clear();
+    }
     // the callees it would check for are asked for their copies ("ixw")
     ix.hold || ix.wants?.forEach((n) => fact_add("ixw", n));
     // (one too long once is dropped for good: "ixz" tells its callers)
@@ -2709,6 +2718,81 @@ function ix_cap(segs: Seg[]): void {
     }
   }
   size.clear();
+}
+
+// A loop is a search when it can stop before its countdown runs out on what
+// it read: a result written outside the countdown's zero arm, under a test
+// of a word that an array read, a boxed word or a call given one made (or a
+// parameter whose next value is one). Its countdown is a bound, not its
+// turns: its copy runs few turns, or none, for its checks and its size
+// (wordcount's word compare, 4 turns at most: 1.18x the time; hashmap's
+// probe, one or two: 1.05x). A search that calls a loop other than a search
+// does enough a turn to keep its copy (bsort's sort, its pass loop a turn).
+function ix_search(seg: Seg, k: Name, d: number): boolean {
+  if (d < 0 || ix_nest(k, new Set(loop_of(k)))) {
+    return false;
+  }
+  const ls = seg.lines.flatMap((x) => x.split("\n"));
+  const ids = (x: string) => (x.match(/\b(?:_\w+|r\d+)\b/g) ?? [])
+    .map((w) => w.replace(/\[\d+\]$/, ""));
+  const deps = new Map<string, string[]>();
+  const data = new Set(seg.params.filter((_, i) => seg.ks[i] === "box"));
+  const add = (v: string, x: string) => {
+    memo(deps, v, () => []).push(...ids(x));
+    /\bblk_(?:read|at|loc)\(/.test(x) && data.add(v);
+  };
+  seg.params.forEach((p, i) => add(p, `r${i}`));
+  for (const x of ls.map((x) => x.trim())) {
+    const c = /^(?:HOT )?if \(\w+\(e, (\w+)\S*, (.*)\) == 0\) \{$/.exec(x);
+    const m = c ? null : /^(?:\w+ )?(\w+) = (.*);$/.exec(x);
+    c ? add(c[1], c[2]) : m && add(m[1], m[2]);
+  }
+  for (let n = -1; n !== data.size;) {
+    n = data.size;
+    deps.forEach((ws, v) => ws.some((w) => data.has(w)) && data.add(v));
+  }
+  // each exit's tests, up its blocks; a chain's arm is under the tests of
+  // the arms before it
+  const zero = `if (${seg.params[d]} == 0) {`;
+  const tab = (x: string) => x.length - x.trimStart().length;
+  return ls.some((x, i) => {
+    if (!/^\s*o\[0\] = /.test(x)) {
+      return false;
+    }
+    const tests: string[] = [];
+    for (let c = tab(x), q = i; q > 0;) {
+      const s = ls[--q].trim();
+      if (!s || tab(ls[q]) >= c) {
+        continue;
+      }
+      c = tab(ls[q]);
+      if (s === zero) {
+        return false;
+      }
+      if (s.startsWith("} else")) {
+        const head = (y: string) => tab(y) === c && /^if \(/.test(y.trim());
+        for (; q > 0 && !head(ls[q]); q--) {
+          tab(ls[q]) === c && ls[q].trim().startsWith("} else if (")
+            && tests.push(ls[q]);
+        }
+        ls[q].trim() !== zero && tests.push(ls[q]);
+      } else if (/^if \(/.test(s)) {
+        tests.push(s);
+      }
+    }
+    return tests.some((s) => ids(s).some((w) => w !== seg.params[d]
+      && data.has(w)));
+  });
+}
+
+// Whether def k, or a def of its cycle cy, calls a loop outside cy that is
+// not a search ("ixs"), or a def that does.
+function ix_nest(k: Name, cy: Set<Name>, seen = new Set<Name>()): boolean {
+  return [k, ...cy].some((d) => !seen.has(d) && (seen.add(d),
+    term_any(fun_of(d).h!, (y) => y.$ === "Ref" && !cy.has(y.k)
+      && !intr_of(y.k) && flat_of(y.k) && (loop_of(y.k).length > 0
+        && !fact("ixs", name_id("spin_", y.k)) || ix_nest(y.k, new Set(),
+          seen)))));
 }
 
 // The arguments of the call whose list opens at x[at], split at its own
