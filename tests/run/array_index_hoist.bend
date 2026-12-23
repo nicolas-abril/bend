@@ -179,6 +179,66 @@ def swapped(+n: U32) -> U32:
     case 1n+p:
       down.at(p, acc, a[U32.from_nat(p)])
 
+# the last three again, each loop one def, its reads in helpers that do not
+# loop: a literal index, arrays handed back swapped, a predecessor index
+def lit1.b(+x: U32, r: Array<U32> & U32) -> Array<U32> & U32:
+  (a, +y) = r
+  (a, (x * 5 + y : U32))
+
+def lit1.a(+i: U32, r: Array<U32> & U32) -> Array<U32> & U32:
+  (a, +x) = r
+  lit1.b(x, a[U32.and(i, 3)])
+
+def lit1(n: Nat, +i: U32, +acc: U32, r: Array<U32> & U32) -> U32:
+  match n:
+    case 0n:
+      acc
+    case 1n+p:
+      (a, +v) = r
+      lit1(p, (i + 1 : U32), (acc * 3 + v : U32), lit1.a(i, a[5]))
+
+type Read is Type:
+  Read{a: Array<U32>, c: Array<U32>, x: U32}
+
+def sw1.b(c: Array<U32>, r: Array<U32> & U32) -> Read:
+  (a, +x) = r
+  Read{a, c, x}
+
+def sw1.a(+k: U32, t: Two) -> Read:
+  Two{a, c} = t
+  sw1.b(c, a[k])
+
+def sw1(n: Nat, +k: U32, +acc: U32, r: Read) -> U32:
+  match n:
+    case 0n:
+      acc
+    case 1n+p:
+      Read{a, c, +x} = r
+      sw1(p, (k + 1 : U32), (acc * 7 + x : U32), sw1.a(k, swap(nat((k % 2 : U32)), 0, Two{a, c})))
+
+# the loop itself swaps them, around a short loop that writes to the first
+def put1(n: Nat, +i: U32, +x: U32, a: Array<U32>) -> Array<U32>:
+  match n:
+    case 0n:
+      a
+    case 1n+p:
+      put1(p, (i + 1 : U32), x, a[i] <- (x + i : U32))
+
+def alt1(n: Nat, +k: U32, a: Array<U32>, c: Array<U32>) -> Two:
+  match n:
+    case 0n:
+      Two{a, c}
+    case 1n+p:
+      alt1(p, (k + 1 : U32), c, put1(U32.to_nat((U32.and(num(k), 1) + 1 : U32)), k, (k * 7 : U32), a))
+
+def down1(n: Nat, +acc: U32, r: Array<U32> & U32) -> U32:
+  match n:
+    case 0n:
+      acc
+    case 1n+(+p):
+      (a, +x) = r
+      down1(p, (acc * 5 + x : U32), a[U32.from_nat(p)])
+
 def main() -> IO(Unit):
   do IO<Unit>:
     # through a helper cycle: in range, past the end, size 1, from 2^32 - 6
@@ -207,6 +267,13 @@ def main() -> IO(Unit):
     # a predecessor index: all cells, then one past the end in the loop
     IO.print(U32.show(down(nat(32), 1, fill(nat(32), 0, 3, [0 : U32*32n]))))
     IO.print(U32.show(down(nat(34), 1, fill(nat(32), 0, 3, [0 : U32*32n]))))
+    # one def a loop: in range, then past the end
+    IO.print(U32.show(lit1(nat(20), 0, 1, (fill(nat(8), 0, 3, [0 : U32*8n]), 2))))
+    IO.print(U32.show(lit1(nat(20), 0, 1, (fill(nat(4), 0, 3, [0 : U32*4n]), 2))))
+    IO.print(U32.show(sw1(nat(40), 0, 1, Read{fill(nat(64), 0, 3, [0 : U32*64n]), fill(nat(4), 0, 5, [0 : U32*4n]), 2})))
+    IO.print(U32.show(both(4, alt1(nat(40), 0, [1 : U32*64n], [2 : U32*4n]))))
+    IO.print(U32.show(down1(nat(32), 1, (fill(nat(32), 0, 3, [0 : U32*32n]), 2))))
+    IO.print(U32.show(down1(nat(33), 1, (fill(nat(32), 0, 3, [0 : U32*32n]), 2))))
 #|1928594999
 #|923979715
 #|303865
@@ -225,3 +292,9 @@ def main() -> IO(Unit):
 #|3362693417
 #|570195697
 #|2707593374
+#|2127815643
+#|1619710031
+#|931530413
+#|2252804902
+#|3664276478
+#|2069066423
