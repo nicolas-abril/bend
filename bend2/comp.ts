@@ -2644,7 +2644,13 @@ function emit_native(sc: Scope, k: Name, to?: Name): string {
         ...loop(bare, 3),
         "      return 1;", "    }", "  }", ...masked];
     }
-    FL.unit!.segs.push({ ...seg, head, lines: [head + " {", ...body],
+    // a spin short enough to inline masked stays inlined with its copy
+    // (ALWAYS): clang called it once the copy grew it, and lost what its
+    // caller knew (linearrec's bump: 1.41x the time)
+    const keep = q === "INLINE" && body !== masked
+      && text.split("\n").length <= IX_KEEP;
+    const hd = keep ? sig("ALWAYS", name) : head;
+    FL.unit!.segs.push({ ...seg, head: hd, lines: [hd + " {", ...body],
       ix: body.length - top.length - loop(seg, 1).length - 2 });
     const st = [...seg.st].map((x) => x ?? 0);
     if (to) {
@@ -2681,11 +2687,72 @@ const IX_HOST = 8192;
 // clang (tacle/lift's 1,800-line command step).
 const IX_SMALL = 256;
 
+// A spin of up to IX_KEEP lines masked is inlined with its copy (ALWAYS).
+const IX_KEEP = 64;
+
 // A loop's copy for loops that call it, apart from its own function, is not
 // under IX_HOST: it is kept to IX_BIG lines (statemate's 100-step loop, 8,000
 // lines with its step in place, took its state machine's call out of line:
 // 10x the time).
 const IX_BIG = 2048;
+
+// A spin inlined with its copy (ALWAYS) stays so only where a loop calls it,
+// and past IX_SMALL lines only from one function (its two copies run one at
+// a time): a plain function's call runs once, and the spin in it costs it its
+// registers (bsort's runs, called by its work loop: 4x the time); a long spin
+// copied into each loop that calls it costs them theirs (seam-carve-index's
+// row, 509 lines in 3: 1.09x; terrain's erode, in one: 0.90x). One call of
+// up to IX_SMALL lines clang inlines anyway, after it simplified the spin on
+// its own: forced, before (complex_updates' offset: 1.05x the time).
+function ix_keep(segs: Seg[]): void {
+  const at = new Map<string, Seg[]>();
+  for (const s of segs) {
+    for (const x of s.lines) {
+      for (const [, c] of x.matchAll(/\b(spin_\w+)\(e,/g)) {
+        at.set(c, [...at.get(c) ?? [], s]);
+      }
+    }
+  }
+  const call = (s: Seg) => {
+    s.head = s.head!.replace(/^ALWAYS /, "INLINE ");
+    s.lines[0] = s.lines[0].replace(/^ALWAYS /, "INLINE ");
+  };
+  for (const s of segs.filter((s) => s.head?.startsWith("ALWAYS "))) {
+    const by = (at.get(s.fid) ?? []).filter((c) => c !== s);
+    const n = s.lines.reduce((n, x) => n + x.split("\n").length, 0);
+    if (!by.some((c) => c.native) || new Set(by).size > 1 && n > IX_SMALL
+      || by.length === 1 && n <= IX_SMALL) {
+      call(s);
+    }
+  }
+  // and a function with the spins it inlines stays under IX_HOST lines: its
+  // biggest ALWAYS spin is called instead (quicksort's vector load, 151 lines
+  // in 31 calls, grew one to 16,052: clang took 4.9x the time)
+  const of = new Map(segs.map((s) => [s.fid, s]));
+  const ins = (x: string) => [...x.matchAll(/\b(spin_\w+)\(e,/g)].flatMap(
+    ([, c]) => of.get(c)?.head?.startsWith("ALWAYS ") || /^\s*HOT /.test(x)
+      ? [of.get(c)!].filter(Boolean) : []);
+  const size = new Map<Seg, number>();
+  const grow = (s: Seg): number => memo(size, s, () => (size.set(s, 0),
+    s.lines.reduce((n, x) => ins(x).reduce((m, c) => m + grow(c),
+      n + x.split("\n").length), 0)));
+  for (const top of segs) {
+    while (grow(top) > IX_HOST) {
+      const all = new Set<Seg>();
+      const mark = (s: Seg): void => s.lines.forEach((x) => ins(x).forEach(
+        (c) => all.has(c) || (all.add(c), mark(c))));
+      mark(top);
+      const big = [...all].filter((s) => s.head!.startsWith("ALWAYS "))
+        .sort((x, y) => grow(y) - grow(x))[0];
+      if (!big) {
+        break;
+      }
+      call(big);
+      size.clear();
+    }
+  }
+  size.clear();
+}
 
 // A function past IX_HOST lines, with the spins it inlines (HOT calls),
 // runs their loops masked: the copies doubled the code clang allocates
@@ -3950,6 +4017,7 @@ export function compile_book(book: Bend.Book): string {
   const segs = all.filter((s) => !s.native && live.has(s.fid));
   const spins = all.filter((s) => s.native && live.has(s.fid));
   lane_check(spins);
+  ix_keep([...spins, ...segs]);
   ix_cap([...spins, ...segs]);
   const tabs = c_header(segs, clos);
   // a spin may call one defined after it
@@ -4400,6 +4468,7 @@ using namespace metal;
 // The host lets clang decide, but for a long F32 loop (emit_native).
 #if DEVICE
 #define DFAR       FAR
+#define ALWAYS     INLINE
 #define LOCK(l)
 #define UNLOCK(l)
 #define WL_CASE(F) case F: {
@@ -4408,6 +4477,7 @@ using namespace metal;
 #define WL_DYN     WL_JMP
 #else
 #define DFAR       INLINE
+#define ALWAYS     INLINE __attribute__((always_inline))
 #define LOCK(l)    while (__atomic_exchange_n(&(l), 1, __ATOMIC_ACQUIRE)) {}
 #define UNLOCK(l)  __atomic_store_n(&(l), 0, __ATOMIC_RELEASE)
 #define WL_FN      FAR PRESERVE(preserve_none) Term
