@@ -3568,6 +3568,7 @@ const CLO_FAIL = { clo: true };
 const CLO_VAL = 16;
 const CLO_SPLIT = 4;
 const CLO_WORK = 64;
+const CLO_AFF = 64;
 
 type CloBind = { k: Name; q: Bend.Quant; A: HTerm | null };
 
@@ -3755,6 +3756,17 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null,
   const doms = all.length === fn || more.length > 0 ? ds : [];
   const is = doms.length > 0 ? [...known, ...more] : [];
   const lam = is.filter((i) => Bend.term_strip(all[i]).$ === "Lam");
+  // A small def that names each lambda it is given at most once: a copy of
+  // it for this call's lambdas costs no code its call would not (the copy
+  // has one call, marked HOT, which clang inlines), so it is made outside
+  // CLO_GROW. bend-assist's br(T, c, u => A, u => B), 13k sites,
+  // were left closures once br's copies passed CLO_GROW. Put in place as a
+  // term instead, a match in an operand is a closure, and debie ran 69x the
+  // instructions (out of memory).
+  const lams = ds.length > 0 && fn === tld.n ? all.slice(0, fn).flatMap((a,
+    i) => term_strip(a).$ === "Lam" && dom_live(ds[i]) ? [i] : []) : [];
+  const affine = lams.length > 0 && clo_cost(k) <= CLO_AFF
+    && lams.every((i) => clo_uses(k)[i] <= 1) && !clo_self(k);
   // the call of g's copy, its captures first
   const call = (g: { k: Name; cs: number[]; ks: number[] }, xs: HTerm[],
     n = d) => [...g.cs.map((l): Bend.LTerm => Bend.Ann(Bend.Var(c.env[l].k, l),
@@ -3854,7 +3866,8 @@ function clo_walk(c: CloDef, t: HTerm, d: number, T: HTerm | null,
   let g: ReturnType<typeof clo_site> = null;
   for (const x of [is, lam, ...is.length > 1 ? is.map((i) => [i]) : []]) {
     if (x.length > 0 && (x === is || x.length < is.length)
-      && (g = clo_site(c, k, all, x, d))) {
+      && (g = clo_site(c, k, all, x, d, affine && lams.every((i) =>
+        x.includes(i))))) {
       break;
     }
   }
@@ -4093,8 +4106,8 @@ function clo_ctr(v: HTerm | null): { k: Name; xs: HTerm[] } | null {
 // copy's types are the caller's. It captures every variable the lambdas and
 // those arguments name, the ones they read at run time live, the others (a
 // type's) erased, and the variables their types name in turn.
-function clo_site(c: CloDef, k: Name, all: HTerm[], is: number[], d: number):
-  { k: Name; cs: number[]; ks: number[] } | null {
+function clo_site(c: CloDef, k: Name, all: HTerm[], is: number[], d: number,
+  own = false): { k: Name; cs: number[]; ks: number[] } | null {
   const tld = tld_of(k) as Bend.Def;
   const doms = tele_unbind(tld.T).doms;
   const ks = all.flatMap((_, i) => is.includes(i) || i < tld.n
@@ -4142,8 +4155,12 @@ function clo_site(c: CloDef, k: Name, all: HTerm[], is: number[], d: number):
       const of = FL.clo_of.get(d);
       return !!of && ((of.src === src(k) && n >= of.n) || grows(of.from));
     };
-    mine.set(key, (mine.size + 1) * clo_cost(k) > CLO_GROW || grows(c.d)
-      ? null
+    // own: an affine copy (clo_walk), its site's own, not counted
+    const out = FL.cfree.get(k) ?? 0;
+    const no = !own && (mine.size - out + 1) * clo_cost(k) > CLO_GROW
+      || grows(c.d);
+    own && !no && FL.cfree.set(k, out + 1);
+    mine.set(key, no ? null
       : clo_make(c, k, ks, xs, cs, qs, tys, n, is.filter((i) => i < tld.n
         && Bend.term_strip(all[i]).$ !== "Lam"), all.length));
   }
@@ -4172,6 +4189,37 @@ function clo_live(t: HTerm, d: number, n: number, out: Set<number>): void {
 // four lines that matches a U32 on 0 is 9,201 nodes.
 function clo_cost(k: Name): number {
   return memo(FL.ccost, k, () => row_count(fun_of(k).h!, () => true));
+}
+
+// Whether k's body calls k.
+function clo_self(k: Name): boolean {
+  return term_any(fun_of(k).h!, (y) => y.$ === "Ref" && y.k === k);
+}
+
+// How often k's body names each of its parameters at run time. Its
+// parameters are bound as def_raise reads them: a match takes the next as
+// its scrutinee, each arm binding its fields and then the rest again; a
+// parameter bound under anything else counts as named often.
+function clo_uses(k: Name): number[] {
+  return memo(FL.cuses, k, () => {
+    const out: number[] = Array(fun_of(k).n).fill(0);
+    const go = (t: HTerm, ps: (Of<"Var"> | null)[], fs: number): void => {
+      const s = term_strip(t);
+      if (s.$ === "Lam" && (fs > 0 || ps.length < out.length)) {
+        const o = term_open(s);
+        go(o.b, fs > 0 ? ps : [...ps, o.ps[0]], Math.max(fs - 1, 0));
+      } else if (s.$ === "Mat" && ps.length < out.length) {
+        go(s.h, [...ps, null], FL.book.ctrs[s.k]?.n ?? 0);
+        go(s.m, ps, 0);
+      } else if (s.$ !== "Efq") {
+        ps.forEach((p, i) => p && term_any(s, (y) => (y.$ === "Var"
+          && y.i === p.i && out[i]++, false)));
+        out.fill(Infinity, ps.length);
+      }
+    };
+    go(fun_of(k).h!, [], 0);
+    return out;
+  });
 }
 
 function clo_size(k: Name): number {
@@ -5246,6 +5294,8 @@ function file_new(book: Bend.Book, js: boolean) {
     clo_of: new Map<Name, { src: Name; n: number; from: Name }>(),
     csize: new WeakMap<object, number>(),
     ccost: new Map<Name, number>(),
+    cuses: new Map<Name, number[]>(),
+    cfree: new Map<Name, number>(),
     trees: new Map<Name, boolean>(),
     counts: new Map<Name, number[]>(),
     idioms: new Map<Name, Intr | undefined>(),
