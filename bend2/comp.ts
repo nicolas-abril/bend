@@ -122,7 +122,7 @@ type Ix = { forms: Map<number, Set<string>>; roles: string[] | null;
   exs: Map<string, string>; outs: Map<string, Iv>; inl: number;
   seen: boolean; lanes: Lane[]; wr?: boolean; arrs?: Set<number>;
   rt?: boolean; stride?: boolean; over: Map<string, string>;
-  hold?: boolean; wants?: Set<string>; nest?: Set<string> };
+  hold?: boolean; far: number; vary?: boolean; wants?: Set<string> };
 
 // A countdown loop's lanes over an array (emit_lanes): the lane variable u,
 // the array words the turn hands b, b's result words that hold them, b's
@@ -5325,6 +5325,8 @@ function file_new(book: Bend.Book, js: boolean) {
     heat: new Set<string>(),
     when: new Map<string, (() => void)[]>(),
     units: new Map<string, Unit>(),
+    asks: [] as string[],
+    nats: new Map<string, Unit>(),
     // natives emitted once (ptd), what each allocates (alc: a heuristic,
     // closed over the natives that call it, alcby): kept over rounds, not
     // facts, so they add no round, unless a call was offered no spare of a
@@ -7411,7 +7413,7 @@ function emit_spin(sc: Scope, ck: Spine): Val {
       - [...new Set([k, ...loop_of(k)])].reduce((n, d) =>
         n + (FL.sites.get(d + " " + k) ?? 0), 0) === 1
       && FL.grpof.has(tld_name(sc.seg.def)) ? "HOT "
-      // hot_cap and ix_cap count none of these: clang inlined them before
+      // hot_cap counts none of these: clang inlined them before
       : FL.sites.get(k) === 1 && !wide(k) && copied(sc.def)
       && (sc.seg.native || !over(k, HOT_MAX)) ? (FL.hot1.add(name), "HOT ")
       : "";
@@ -7420,6 +7422,16 @@ function emit_spin(sc: Scope, ck: Spine): Val {
     // (quickhull's leaf loop ran 1.5% more instructions otherwise; a call
     // that is not a loop keeps the reads where clang sinks them)
     if (loop_of(k).length > 0) {
+      // the most turns this call gives it, a constant (NaN: not known): one
+      // of up to IX_KEEP turns clang unrolls whole ("ixk")
+      const c = sc.seg.native && FL.ix ? cnt_of(k) : -1;
+      const n = c < 0 ? NaN : Number(/^(\d+)ull$/.exec(
+        ix_word(sc, ws[c]).hi)?.[1] ?? NaN);
+      n >= IX_RUN && n <= IX_KEEP && fact_add("ixk", name);
+      if (sc.seg.native && FL.ix) {
+        FL.ix.far = Math.max(FL.ix.far, c < 0 || n >= 0
+          || fact("ixs", name) || ix_read(sc, ws[c]) ? 1 : 2);
+      }
       file_push(sc, ...xs.filter((w) => has(FL.grpw, w)).map((w) =>
         `GRP_KEEP(${w});`));
     }
@@ -7451,7 +7463,9 @@ function emit_spin(sc: Scope, ck: Spine): Val {
     // a result that is an array it was passed
     for (const [j, i] of FL.ix ? ret.ks.flatMap((kd, j) => kd !== "box" ? []
       : ks.flatMap((k, i) => k === "box" ? [[j, i]] : [])) : []) {
-      if (fact("ixr", `${name} ${j} ${i}`)) {
+      // (ix_asks tells them all after the first round)
+      if (FL.facts.has(`ixr ${name} ${j} ${i}`)
+        || FL.facts.has("deep ") && fact("ixr", `${name} ${j} ${i}`)) {
         FL.ix!.outs.set(out.ws[j], ix_word(sc, ws[i]));
       }
     }
@@ -8011,8 +8025,9 @@ function emit_native(sc: Scope, k: Name, to?: Name,
   const key = base + at;
   const name = name_id(to ? "lane_" : "spin_", at ? base + "_s"
     + memo(FL.sps, key, () => FL.sps.size) : key);
-  memo(FL.units, (to ? "lane " : "spin ") + key, (n) => unit_new(n, () => {
-    const go = () => {
+  memo(FL.units, (to ? "lane " : "spin ") + key, (n) => FL.nats.set(name,
+    unit_new(n, () => {
+    const go = (first = false) => {
       // a pass names its words as the last did: what those lent is not its
       FL.unit!.arrs.clear();
       const [sl, vals] = emit_open(k, lend);
@@ -8037,8 +8052,9 @@ function emit_native(sc: Scope, k: Name, to?: Name,
       // result word j is parameter word i on every return (pts); a pass that
       // finds otherwise, or another i, rules j out for good (npts), and is a
       // fact (another round) if a caller may have read it
+      // the first pass tells: the others say the same
       FL.ptd.add(name);
-      seg.ret.ks.forEach((_, j) => {
+      first && seg.ret.ks.forEach((_, j) => {
         const w = seg.puts.get(j), key = name + " " + j;
         const i = w && !seg.reas?.has(w) ? pw.indexOf(w) : -1;
         const at = FL.pts.get(key);
@@ -8057,10 +8073,13 @@ function emit_native(sc: Scope, k: Name, to?: Name,
     const ix: Ix = FL.ix = { forms: new Map(to ? seen(FL.forms, k) : []),
       roles: null, info: new Map(), conds: [], tmps: new Map(),
       exs: new Map(), outs: new Map(), inl: 0, seen: false, lanes: [],
-      over: new Map() };
-    const first = go();
+      over: new Map(), far: 0 };
+    const first = go(true);
     // with helpers, the forms are read again off a pass that opens them
     const pass = () => {
+      ix.conds = [];
+      ix.far = 0;
+      ix.vary = false;
       ix.info.clear();
       ix.outs.clear();
       ix.over.clear();
@@ -8070,67 +8089,42 @@ function emit_native(sc: Scope, k: Name, to?: Name,
     };
     // a lane variant steps once: its helpers are emitted in place
     const seg = to && !FL.js && ix.seen ? pass() : first;
-    if (seg.spin && !FL.js && ix.seen) {
-      ix.forms.clear();
-      pass();
-    }
-    // a loop calls it with every bound of the whole loop checked (ix_over)
+    // a loop calls it with every bound of the whole loop checked (ix_over);
+    // one of over IX_SMALL lines that does not loop gets no such copy, and
+    // a loop past IX_BIG lines, its helpers in place, none (powerwindow's
+    // 3,000-line step: 1.36x the time). Copies start in the second round, once
+    // each callee came before.
     const loops = seg.lines.some((x) => x.includes("WL_AGAIN"));
-    const wish = !FL.js && !to && fact("ixw", name) && !fact("ixs", name);
-    const cd = (seg.spin || to || wish) && !FL.js
-      && (ix_roles(ix, seg) || wish);
-    let bare = cd ? pass() : seg;
+    !to && seg.lines.length > (loops ? IX_BIG : IX_SMALL)
+      && fact_add("ixz", name);
+    const wish = !FL.js && !to && fact("ixw", name)
+      && !FL.facts.has("ixz " + name);
+    const cd = !FL.js && (seg.spin || to || wish)
+      && !FL.facts.has("ixz " + name) && (ix_roles(ix, seg) || wish)
+      && fact("deep");
+    let open = seg;
+    if (cd && seg.spin && ix.seen) {
+      ix.forms.clear();
+      ix.roles = null;
+      open = pass();
+      ix_roles(ix, seg);
+    }
+    const { wide, srch } = cd && seg.spin ? ix_turns(open, ix)
+      : { wide: false, srch: false };
+    srch && fact_add("ixs", name);
     // a long loop makes no checks for its callees: its copy for them costs
     // more than their masks (cubic's 776-line run loop: 1.17x the time)
-    if (bare !== seg && ix.over.size > 0 && bare.lines.length > IX_SMALL) {
+    ix.hold = open.lines.length > IX_SMALL;
+    let bare = cd && open.lines.length <= IX_BIG ? pass() : seg;
+    if (ix.over.size > 0 && bare.lines.length > IX_SMALL) {
       ix.hold = true;
       bare = pass();
     }
-    // a loop that checks nothing for its callees and calls, unchecked, a loop
-    // with a copy of its own makes no copy: the inner copy holds the gain,
-    // and both in one function cost more (nbody's pair loop in its body
-    // loop: 2.27x the time)
-    // (a call whose countdown is a literal under IX_RUN runs no copy)
-    // Nor does a loop past IX_BIG lines (powerwindow's 3,000-line step:
-    // 1.36x the time).
-    const inner = (x: string) => [...x.matchAll(
-      /(?:^|\n)\s*(?:HOT )?if \((spin_\w+)\(/g)].some((m) => {
-      const d = [...Array(8).keys()].find((i) =>
-        fact("ixd", m[1] + " " + i));
-      const n = d === undefined ? undefined : /^(\d+)ull$/.exec(
-        call_args(x, m.index! + m[0].length)[2 + d] ?? "")?.[1];
-      return m[1] !== name && fact("ixb", m[1])
-        && !(n !== undefined && Number(n) < IX_RUN);
-    });
-    if (bare !== seg && !wish && (ix.over.size === 0
-      && bare.lines.some(inner) || bare.lines.length > IX_BIG)) {
+    const drop = () => {
       bare = seg;
       ix.conds.splice(0);
       ix.over.clear();
-    }
-    // Nor does a search (ix_search), or a loop given a countdown read from an
-    // array ("ixn"): never for its callers ("ixs"), and for itself only if it
-    // checks for a loop it calls, whose turns pay (bsort's sort)
-    const srch = bare !== seg && seg.spin && (fact("ixn", name)
-      || ix_search(seg, ix.roles!.indexOf("down")));
-    srch && wish && (fact_add("ixs", name), fact_add("ixz", name));
-    if (srch && ![...ix.nest ?? []].some((n) => !fact("ixz", n))) {
-      bare = seg;
-      ix.conds.splice(0);
-      ix.over.clear();
-    }
-    // the callees it would check for are asked for their copies ("ixw")
-    ix.hold || ix.wants?.forEach((n) => fact_add("ixw", n));
-    // (one too long once is dropped for good: "ixz" tells its callers)
-    const want = wish && !fact("ixz", name)
-      && bare.lines.length <= (loops ? IX_BIG : IX_SMALL);
-    if (wish && !want) {
-      fact_add("ixz", name);
-      bare = seg;
-      ix.conds.splice(0);
-      ix.over.clear();
-    }
-    seg.spin && seen(FL.forms.set(k, ix.forms), k);
+    };
     // a loop that writes and reads two arrays or more (a block never
     // moves, shared or not) emits its mask-free copy once more, each array
     // of words through its own base: clang tells one base's cells from
@@ -8142,11 +8136,55 @@ function emit_native(sc: Scope, k: Name, to?: Name,
     const lent = (s: Seg) => [...s.lines.join("\n").matchAll(
       /\b(?:spin|lane)_\w+\([^\n]*/g)].some((m) => [...ix.arrs ?? []]
       .some((a) => m[0].includes(`== h${a} ? q${a}`)));
-    if (bare !== seg && seg.spin && ix.wr && (ix.arrs?.size ?? 0) > 1
-      && !ix.stride && !lent(bare)) {
+    const route = bare !== seg && seg.spin && ix.wr
+      && (ix.arrs?.size ?? 0) > 1 && !ix.stride && !lent(bare);
+    if (route) {
       ix.rt = true;
       bare = pass();
     }
+    // (lanes over an array may need its base: spectral-norm's rows)
+    const laned = (l: Lane) => ix.conds.length > 0 && lane_arrs(bare, l);
+    const lanes = ix.lanes.some(laned);
+    // A loop gets a copy for a reason, or none: clang can run its turns side
+    // by side (wide) or whole, unrolled (a literal count); it reads arrays
+    // through their own bases, runs lanes, checks once for calls it makes, or
+    // drops IX_MANY masks a turn. Else each turn waits on the last, and its
+    // masks run beside that for free (ocaml-nbody's pair loop, with a root
+    // and a division a turn: 1.14x the time with the copy). The last three
+    // want most of the turn's masks gone: with more helpers left as calls
+    // (IX_INL) than checks, they stay (petrinet's 30 firings, 11 in place:
+    // 1.06x the time); and a loop of a few turns, a constant count, wants an
+    // index that varies: the mask of a constant one runs before the loop, for
+    // less than the checks (ndes' rounds, 16 a call: 1.06x the time).
+    // Nor does a loop that checks nothing for its callees and calls,
+    // unchecked, a loop with a copy of its own: the inner copy holds the
+    // gain, and both in one function cost more (nbody's pair loop in its
+    // body loop: 2.27x the time). (A call whose countdown is a literal under
+    // IX_RUN runs no copy.)
+    const inner = () => bare.lines.some((x) => [...x.matchAll(
+      /(?:^|\n)\s*(?:HOT )?if \((spin_\w+)\(e,/g)].some((m) => {
+      const d = [...Array(8).keys()].find((i) =>
+        fact("ixb", m[1] + " " + i));
+      return m[1] !== name && d !== undefined && !(Number(/^(\d+)ull$/.exec(
+        call_args(x, m.index + m[0].length)[1 + d] ?? "")?.[1]) < IX_RUN);
+    }));
+    if (bare !== seg && seg.spin && (!wish && ix.over.size === 0 && !lanes
+      && inner()
+      || !(wide || lanes || ix.over.size > 0 || !srch
+        && ix.far < 2 && ix.inl + ix.conds.length >= 0
+        && (fact("ixk", name) ? ix.vary : route
+          || ix.conds.length >= IX_MANY)))) {
+      drop();
+    }
+    // the callees it would check for are asked for their copies ("ixw")
+    ix.wants?.forEach((n) => fact_add("ixw", n) && FL.asks.push(n));
+    // (one too long is dropped for good: "ixz" tells its callers)
+    if (wish && bare.lines.length > (loops ? IX_BIG : IX_SMALL)) {
+      fact_add("ixz", name);
+      drop();
+    }
+    const want = wish && bare !== seg;
+    seg.spin && seen(FL.forms.set(k, ix.forms), k);
     FL.ix = null;
     // a result word that is an array parameter, the same for the whole loop
     for (const j of FL.js || to ? [] : seg.ret.ks.keys()) {
@@ -8158,7 +8196,7 @@ function emit_native(sc: Scope, k: Name, to?: Name,
     }
     for (const l of bare === seg ? [] : ix.lanes) {
       l.fid = name;
-      l.ok = ix.conds.length > 0 && lane_arrs(bare, l);
+      l.ok = laned(l);
       FL.lanes.push(l);
       l.ok || lane_shut(bare.pre, l.u);
     }
@@ -8184,8 +8222,7 @@ function emit_native(sc: Scope, k: Name, to?: Name,
       [...ix.over.values()]], entry);
     const ok = !to && bare !== seg && all.length + over.length > 0;
     ok && fact_add("ixb", name);
-    ok && seg.spin && ix.roles?.includes("down")
-      && fact_add("ixd", name + " " + ix.roles!.indexOf("down"));
+    ok && loops && fact_add("ixb", name + " " + ix.roles!.indexOf("down"));
     const overs = [...more, ...over.map((x, i) => `u32 x${i} = ${x};`)];
     // the device runs the masked copy alone: its length is the spin's
     const masked = [...top, ...loop(seg, 1), "  return 1;", "}"];
@@ -8213,7 +8250,8 @@ function emit_native(sc: Scope, k: Name, to?: Name,
           "  return 1;", "}"] }, { ...seg, fid: c, head: hc, ix: 0, lines: [
         hc + " {", ...seg_text(ok ? tmps : [], 1),
         `  return ${ok ? all.join("\n    & ") : 0};`, "}"] });
-    } else if (want && fact("ixb", name)) {
+    } else if (want && (ok || fact("ixh", name))) {
+      fact_add("ixh", name);
       // spin_g_ix is g's copy alone, run where ixin_g finds g's checks hold
       // for every call of the loop calling it, over the bounds of the words
       // it passes; spin_g runs it once they hold for this one. A g that
@@ -8231,13 +8269,17 @@ function emit_native(sc: Scope, k: Name, to?: Name,
         ...ix.over.values()]], (x) => x
         .replace(/\(u64\)R(\d+)\b/g, "h$1").replace(/\(u64\)r(\d+)\b/g, "l$1")
         .replace(/\br(\d+)\b/g, "l$1"));
+      // the words these checks need bounds of, and the arrays ("ixu")
       const used = [...new Set([...ts, ...cs].join("\n").match(
-        /\bl\d+\b/g) ?? [])].filter((x) => seg.ks[+x.slice(1)] === "box");
+        /\b[lh]\d+\b/g) ?? [])].filter((x) =>
+        (x[0] === "l") === (seg.ks[+x.slice(1)] === "box"));
+      used.forEach((x) => fact_add("ixu", `${name} ${x.slice(1)}`));
+      const held = used.filter((x) => x[0] === "l").map((x) => x + " && ");
       const hc = `INLINE u32 ${into}(Env e${seg.ks.map((kd, i) => kd === "box"
         ? `, Term l${i}` : `, u64 l${i}, u64 h${i}`).join("")})`;
       FL.unit!.segs.push({ ...seg, fid: into, head: hc, ix: 0, lines: [
         hc + " {", ...seg_text(ok ? ts : [], 1),
-        `  return ${ok ? [...used.map((x) => x + " && "), cs.length > 1 ? "("
+        `  return ${ok ? [...held, cs.length > 1 ? "("
           + cs.join("\n    & ") + ")" : cs[0] ?? 1].join("") : 0};`, "}"] });
       // a loop keeps its own copy in place too: a call to its copy apart
       // runs slower (wordcount's merge on #61 alone: 1.5x the time)
@@ -8274,7 +8316,7 @@ function emit_native(sc: Scope, k: Name, to?: Name,
       seen(FL.cnts.set(k, seg.spin ? st : []), k);
       fact_add("cnt", k + " " + st);
     }
-  }));
+  })).get(name)!);
   return seg_ref(sc, name);
 }
 
@@ -8324,57 +8366,72 @@ const IX_SMALL = 256;
 // A spin of up to IX_KEEP lines masked is inlined with its copy (ALWAYS).
 const IX_KEEP = 64;
 
-// A loop's copy for loops that call it, apart from its own function, is not
-// under IX_HOST: it is kept to IX_BIG lines (statemate's 100-step loop, 8,000
-// lines with its step in place, took its state machine's call out of line:
-// 10x the time).
+// A loop gets a copy up to IX_BIG lines, its helpers in place (statemate's
+// 100-step loop, 8,000 lines with its step, took its state machine's call out
+// of line: 10x the time).
 const IX_BIG = 2048;
 
-// A spin inlined with its copy (ALWAYS) stays so only where a loop calls it,
-// and past IX_SMALL lines only from one function (its two copies run one at
-// a time): a plain function's call runs once, and the spin in it costs it its
-// registers (bsort's runs, called by its work loop: 4x the time); a long spin
-// copied into each loop that calls it costs them theirs (seam-carve-index's
-// row, 509 lines in 3: 1.09x; terrain's erode, in one: 0.90x). One call of
-// up to IX_SMALL lines clang inlines anyway, after it simplified the spin on
-// its own: forced, before (complex_updates' offset: 1.05x the time).
+// Masks a turn that pay for a copy on their own.
+const IX_MANY = 5;
+
+// A spin inlined with its copy (ALWAYS) stays so only where a native calls
+// it: a plain function's call runs once, and the spin in it costs it its
+// registers (bsort's runs, called by its work loop: 4x the time). One of up
+// to IX_SMALL lines, where two calls do: a lone one clang inlines anyway,
+// after it simplified the spin on its own (complex_updates' offset, forced
+// before: 1.05x the time). A longer one, where each call passes a constant
+// for a word the loop keeps, which makes it a shorter loop (palindrome's
+// fold, on odd or even: 0.63x the time); else it only costs its caller's
+// loop registers (seam-carve-index's row: 1.12x).
 function ix_keep(segs: Seg[]): void {
-  const at = new Map<string, Seg[]>();
-  for (const s of segs) {
-    for (const x of s.lines) {
-      for (const [, c] of x.matchAll(/\b(spin_\w+)\(e,/g)) {
-        at.set(c, [...at.get(c) ?? [], s]);
-      }
-    }
-  }
+  // each one's lines and the spins it calls, HOT or not
+  const of = new Map(segs.map((s) => [s.fid, s]));
+  const has = new Map(segs.map((s) => {
+    const text = s.lines.join("\n");
+    return [s, { n: text.split("\n").length, cs: [...text.matchAll(
+      /(HOT if \()?\b(spin_\w+)\(e,/g)].filter((m) => of.has(m[2])).map((m) =>
+      ({ hot: !!m[1], to: of.get(m[2])! })) }];
+  }));
+  const at = new Map<Seg, Seg[]>();
+  has.forEach(({ cs }, s) => cs.forEach(({ to }) =>
+    memo(at, to, () => []).push(s)));
   const call = (s: Seg) => {
     s.head = s.head!.replace(/^ALWAYS /, "INLINE ");
     s.lines[0] = s.lines[0].replace(/^ALWAYS /, "INLINE ");
   };
+  // whether each call passes a constant as word i, or a function that does
+  // not loop hands one on
+  const known = (s: Seg, i: number): boolean => {
+    const xs = [...new Set(at.get(s) ?? [])].flatMap((c) => [...c.lines
+      .join("\n").matchAll(new RegExp(`\\b${s.fid}\\(e,`, "g"))].map((m) =>
+      [c, ix_arg(s, call_args(m.input, m.index + m[0].length).slice(1), i)
+      ] as const));
+    return xs.length > 0 && xs.every(([c, x]) => /^\d+(?:ull)?$/.test(x)
+      || !c.spin && c.params.includes(x) && known(c, c.params.indexOf(x)));
+  };
   for (const s of segs.filter((s) => s.head?.startsWith("ALWAYS "))) {
-    const by = (at.get(s.fid) ?? []).filter((c) => c !== s);
-    const n = s.lines.reduce((n, x) => n + x.split("\n").length, 0);
-    if (!by.some((c) => c.native) || new Set(by).size > 1 && n > IX_SMALL
-      || by.length === 1 && n <= IX_SMALL) {
+    const by = (at.get(s) ?? []).filter((c) => c !== s);
+    const n = has.get(s)!.n;
+    if (!by.some((c) => c.native) || (n > IX_SMALL ? !s.params.some((p, i) =>
+      s.ks[i] !== "box" && !s.lines.some((x) =>
+        x.includes(` r${i} = `) && !x.includes(` r${i} = ${p};`))
+      && known(s, i)) : by.length === 1)) {
       call(s);
     }
   }
   // and a function with the spins it inlines stays under IX_HOST lines: its
   // biggest ALWAYS spin is called instead (quicksort's vector load, 151 lines
   // in 31 calls, grew one to 16,052: clang took 4.9x the time)
-  const of = new Map(segs.map((s) => [s.fid, s]));
-  const ins = (x: string) => [...x.matchAll(/\b(spin_\w+)\(e,/g)].flatMap(
-    ([, c]) => of.get(c)?.head?.startsWith("ALWAYS ") || /^\s*HOT /.test(x)
-      ? [of.get(c)!].filter(Boolean) : []);
+  const ins = (s: Seg) => has.get(s)!.cs.filter(({ hot, to }) => hot
+    || to.head!.startsWith("ALWAYS ")).map(({ to }) => to);
   const size = new Map<Seg, number>();
   const grow = (s: Seg): number => memo(size, s, () => (size.set(s, 0),
-    s.lines.reduce((n, x) => ins(x).reduce((m, c) => m + grow(c),
-      n + x.split("\n").length), 0)));
+    ins(s).reduce((n, c) => n + grow(c), has.get(s)!.n)));
   for (const top of segs) {
     while (grow(top) > IX_HOST) {
       const all = new Set<Seg>();
-      const mark = (s: Seg): void => s.lines.forEach((x) => ins(x).forEach(
-        (c) => all.has(c) || (all.add(c), mark(c))));
+      const mark = (s: Seg): void => ins(s).forEach((c) =>
+        all.has(c) || (all.add(c), mark(c)));
       mark(top);
       const big = [...all].filter((s) => s.head!.startsWith("ALWAYS "))
         .sort((x, y) => grow(y) - grow(x))[0];
@@ -8388,69 +8445,139 @@ function ix_keep(segs: Seg[]): void {
   size.clear();
 }
 
-// A function past IX_HOST lines, with the spins it inlines (HOT calls),
-// runs their loops masked: the copies doubled the code clang allocates
-// registers over, and tar's inflate block, 10k lines with them (46% copies),
-// spilled the heap base in its decode loop (+7% instructions). A call HOT
-// by the one-site rule (copied) is not counted: clang inlined it before
-// (md5's segments, counted with them, masked memset's lanes: +7.7%).
-function ix_cap(segs: Seg[]): void {
-  const by = new Map(segs.map((s) => [s.fid, s]));
-  const hot = (x: string) => {
-    const c = /^\s*HOT if \((\w+)\(/.exec(x)?.[1] ?? "";
-    return FL.hot1.has(c) ? undefined : by.get(c);
+// A copy whose countdown is under IX_RUN at every call never runs: it goes
+// (tacle/ludcmp's updates of a row of 5: 1.10x the time with their copies).
+// The most a native's word may be comes from the words its calls pass, read
+// off the C.
+function ix_most(segs: Seg[]): void {
+  type R = [number, number];
+  const ANY: R = [0, Infinity], W = 0xFFFFFFFF;
+  const calls = new Map<string, [Seg, string[]][]>();
+  const text = new Map(segs.map((s) => [s, s.lines.join("\n")]));
+  text.forEach((x, s) => {
+    for (const m of x.matchAll(/\b((?:spin|lane)_\w+)(?:\/\*\S*\*\/)?\(e,/g)) {
+      memo(calls, m[1], () => []).push([s, call_args(x, m.index + m[0].length)
+        .slice(1)]);
+    }
+  });
+  const sets = new Map<Seg, Map<string, Set<string>>>();
+  const defs = (s: Seg, v: string) => [...memo(sets, s, () => {
+    const out = new Map<string, Set<string>>();
+    for (const [, w, x] of text.get(s)!.matchAll(
+      /\b(\w+) = ([^;]*);/g)) {
+      memo(out, w, () => new Set()).add(x);
+    }
+    return out;
+  }).get(v) ?? []];
+  const join = (rs: R[]): R => rs.length === 0 ? ANY
+    : [Math.min(...rs.map((r) => r[0])), Math.max(...rs.map((r) => r[1]))];
+  const got = new Map<string, R>();
+  // a word's range, while it is asked for, is any: a loop's own steps
+  const once = (key: string, f: () => R): R => {
+    if (!got.has(key)) {
+      got.set(key, ANY);
+      got.set(key, f());
+    }
+    return got.get(key)!;
   };
-  const size = new Map<Seg, number>();
-  const grow = (s: Seg): number => memo(size, s, () => (size.set(s, 0),
-    s.lines.reduce((n, x) => n + x.split("\n").length + (hot(x) ? grow(hot(x)!)
-      : 0), 0)));
-  // the longest copies go first, until the function is under IX_HOST: an
-  // inner loop's short copy stays (md5's memset, masked for its callers'
-  // copies: 1.14x the time)
-  for (const top of segs.filter((s) => grow(s) > IX_HOST)) {
-    const big = new Set<Seg>();
-    const mark = (s: Seg): void => {
-      big.has(s) || (big.add(s), s.lines.forEach((x) => hot(x)
-        && mark(hot(x)!)));
-    };
-    mark(top);
-    const cs = [...big].filter((s) => s.ix).sort((x, y) => y.ix! - x.ix!);
-    for (const s of cs) {
-      if (size.clear(), grow(top) <= IX_HOST) {
-        break;
+  const range = (s: Seg, x: string): R => {
+    const n = /^(\d+)(?:ull)?$/.exec(x);
+    const c = /^\((u32|u64|Term)\)(.*)$/.exec(x) ?? /^(\()(.*)\)$/.exec(x);
+    const m = /^U32_BIN\((\w+), (\S+), (\w+)\)$/.exec(x);
+    const d = /^\((\w+) - (\d+)\)$/.exec(x);
+    if (n) {
+      return [Number(n[1]), Number(n[1])];
+    }
+    if (d) {
+      const [lo, hi] = range(s, d[1]);
+      return [Math.max(lo - Number(d[2]), 0), Math.max(hi - Number(d[2]), 0)];
+    }
+    if (m) {
+      const [a, b] = [range(s, m[1]), range(s, m[3])];
+      const r: R = m[2] === "+" ? [a[0] + b[0], a[1] + b[1]]
+        : m[2] === "-" ? [a[0] - b[1], a[1] - b[0]]
+        : m[2] === "*" ? [a[0] * b[0], a[1] * b[1]]
+        : m[2] === "&" ? [0, Math.min(a[1], b[1])]
+        : /^(?:>>|\/)$/.test(m[2]) ? [0, a[1]] : ANY;
+      return r[0] >= 0 && r[1] <= W ? r : ANY;
+    }
+    if (c) {
+      const r = range(s, c[2]);
+      return c[1] !== "u32" || r[1] <= W ? r : ANY;
+    }
+    const i = s.native ? s.params.indexOf(x) : -1;
+    return i >= 0 ? word(s, i) : s.params.includes(x) || !/^_\w+$/.test(x) ? ANY
+      : once(s.fid + " " + x, () => join(defs(s, x).map((y) => range(s, y))));
+  };
+  // parameter word i of s: what its calls pass, and what its loop leaves:
+  // itself, less some, or up by a constant a turn
+  const word = (s: Seg, i: number): R => once(s.fid + " " + s.params[i],
+    () => {
+      const p = s.params[i];
+      let [lo, hi] = join((calls.get(s.fid) ?? []).filter(([c]) => c !== s)
+        .map(([c, xs]) => range(c, ix_arg(s, xs, i))));
+      for (const x of defs(s, "r" + i)) {
+        const ys = defs(s, x), y = ys.length === 1 ? ys[0] : x;
+        const up = /^U32_BIN\((\w+), \+, (\d+)ull\)$/.exec(y);
+        if (y.startsWith(`(${p} - `)) {
+          lo = 0;
+        } else if (up?.[1] === p) {
+          hi += Number(up[2]) * Math.min(...s.params.map((_, j) =>
+            down(s, j) ? word(s, j)[1] : Infinity));
+        } else if (x !== p) {
+          return ANY;
+        }
       }
+      return hi <= W ? [lo, hi] : ANY;
+    });
+  // whether word j is a countdown: each turn takes some off it
+  const down = (s: Seg, j: number): boolean => {
+    const xs = defs(s, "r" + j).map((x) => defs(s, x).join());
+    return xs.length > 0 && xs.every((x) => x.startsWith(`(${s.params[j]} - `));
+  };
+  for (const s of segs) {
+    const d = /^  if \(!DEVICE && r(\d+) >= /.exec(s.lines[1] ?? "");
+    if (s.ix && d && word(s, Number(d[1]))[1] < IX_RUN) {
       s.lines.splice(1, s.ix);
       s.ix = 0;
+      s.refs = new Set([...s.refs].filter((r) =>
+        s.lines.some((x) => x.includes(r + "("))));
     }
   }
-  size.clear();
 }
 
-// A loop is a search when it can stop before its countdown runs out on what
-// it read: a result written outside the countdown's zero arm, under a test
-// of a word that an array read, a boxed word or a call given one made (or a
-// parameter whose next value is one). Its countdown is a bound, not its
-// turns: its copy runs few turns, or none, for its checks and its size
-// (wordcount's word compare, 4 turns at most: 1.18x the time; hashmap's
-// probe, one or two: 1.05x).
-function ix_search(seg: Seg, d: number): boolean {
-  if (d < 0) {
-    return false;
-  }
+// What a loop's lines, masked, its helpers in place, say of its turns.
+// wide: clang can run them side by side once its indexes are bare: no word
+// depends on its own last value but by a reduction (one operator, read
+// nowhere else), one path goes round, no loop runs within, and it is no
+// search. srch: it can stop before its countdown runs out on what it read: a
+// result written outside the countdown's zero arm, under a test of a word an
+// array read, a boxed word or a call given one made, or one set under such
+// a test (or a parameter whose next value is one).
+function ix_turns(seg: Seg, ix: Ix): { wide: boolean; srch: boolean } {
+  const d = ix.roles!.indexOf("down");
   const ls = seg.lines.flatMap((x) => x.split("\n"));
-  const ids = (x: string) => (x.match(/\b(?:_\w+|r\d+)\b/g) ?? [])
-    .map((w) => w.replace(/\[\d+\]$/, ""));
+  if (d < 0) {
+    return { wide: false, srch: false };
+  }
+  const ids = (x: string) => (x.match(/\b(?:_\w+|r\d+)\b/g) ?? []);
   const deps = new Map<string, string[]>();
+  const sets = new Map<string, string[]>();
   const data = new Set(seg.params.filter((_, i) => seg.ks[i] === "box"));
+  // the words of the tests a line is under: one set there is made of them
+  const under: string[][] = [];
   const add = (v: string, x: string) => {
-    memo(deps, v, () => []).push(...ids(x));
+    memo(sets, v, () => []).push(x);
+    memo(deps, v, () => []).push(...ids(x), ...under.flat());
     /\bblk_(?:read|at|loc)\(/.test(x) && data.add(v);
   };
-  seg.params.forEach((p, i) => add(p, `r${i}`));
   for (const x of ls.map((x) => x.trim())) {
+    const was = x.startsWith("}") ? under.pop() ?? [] : [];
+    x.endsWith("{") && under.push([...x.startsWith("} else") ? was : [],
+      ...ids(x).filter((w) => w !== seg.params[d])]);
     const c = /^(?:HOT )?if \(\w+\(e, (\w+)\S*, (.*)\) == 0\) \{$/.exec(x);
     const m = c ? null : /^(?:\w+ )?(\w+) = (.*);$/.exec(x);
-    c ? add(c[1], c[2]) : m && add(m[1], m[2]);
+    c ? add(c[1], `call ${c[2]})`) : m && add(m[1], m[2]);
   }
   for (let n = -1; n !== data.size;) {
     n = data.size;
@@ -8460,7 +8587,7 @@ function ix_search(seg: Seg, d: number): boolean {
   // the arms before it
   const zero = `if (${seg.params[d]} == 0) {`;
   const tab = (x: string) => x.length - x.trimStart().length;
-  return ls.some((x, i) => {
+  const srch = ls.some((x, i) => {
     if (!/^\s*o\[0\] = /.test(x)) {
       return false;
     }
@@ -8488,6 +8615,119 @@ function ix_search(seg: Seg, d: number): boolean {
     return tests.some((s) => ids(s).some((w) => w !== seg.params[d]
       && data.has(w)));
   });
+  if (srch || ix.far > 0 || ls.length > IX_SMALL
+    || ls.filter((x) => x.includes("WL_AGAIN")).length !== 1) {
+    return { srch, wide: false };
+  }
+  // the words a turn may change some other way than by a fixed step
+  const at = new Map(seg.params.flatMap((p, i): [string, string][] =>
+    ix.roles![i] === "" ? [[p, "r" + i]] : []));
+  const reads = (x: string, got = new Set<string>()): Set<string> => {
+    ids(x).forEach((w) => got.has(w) || (got.add(w), at.has(w)
+      || sets.get(w)?.forEach((y) => reads(y, got))));
+    return got;
+  };
+  const red = (p: string, x0: string, got = new Set<string>()): boolean => {
+    const x = /^(?:\(u32\))?(_\w+)(?:\[\d+\])?$/.exec(x0)?.[1] ?? x0;
+    const own = got.has(x) ? undefined : sets.get(x);
+    got.add(x);
+    const m = /^U32_BIN\((\w+), [-+^|&], (.*)\)$/.exec(x)
+      ?? /^f32_rewrap\(f32_unbox\((\w+)\) [-+] f32_unbox\((.*)\)\)$/.exec(x);
+    const of = m ? m.slice(1) : x.startsWith("call ") ? call_args(x, 5) : [];
+    const on = of.filter((y) => reads(y).has(p));
+    return x === p || !!own && !at.has(x) && own.every((y) =>
+      /^0(?:ull)?$/.test(y) || red(p, y, got))
+      || on.length === 1 && red(p, on[0], got);
+  };
+  const next = new Map([...at].map(([p, r]) => [p,
+    (sets.get(r) ?? []).filter((x) => x !== p && !red(p, x))]));
+  const loops = [...next.keys()].some((p) => {
+    const seen = new Set<string>();
+    const go = (q: string): boolean => next.get(q)!.some((x) =>
+      [...reads(x)].some((w) => w === p || at.has(w) && !seen.has(w)
+        && (seen.add(w), go(w))));
+    return go(p);
+  });
+  // a reduction's word read besides, but where it is only moved
+  const twice = [...at.keys()].some((p) => {
+    const [has, move] = [`\\b${p}\\b`, `= ${p};$|\\b${p} = r\\d+;$`]
+      .map((x) => new RegExp(x));
+    return next.get(p)!.length === 0
+      && ls.filter((x) => has.test(x) && !move.test(x)).length > 1;
+  });
+  return { srch, wide: !loops && !twice };
+}
+
+// What s is passed for its word i, by a call with the arguments xs, counted
+// from the last: a cell it was handed may come first.
+function ix_arg(s: Seg, xs: string[], i: number): string {
+  return xs.at(-s.ks.slice(i).reduce((n, k) => n + (arr_q(k) ? 2 : 1), 0))
+    ?? "";
+}
+
+// Once the first round has emitted every native, before the copies start:
+// which result word of each is which of its array words ("ixr"), and which
+// natives a loop may ask for their copies ("ixw", as ix_over does), read off
+// the C, so that the next round knows both.
+function ix_asks(): void {
+  const segs = [...FL.units.values()].flatMap((u) => u.segs).filter((s) =>
+    s.native && !s.lane && s.ks.includes("box"));
+  const by = new Map(segs.map((s) => [s.fid, s]));
+  const ops = segs.map((s) => s.lines.flatMap((l) => l.split("\n")).flatMap(
+    (x): { to: string; w?: string; g?: Seg; xs?: string[] }[] => {
+      const m = /^\s*(?:Term )?([\w[\]]+) = (\w+(?:\[\d+\])?);$/.exec(x);
+      const c = m ? null : /\b(spin_\w+)\(e, (_\w+)[^ ]*, (.*)\) == 0/.exec(x);
+      const g = c && by.get(c[1]);
+      return m && !/^\d/.test(m[2]) ? [{ to: m[1], w: m[2] }]
+        : g ? [{ to: c![2], g, xs: call_args(c![3] + ")", 0) }] : [];
+    }));
+  const res = new Map<string, number[]>();
+  // the array word of s each of its words is, if one (-1: none)
+  const words = (s: Seg, i: number): Map<string, number> => {
+    const at = new Map<string, number>(s.ks.flatMap((k, j) =>
+      k === "box" ? [["r" + j, j]] : []));
+    const put = (to: string, p: number) =>
+      at.set(to, (at.get(to) ?? p) === p ? p : -1);
+    for (const { to, w, g, xs } of ops[i]) {
+      g ? res.get(g.fid)?.forEach((q, j) => q >= 0
+        && put(`${to}[${j}]`, at.get(ix_arg(g, xs!, q)) ?? -1))
+        : (at.has(w!) || at.has(to)) && put(to, at.get(w!) ?? -1);
+    }
+    return at;
+  };
+  // callees come late in the first round: from the last, then whoever calls
+  // one with news
+  const all: Map<string, number>[] = [];
+  const by_g = new Map<Seg, Set<number>>();
+  ops.forEach((o, i) => o.forEach(({ g }) =>
+    g && memo(by_g, g, () => new Set()).add(i)));
+  const todo = segs.map((_, i) => i);
+  while (todo.length > 0) {
+    const i = todo.pop()!, s = segs[i], at = all[i] = words(s, i);
+    // a word its loop changes is none
+    const got = s.ret.ks.map((_, j) => at.get(`o[${j}]`) ?? -1)
+      .map((q) => q >= 0 && at.get("r" + q) === q ? q : -1);
+    if (got.some((q, j) => q !== (res.get(s.fid)?.[j] ?? -1))) {
+      res.set(s.fid, got);
+      by_g.get(s)?.forEach((c) => todo.includes(c) || todo.push(c));
+    }
+  }
+  res.forEach((qs, f) => qs.forEach((q, j) => q >= 0
+    && fact_add("ixr", `${f} ${j} ${q}`)));
+  const no = (f: string) => FL.facts.has("ixz " + f);
+  const to = segs.flatMap((s, i) => no(s.fid) || s.lines.length > IX_SMALL ? []
+    : ops[i].filter(({ g, xs }) => g && g !== s && !no(g.fid) && g.ks.some(
+      (k, j) => k === "box" && all[i].get(ix_arg(g, xs!, j))! >= 0))
+      .map(({ g }) => [s.fid, g!.fid]));
+  const use = graph_close(new Set(segs.filter((s) => s.lines.some((x) =>
+    x.includes("blk_at("))).map((s) => s.fid)), to.map(([f, g]) => [g, f]));
+  const on = to.filter(([, g]) => use.has(g));
+  const from = graph_close(new Set(segs.filter((s) => s.spin
+    && [...FL.forms.get(s.def)?.values() ?? []].some((fs) =>
+      [...fs].every((f) => f[0] === "-"))).map((s) => s.fid)), on);
+  // (one that does not loop is emitted in place, mostly: ix_inl)
+  on.forEach(([f, g]) => from.has(f) && loop_of(by.get(g)!.def).length > 0
+    && fact_add("ixw", g));
 }
 
 // The arguments of the call whose list opens at x[at], split at its own
@@ -8546,6 +8786,14 @@ function ix_over(sc: Scope, k: Name, name: string, ks: Kind[],
   if (!ix?.roles || ix.hold) {
     return null;
   }
+  // a loop of many turns checks for itself, once a call: a check around it
+  // gains nothing (lu's scale, whose never held: 1.02x). So its count is a
+  // small constant here, or may be any, where checks that need it are refused
+  // below
+  const d = cnt_of(k), most = d < 0 ? IX_MAX : ix_word(sc, ws[d]).hi;
+  if (most !== IX_MAX && !(Number(/^(\d+)ull$/.exec(most)?.[1]) <= IX_KEEP)) {
+    return null;
+  }
   // 0: not a word of the loop's that stays as it is
   const args = ks.map((kd, i) => {
     const g = ix_word(sc, ws[i]);
@@ -8555,16 +8803,16 @@ function ix_over(sc: Scope, k: Name, name: string, ks: Kind[],
   if (!args.some((x) => /^r/.test(x))) {
     return null;
   }
-  // a countdown read from an array each turn (a token's length, a row's) is
-  // short: no copy is worth its checks
-  if (ks.some((_, i) => fact("ixd", name + " " + i) && ix_read(sc, ws[i]))) {
-    fact_add("ixn", name);
+  // asked for, then given once the native turns out to have a copy
+  FL.facts.has("ixz " + name) || (ix.wants ??= new Set()).add(name);
+  if (!fact("ixh", name) || fact("ixz", name)) {
     return null;
   }
-  // asked for, then given once the native turns out to have a copy
-  (ix.wants ??= new Set()).add(name);
-  loop_of(k).length > 0 && (ix.nest ??= new Set()).add(name);
-  if (!fact("ixb", name) || fact("ixz", name)) {
+  // a check on a word that may be any, or on an array this loop does not
+  // keep, never holds: the callee's copy would not run (lu's row loop reads
+  // its row's index off an array: 1.08x the time)
+  if (ks.some((kd, i) => FL.facts.has(`ixu ${name} ${i}`)
+    && (kd === "box" ? args[i] === "0" : ix_word(sc, ws[i]).hi === IX_MAX))) {
     return null;
   }
   const ex = `${seg_ref(sc, ix_name(name, "ixin_"))}(e, ${args.join(", ")})`;
@@ -8586,14 +8834,15 @@ function ix_sat(ex: string): string {
   return ix_tmp(`(${t} > ${IX_MAX} ? ${IX_MAX} : ${t})`);
 }
 
-// Whether the word w is made of words this body read from an array.
+// Whether the word w is made of words this body read from an array: as a
+// count (a row's cells, a token's length), it is short.
 function ix_read(sc: Scope, w: string, seen = new Set<string>()): boolean {
   return (w.match(/\b_\w+\b/g) ?? []).some((v) => {
     if (seen.has(v)) {
       return false;
     }
     seen.add(v);
-    const m = sc.seg.lines.map((x) => /^ *u32 (\w+) = (.*);$/.exec(x))
+    const m = sc.seg.lines.map((x) => /^ *(?:u32|Term) (\w+) = (.*);$/.exec(x))
       .filter((m) => m?.[1] === v).at(-1)?.[2];
     return m !== undefined && (m.startsWith("blk_read(")
       || ix_read(sc, m, seen));
@@ -8914,6 +9163,7 @@ function ix_site(sc: Scope, k: Name, m: Spine, args: Val[]): {
   if (/^0(?:ull)?$/.test(at.hi)) {
     return { bare: true, via };
   }
+  ix.vary ||= at.ds !== "0";
   ix.conds.push(`${at.hi} < (1ull << (blk_cls(r${arr.p}) - ${
     lay_arr(el).lgs}))`);
   return { bare: true, via };
@@ -11446,13 +11696,37 @@ function c_units(): Unit[] {
       FL.rets.set(k, i);
     }
   });
+  // a unit whose reads (has) all answer as they did would come out the
+  // same: it keeps its segments, lent, lends and misses
+  const emit = (u: Unit): void => {
+    if (!u.miss || [...u.miss].some(([s, ks]) =>
+      [...ks].some((k) => s.has(k)))) {
+      unit_emit(u);
+      // the copies a loop asked its callees for (ix_over) come at once
+      const asks = FL.asks.splice(0);
+      asks.forEach((n) => emit(FL.nats.get(n)!));
+      asks.length > 0 && emit(u);
+    }
+  };
   let was;
   do {
     was = FL.facts.size;
-    // a unit whose reads (has) all answer as they did would come out the
-    // same: it keeps its segments, lent, lends and misses
-    FL.units.forEach((u) => (!u.miss || [...u.miss].some(([s, ks]) =>
-      [...ks].some((k) => s.has(k)))) && unit_emit(u));
+    // from the second round each unit comes after those it calls, whose
+    // facts it reads
+    const of = new Map([...FL.units.values()].flatMap((u) =>
+      (u.segs ?? []).map((s): [string, Unit] => [s.fid, u])));
+    const order = new Set<Unit>(), open = new Set<Unit>();
+    const visit = (u: Unit): void => {
+      if (!open.has(u)) {
+        open.add(u);
+        u.segs?.forEach((s) => s.refs.forEach((r) =>
+          of.has(r) && visit(of.get(r)!)));
+        order.add(u);
+      }
+    };
+    fact("deep") && FL.units.forEach(visit);
+    order.forEach(emit);
+    FL.units.forEach(emit);
     const us = [...FL.units.values()];
     // a def and its copy (grp_defs) share their body, so a parameter one
     // of them is lent is lent to both
@@ -11471,7 +11745,7 @@ function c_units(): Unit[] {
     // statement unfolds start in the second round (the fact deep), once the
     // first has found most facts: one more round with them reaches the
     // fixed point
-    fact_add("deep");
+    fact_add("deep") && ix_asks();
   } while (was !== FL.facts.size);
   return [...FL.units.values()];
 }
@@ -12312,9 +12586,12 @@ export function compile_book(book0: Bend.Book): string {
   const us = c_units();
   const all = us.flatMap((u) => u.segs);
   const clos = us.flatMap((u) => [...u.clos]);
-  const edges = all.flatMap((s) => [...s.refs].map((r) => [s.fid, r]));
-  const reach = (from: string[]) => graph_close(new Set(from), edges);
-  const live = reach(["main", ...FL.fids].map(seg_fid));
+  const reach = (from: string[]) => graph_close(new Set(from),
+    all.flatMap((s) => [...s.refs].map((r) => [s.fid, r])));
+  const roots = ["main", ...FL.fids].map(seg_fid);
+  const all0 = reach(roots);
+  ix_most(all.filter((s) => all0.has(s.fid)));
+  const live = reach(roots);
   const wide = [...FL.bangs].some((k) => fun_of(k).live.some(([, , A]) =>
     ty_holds(A, { tags: "ADT Typ Qua Min Eql", not: true })));
   const dev0 = reach([...[...FL.bangs].map(seg_fid), ...wide ? clos : []]);
@@ -12326,7 +12603,6 @@ export function compile_book(book0: Bend.Book): string {
   segs_base(segs0, dev0);
   ix_keep([...spins, ...segs0]);
   hot_cap([...spins, ...segs0]);
-  ix_cap([...spins, ...segs0]);
   // every kind of segment fuses on the text the passes above left (#81)
   const rep = seg_fuse(segs0);
   const one = (fid: string) => rep.get(fid) ?? fid;
