@@ -239,6 +239,59 @@ def down1(n: Nat, +acc: U32, r: Array<U32> & U32) -> U32:
       (a, +x) = r
       down1(p, (acc * 5 + x : U32), a[U32.from_nat(p)])
 
+# and in loops that have a mask-free copy by themselves: a sum, whose turns
+# run side by side, over a literal index and over a predecessor
+def lit2.b(+i: U32, +acc: U32, +x: U32, r: Array<U32> & U32) -> Array<U32> & U32:
+  (a, +y) = r
+  (a, (acc + (x * i + y : U32) : U32))
+
+def lit2.a(+i: U32, +acc: U32, r: Array<U32> & U32) -> Array<U32> & U32:
+  (a, +x) = r
+  lit2.b(i, acc, x, a[U32.and(i, 3)])
+
+def lit2(n: Nat, +i: U32, r: Array<U32> & U32) -> U32:
+  match n:
+    case 0n:
+      zero(r)
+    case 1n+p:
+      (a, +acc) = r
+      lit2(p, (i + 1 : U32), lit2.a(i, acc, a[5]))
+
+def down2.a(+k: U32, +acc: U32, r: Array<U32> & U32) -> Array<U32> & U32:
+  (a, +x) = r
+  (a, (acc + (x * (k + 3 : U32) : U32) : U32))
+
+def down2(n: Nat, r: Array<U32> & U32) -> U32:
+  match n:
+    case 0n:
+      zero(r)
+    case 1n+(+p):
+      (a, +acc) = r
+      down2(p, down2.a(U32.from_nat(p), acc, a[U32.from_nat(p)]))
+
+# five writes a turn, to two arrays that change places each turn
+def one(+i: U32, +x: U32, a: Array<U32>) -> Array<U32>:
+  a[i] <- x
+
+def five(+k: U32, a: Array<U32>) -> Array<U32>:
+  one((k + 4 : U32), k, one((k + 3 : U32), 5, one((k + 2 : U32), k, one((k + 1 : U32), 7, one(k, 9, a)))))
+
+def alt2(n: Nat, +k: U32, t: Two) -> Two:
+  match n:
+    case 0n:
+      t
+    case 1n+p:
+      Two{a, c} = t
+      alt2(p, (k + 1 : U32), Two{c, five(k, a)})
+
+# (and to one that stays: past the end on its last turns, or past 2^32)
+def fives(n: Nat, +k: U32, a: Array<U32>) -> Array<U32>:
+  match n:
+    case 0n:
+      a
+    case 1n+p:
+      fives(p, (k + 1 : U32), five(k, a))
+
 def main() -> IO(Unit):
   do IO<Unit>:
     # through a helper cycle: in range, past the end, size 1, from 2^32 - 6
@@ -274,6 +327,15 @@ def main() -> IO(Unit):
     IO.print(U32.show(both(4, alt1(nat(40), 0, [1 : U32*64n], [2 : U32*4n]))))
     IO.print(U32.show(down1(nat(32), 1, (fill(nat(32), 0, 3, [0 : U32*32n]), 2))))
     IO.print(U32.show(down1(nat(33), 1, (fill(nat(32), 0, 3, [0 : U32*32n]), 2))))
+    # with copies of their own: in range, then past the end
+    IO.print(U32.show(lit2(nat(20), 0, (fill(nat(8), 0, 3, [0 : U32*8n]), 2))))
+    IO.print(U32.show(lit2(nat(20), 0, (fill(nat(4), 0, 3, [0 : U32*4n]), 2))))
+    IO.print(U32.show(down2(nat(32), (fill(nat(32), 0, 3, [0 : U32*32n]), 2))))
+    IO.print(U32.show(down2(nat(33), (fill(nat(32), 0, 3, [0 : U32*32n]), 2))))
+    IO.print(U32.show(both(4, alt2(nat(40), 0, Two{[1 : U32*64n], [2 : U32*4n]}))))
+    IO.print(U32.show(sum(64, fives(nat(60), 0, [1 : U32*64n]))))
+    IO.print(U32.show(sum(64, fives(nat(61), 0, [1 : U32*64n]))))
+    IO.print(U32.show(sum(64, fives(nat(40), num(4294967270), [1 : U32*64n]))))
 #|1928594999
 #|923979715
 #|303865
@@ -298,3 +360,11 @@ def main() -> IO(Unit):
 #|2252804902
 #|3664276478
 #|2069066423
+#|3152
+#|872
+#|36306
+#|36341
+#|626752347
+#|3509108401
+#|4269584411
+#|1968820053
