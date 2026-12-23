@@ -100,7 +100,7 @@ type Ix = { forms: Map<number, Set<string>>; roles: string[] | null;
   exs: Map<string, string>; outs: Map<string, Iv>; inl: number;
   seen: boolean; lanes: Lane[]; wr?: boolean; arrs?: Set<number>;
   rt?: boolean; stride?: boolean; over: Map<string, string>;
-  hold?: boolean; wants?: Set<string> };
+  hold?: boolean; wants?: Set<string>; nest?: Set<string> };
 
 // A countdown loop's lanes over an array (emit_lanes): the lane variable u,
 // the array words the turn hands b, b's result words that hold them, b's
@@ -2156,7 +2156,7 @@ function emit_spin(sc: Scope, ck: Spine): Val {
     const stop = () => file_push(sc, "return 0;");
     // a loop run by lanes keeps its own checks
     const ok = !sc.seg.lines.at(-1)?.endsWith("#endif")
-      ? ix_over(sc, name, ks, ws) : null;
+      ? ix_over(sc, k, name, ks, ws) : null;
     if (ok) {
       block(sc, `if (${ok}) {`, () =>
         block(sc, call(seg_ref(sc, ix_name(name))), stop));
@@ -2464,7 +2464,7 @@ function emit_native(sc: Scope, k: Name, to?: Name): string {
     }
     // a loop calls it with every bound of the whole loop checked (ix_over)
     const loops = seg.lines.some((x) => x.includes("WL_AGAIN"));
-    const wish = !FL.js && !to && fact("ixw", name);
+    const wish = !FL.js && !to && fact("ixw", name) && !fact("ixs", name);
     const cd = (seg.spin || to || wish) && !FL.js
       && (ix_roles(ix, seg) || wish);
     let bare = cd ? pass() : seg;
@@ -2496,11 +2496,13 @@ function emit_native(sc: Scope, k: Name, to?: Name): string {
       ix.conds.splice(0);
       ix.over.clear();
     }
-    // Nor does a search (ix_search): neither for itself nor for its callers
-    if (bare !== seg && seg.spin
-      && ix_search(seg, k, ix.roles!.indexOf("down"))) {
-      fact_add("ixs", name);
-      wish && fact_add("ixz", name);
+    // Nor does a search (ix_search), or a loop given a countdown read from an
+    // array ("ixn"): never for its callers ("ixs"), and for itself only if it
+    // checks for a loop it calls, whose turns pay (bsort's sort)
+    const srch = bare !== seg && seg.spin && (fact("ixn", name)
+      || ix_search(seg, ix.roles!.indexOf("down")));
+    srch && wish && (fact_add("ixs", name), fact_add("ixz", name));
+    if (srch && ![...ix.nest ?? []].some((n) => !fact("ixz", n))) {
       bare = seg;
       ix.conds.splice(0);
       ix.over.clear();
@@ -2793,10 +2795,9 @@ function ix_cap(segs: Seg[]): void {
 // parameter whose next value is one). Its countdown is a bound, not its
 // turns: its copy runs few turns, or none, for its checks and its size
 // (wordcount's word compare, 4 turns at most: 1.18x the time; hashmap's
-// probe, one or two: 1.05x). A search that calls a loop other than a search
-// does enough a turn to keep its copy (bsort's sort, its pass loop a turn).
-function ix_search(seg: Seg, k: Name, d: number): boolean {
-  if (d < 0 || ix_nest(k, new Set(loop_of(k)))) {
+// probe, one or two: 1.05x).
+function ix_search(seg: Seg, d: number): boolean {
+  if (d < 0) {
     return false;
   }
   const ls = seg.lines.flatMap((x) => x.split("\n"));
@@ -2852,16 +2853,6 @@ function ix_search(seg: Seg, k: Name, d: number): boolean {
   });
 }
 
-// Whether def k, or a def of its cycle cy, calls a loop outside cy that is
-// not a search ("ixs"), or a def that does.
-function ix_nest(k: Name, cy: Set<Name>, seen = new Set<Name>()): boolean {
-  return [k, ...cy].some((d) => !seen.has(d) && (seen.add(d),
-    term_any(fun_of(d).h!, (y) => y.$ === "Ref" && !cy.has(y.k)
-      && !intr_of(y.k) && flat_of(y.k) && (loop_of(y.k).length > 0
-        && !fact("ixs", name_id("spin_", y.k)) || ix_nest(y.k, new Set(),
-          seen)))));
-}
-
 // The arguments of the call whose list opens at x[at], split at its own
 // commas.
 function call_args(x: string, at: number): string[] {
@@ -2912,7 +2903,7 @@ function ix_name(name: string, pre = "spin_"): string {
 // its checks hold for every call if they do over the bounds each word it is
 // passed keeps in the loop, tested once at the loop's entry (ixin_). The
 // flag it is called with, or null.
-function ix_over(sc: Scope, name: string, ks: Kind[],
+function ix_over(sc: Scope, k: Name, name: string, ks: Kind[],
   ws: string[]): string | null {
   const ix = sc.seg.native && !sc.seg.lane ? FL.ix : null;
   if (!ix?.roles || ix.hold) {
@@ -2924,9 +2915,19 @@ function ix_over(sc: Scope, name: string, ks: Kind[],
     return kd !== "box" ? `${g.lo}, ${g.hi}` : g.p !== undefined && g.add === 0
       && ix.roles![g.p] === "same" ? "r" + g.p : "0";
   });
+  if (!args.some((x) => /^r/.test(x))) {
+    return null;
+  }
+  // a countdown read from an array each turn (a token's length, a row's) is
+  // short: no copy is worth its checks
+  if (ks.some((_, i) => fact("ixd", name + " " + i) && ix_read(sc, ws[i]))) {
+    fact_add("ixn", name);
+    return null;
+  }
   // asked for, then given once the native turns out to have a copy
-  if (!args.some((x) => /^r/.test(x)) || ((ix.wants ??= new Set()).add(name),
-    !fact("ixb", name) || fact("ixz", name))) {
+  (ix.wants ??= new Set()).add(name);
+  loop_of(k).length > 0 && (ix.nest ??= new Set()).add(name);
+  if (!fact("ixb", name) || fact("ixz", name)) {
     return null;
   }
   const ex = `${seg_ref(sc, ix_name(name, "ixin_"))}(e, ${args.join(", ")})`;
@@ -2946,6 +2947,20 @@ function ix_tmp(ex: string): string {
 function ix_sat(ex: string): string {
   const t = ix_tmp(ex);
   return ix_tmp(`(${t} > ${IX_MAX} ? ${IX_MAX} : ${t})`);
+}
+
+// Whether the word w is made of words this body read from an array.
+function ix_read(sc: Scope, w: string, seen = new Set<string>()): boolean {
+  return (w.match(/\b_\w+\b/g) ?? []).some((v) => {
+    if (seen.has(v)) {
+      return false;
+    }
+    seen.add(v);
+    const m = sc.seg.lines.map((x) => /^ *u32 (\w+) = (.*);$/.exec(x))
+      .filter((m) => m?.[1] === v).at(-1)?.[2];
+    return m !== undefined && (m.startsWith("blk_read(")
+      || ix_read(sc, m, seen));
+  });
 }
 
 // Parameter word p now: fixed (its entry value), a countdown (a Nat every
