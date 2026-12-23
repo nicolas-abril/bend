@@ -11090,9 +11090,14 @@ function segs_base(segs: Seg[], dev: Set<string>): void {
           "  u32 wb_hit = 0;", ...rs.map((w) => `  Term ${w} = 0;`), "  do {",
           ...b!.map((x) => "    " + x.replace(/^( *)r(\d+) = /, "$1wb_r$2 = ")
             .replace(/WL_RETN\(\d+\);/, "wb_hit = 1; break;")),
-          "  } while (0);", "  if (wb_hit) {", ...k.params.map((p, j) =>
-            `    ${lay_c(k.ks[j])} ${p} = ${j < at.length ? ws[at[j]]
-              : rs[j - at.length]};`), "    WL_OPEN",
+          "  } while (0);", "  if (wb_hit) {",
+          // the words are read before any parameter is declared: a
+          // parameter named like a caller's variable it is given (the
+          // continuation may be another def's) would read itself
+          ...k.params.map((_, j) => `    ${lay_c(k.ks[j])} wb_a${j} = ${
+            j < at.length ? ws[at[j]] : rs[j - at.length]};`),
+          ...k.params.map((p, j) => `    ${lay_c(k.ks[j])} ${p} = wb_a${j};`),
+          "    WL_OPEN",
           ...k.lines.map((x) => "    " + x.replace(/^ *\/\/tail \S+$/,
             "$& inl")),
           "  }}", "}"], m[1].length / 2),
