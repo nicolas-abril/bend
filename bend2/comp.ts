@@ -1769,12 +1769,11 @@ function grp_defs(): void {
   const seen = new Set<Name>();
   let id = 0;
   for (const [k] of done_defs()) {
-    if (seen.has(k) || flat_of(k) || !def_reach_set(k).has(k)
+    if (seen.has(k) || flat_of(k) || !def_cyc(k)
       || fun_of(k).lays.reduce((n, _, i) => n + words(k, i), 0) < GRP_FORK) {
       continue;
     }
-    const ds = new Set([k, ...[...def_reach_set(k)].filter((d) =>
-      def_reach_set(d).has(k))]);
+    const ds = def_cyc_order(k);
     ds.forEach((d) => seen.add(d));
     const sites = new Map([...ds].map((d) => [d, grp_sites(d)]));
     // a def that opens otherwise passes what no site shows
@@ -5367,7 +5366,7 @@ function file_new(book: Bend.Book, js: boolean) {
     heads: new Map<Name, HTerm>(),
     pfix: new Map<Of<"Var">, boolean>(),
     cnts: new Map<Name, number[]>(),
-    reach: new Map<Name, Set<Name>>(),
+    scc: new Map<Name, Set<Name>>(),
     grpof: new Map<Name, Name>(),
     grpcyc: new Map<Name, number>(),
     grps: new Map<Name, { gs: Slot[]; cls: number }>(),
@@ -10378,15 +10377,71 @@ function def_reach(d: Name, k: Name, seen = new Set<Name>()): boolean {
   return [...def_calls(d)].some((c) => def_reach(c, k, seen));
 }
 
-// The defs d calls its way to.
-function def_reach_set(d: Name): Set<Name> {
-  return memo(FL.reach, d, () => {
-    const out = new Set<Name>();
-    const go = (x: Name): void => def_calls(x).forEach((c) =>
-      out.has(c) || (out.add(c), go(c)));
-    go(d);
-    return out;
+// Whether def d calls its way back to itself.
+function def_cyc(d: Name): boolean {
+  return def_scc(d).size > 1 || def_calls(d).has(d);
+}
+
+// The defs that call their way to d and back (d's strongly connected
+// component of the call graph), one Set shared by all of them: linear in
+// the book, where a reach set per def grows with its square.
+function def_scc(d: Name): Set<Name> {
+  return memo(FL.scc, d, () => {
+    // Tarjan, iterative, so a long call chain cannot overflow the stack
+    const index = new Map<Name, number>(), low = new Map<Name, number>();
+    const stack: Name[] = [], on = new Set<Name>();
+    const work: [Name, Iterator<Name>][] = [];
+    const open = (x: Name): void => {
+      index.set(x, index.size);
+      low.set(x, index.get(x)!);
+      stack.push(x);
+      on.add(x);
+      work.push([x, def_calls(x).values()]);
+    };
+    open(d);
+    while (work.length > 0) {
+      const [x, it] = work[work.length - 1];
+      const n = it.next();
+      if (!n.done) {
+        // a def an earlier search placed is in a component closed then
+        if (!FL.scc.has(n.value)) {
+          if (!index.has(n.value)) {
+            open(n.value);
+          } else if (on.has(n.value)) {
+            low.set(x, Math.min(low.get(x)!, index.get(n.value)!));
+          }
+        }
+        continue;
+      }
+      work.pop();
+      if (work.length > 0) {
+        const p = work[work.length - 1][0];
+        low.set(p, Math.min(low.get(p)!, low.get(x)!));
+      }
+      if (low.get(x) === index.get(x)) {
+        const all = new Set<Name>();
+        let y: Name;
+        do {
+          y = stack.pop()!;
+          on.delete(y);
+          all.add(y);
+        } while (y !== x);
+        all.forEach((z) => FL.scc.set(z, all));
+      }
+    }
+    return FL.scc.get(d)!;
   });
+}
+
+// k's component, k first and the rest in the order a search from k meets
+// them: a path from k to a member runs only through members, so this is the
+// order the defs k calls its way to would list them in.
+function def_cyc_order(k: Name): Set<Name> {
+  const all = def_scc(k), met = new Set<Name>();
+  const go = (x: Name): void => def_calls(x).forEach((c) =>
+    all.has(c) && !met.has(c) && (met.add(c), go(c)));
+  go(k);
+  return new Set([k, ...met]);
 }
 
 function def_calls(d: Name): Set<Name> {
@@ -11682,7 +11737,12 @@ function c_units(): Unit[] {
   // the probe below needs its units beforehand, so the defs the roots reach
   // as written (and their copies) are units at once, in the order of old
   const need = new Set(["main", ...FL.bangs, ...FL.fids]);
-  [...need].forEach((r) => def_reach_set(r).forEach((d) => need.add(d)));
+  // what they call their way to, in one walk that visits each def once
+  const todo = [...need];
+  while (todo.length > 0) {
+    def_calls(todo.pop()!).forEach((d) => need.has(d) || (need.add(d),
+      todo.push(d)));
+  }
   [...need].forEach((d) => need.add(FL.grpof.get(d) ?? d));
   [...done_defs().reverse(), ...done_defs(def_foreign)]
     .forEach(([k]) => need.has(k) && unit_need(k));
