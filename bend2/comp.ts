@@ -1277,7 +1277,8 @@ function file_book(roots: Name[]): void {
         if (!intr_of(s.k)) {
           src_add(s.k);
           FL.sites.set(s.k, (FL.sites.get(s.k) ?? 0) + 1);
-          FL.froms.set(s.k, [...FL.froms.get(s.k) ?? [], d]);
+          const ds = FL.froms.get(s.k);
+          ds ? ds.push(d) : FL.froms.set(s.k, [d]);
         }
       }
       // a match applied in a tail is the body's case tree, no closure
@@ -2107,6 +2108,12 @@ function emit_put(sc: Scope, dst: Val | null, v: Val): void {
   }
 }
 
+// Whether a def's sites are each in their own def, all copies of one (or
+// that one): read at every site of a spin, kept with the def's list of sites
+// (FL.froms, whole once file_book ends; the closure pass, which makes the
+// copies, has run by then).
+const ONE_SRC = new WeakMap<Name[], boolean>();
+
 function emit_spin(sc: Scope, ck: Spine): Val {
   const k = ck.k!;
   const { lays, ret } = fun_of(k);
@@ -2131,8 +2138,8 @@ function emit_spin(sc: Scope, ck: Spine): Val {
   const ds = FL.froms.get(k) ?? [];
   const hot = loop_of(sc.def).length > 0 && loop_of(k).length === 0
     && FL.sites.get(k)! > 1 && memo(FL.bigs, k, () => big(k))
-    || ds.length > 1 && new Set(ds).size === ds.length
-    && new Set(ds.map((d) => FL.clo_of.get(d)?.src ?? d)).size === 1
+    || ds.length > 1 && memo(ONE_SRC, ds, () => new Set(ds).size === ds.length
+    && new Set(ds.map((d) => FL.clo_of.get(d)?.src ?? d)).size === 1)
     || nest_of(k) === 1 && !wide(k)
     && (loop_of(sc.def).length > 0 || inner_of().has(sc.def)) ? "HOT "
     // hot_cap counts none of these: clang inlined them before, one site each
