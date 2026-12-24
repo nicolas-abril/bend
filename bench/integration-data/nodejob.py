@@ -13,7 +13,7 @@ W = os.getcwd()
 HF = os.path.join(B, "hyperfine")
 SIDES = ["main", "int"]
 HOME = os.environ["HOME"]
-INPUTS = os.path.join(HOME, "remeasure", "inputs")
+INPUTS = os.path.join(HOME, "remeasure2", "inputs")
 CC_BENCH = ["cc", "-std=c11", "-O3", "-w"]
 
 

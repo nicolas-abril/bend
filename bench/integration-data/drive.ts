@@ -8,8 +8,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { lib, lock, free } from "./slots.ts";
 
-const G = "/private/tmp/bend-opt/remeasure";
-const R = "/Users/macolas/Software/bend-opt-results/remeasure";
+const G = "/private/tmp/bend-opt/rem2";
+const R = "/Users/macolas/Software/bend-opt-results/remeasure2";
 const S = "/Users/macolas/Software";
 const [outdir, filter] = process.argv.slice(2);
 const raw = path.join(outdir, "raw");
@@ -21,7 +21,7 @@ function tgz(dir: string): Buffer {
   return t.stdout;
 }
 // the exports are of pinned commits, so every round of this measurement has the same programs
-const PIN: Record<string, string> = { "bend-benchmarks": "ba2da98", "bend2-tar-demo": "d1fe1e3", "bend2-libs": "c3edbab",
+const PIN: Record<string, string> = { "bend-benchmarks": "5cc91a3", "bend2-tar-demo": "d1fe1e3", "bend2-libs": "c3edbab",
   "bend-migrations": "427257a" };
 function archive(repo: string, into: string): void {
   fs.mkdirSync(into, { recursive: true });
@@ -58,6 +58,14 @@ function pack(name: string): Buffer {
     archive(path.join(S, "bend2-tar-demo"), path.join(d, "d", "bend2-tar-demo"));
     archive(path.join(S, "bend2-libs"), path.join(d, "d", "bend2-libs"));
     fs.cpSync(path.join(S, "bend2-tar-demo", "bench", "corpus", "silesia"), path.join(d, "corpus"), { recursive: true });
+  } else if (name === "tarnew") {
+    // the tar tool and libraries as they are now (origin/main), beside the pinned ones
+    for (const [r, c] of [["bend2-tar-demo", "2e91a8b"], ["bend2-libs", "1b21f76"]]) {
+      fs.mkdirSync(path.join(d, "d", r), { recursive: true });
+      const q = child.spawnSync("sh", ["-c", `git -C ${path.join(S, r)} archive ${c} | tar -xf - -C ${path.join(d, "d", r)}`]);
+      if (q.status !== 0) throw new Error("archive " + r + ": " + q.stderr);
+    }
+    fs.cpSync(path.join(S, "bend2-tar-demo", "bench", "corpus", "silesia"), path.join(d, "corpus"), { recursive: true });
   } else if (name === "card") {
     archive(path.join(S, "bend-migrations"), path.join(d, "mig-main"));
     archive(path.join(S, "bend-migrations"), path.join(d, "mig-int"));
@@ -79,6 +87,8 @@ function pack(name: string): Buffer {
 type J = { id: string; args: string; pack?: string };
 const jobs: J[] = [];
 for (const t of ["create1", "create10", "list1", "list10", "extract1", "extract10"]) jobs.push({ id: "tar-" + t, args: "tar " + t, pack: "tar" });
+for (const t of ["create1", "create10", "list1", "extract1"]) jobs.push({ id: "tarnew-" + t, args: "tar " + t, pack: "tarnew" });
+jobs.push({ id: "tarnew-compile", args: "tar-compile", pack: "tarnew" });
 jobs.push({ id: "card-b250k", args: "card b250k", pack: "card" }, { id: "card-b40k", args: "card b40k", pack: "card" });
 jobs.push({ id: "tar-compile", args: "tar-compile", pack: "tar" }, { id: "card-compile", args: "card-compile", pack: "card" });
 for (const b of fs.readdirSync(path.join(G, "int", "bench", "checker")).filter((f) => !f.startsWith("_")).sort()) {
@@ -118,14 +128,14 @@ let done = 0;
 const t0 = Date.now();
 async function job(j: J, node: number): Promise<void> {
   used.add(node);
-  const B = "$HOME/remeasure/base-" + SUM;
-  const script = `${lib.BUN_OK} B=${B}; [ -f $B/ok ] || { echo @@NEEDBASE; exit 0; }; W=$HOME/remeasure/w-${j.id};`
+  const B = "$HOME/remeasure2/base-" + SUM;
+  const script = `${lib.BUN_OK} B=${B}; [ -f $B/ok ] || { echo @@NEEDBASE; exit 0; }; W=$HOME/remeasure2/w-${j.id};`
     + ` rm -rf $W; mkdir -p $W; cd $W; ${j.pack ? "tar -xzf - || exit 3;" : ""} B=$B /usr/bin/python3 -I $B/nodejob.py ${j.args} 2>&1;`
     + ` cd; rm -rf $W`;
   for (let tries = 0; ; tries++) {
     const got = await lib.ssh(node, script, j.pack ? pack(j.pack) : undefined, 90 * 60 * 1000);
     if (got.out.includes("@@NEEDBASE") && tries < 2) {
-      const s = await lib.ssh(node, `rm -rf $HOME/remeasure/base-*; mkdir -p ${B} && tar -xzf - -C ${B} && touch ${B}/ok && echo OK`, BASE, 10 * 60 * 1000);
+      const s = await lib.ssh(node, `rm -rf $HOME/remeasure2/base-*; mkdir -p ${B} && tar -xzf - -C ${B} && touch ${B}/ok && echo OK`, BASE, 10 * 60 * 1000);
       if (!s.out.includes("OK")) throw new Error("node", { cause: s.err });
       has.add(node);
       continue;

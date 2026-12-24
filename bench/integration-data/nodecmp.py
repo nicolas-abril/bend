@@ -76,7 +76,7 @@ for r in range(-1, reps):
             continue
         e = p.stderr.decode(errors="replace")
         f = lambda n: int(re.search(r"(\d+)\s+" + n, e).group(1))
-        d = res[s].setdefault(str(k), {"wall": [], "cycles": [], "instr": []})
-        d["wall"].append(round(dt, 6)); d["cycles"].append(f("cycles elapsed")); d["instr"].append(f("instructions retired"))
+        d = res[s].setdefault(str(k), {"wall": [], "cycles": [], "instr": [], "rss": []})
+        d["wall"].append(round(dt, 6)); d["cycles"].append(f("cycles elapsed")); d["instr"].append(f("instructions retired")); d["rss"].append(f("maximum resident set size"))
         outs.setdefault(s, set()).add((p.returncode, p.stdout.decode(errors="replace").rstrip("\n")[-200:]))
 print("@@S " + json.dumps({"spec": sp, "load": la, "res": res, "outs": {s: sorted(map(list, o)) for s, o in outs.items()}}), flush=True)

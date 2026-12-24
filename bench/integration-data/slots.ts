@@ -3,7 +3,7 @@
 // exit. Uses the gate library's ssh; a node's first session opens its mux.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import * as lib from "/private/tmp/bend-opt/remeasure/int/gates/_lib.ts";
+import * as lib from "/private/tmp/bend-opt/rem2/int/gates/_lib.ts";
 
 export { lib };
 
