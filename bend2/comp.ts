@@ -3097,6 +3097,9 @@ function cf_book(roots: Name[]): void {
     }
     todo.push(...clo_names(e));
   }
+  // the lowered bodies serve this pass alone: kept, each would hold a second
+  // copy of its body through emission, which never reads them
+  FL.lows = new WeakMap();
 }
 
 // A def's body as fun_of would give it, without computing fun_of (its
