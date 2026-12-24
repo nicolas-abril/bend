@@ -895,9 +895,13 @@ function utf8_of(cs: number[]): number[] {
 }
 
 // The literals code reads, after the static image: longest first, one that
-// ends another read inside it
-function pk_lits(code: string): string {
-  const ids = [...new Set(code.match(/\bPKL_\d+\b/g))]
+// ends another read inside it. The code comes as its lines, in order, read
+// one at a time (joined, a large program's is a string of tens of MB).
+function pk_lits(code: string[][]): string {
+  const seen = new Set<string>();
+  code.forEach((ls) => ls.forEach((l) =>
+    l.match(/\bPKL_\d+\b/g)?.forEach((id) => seen.add(id))));
+  const ids = [...seen]
     .map((id) => ({ id, k: FL.pkcs.get(id)!.k, cs: pk_chars(id) }))
     .sort((a, b) => b.cs.length - a.cs.length);
   const at = FL.img.length, bs: number[] = [], laid: [number[], number][] = [];
@@ -3155,8 +3159,8 @@ export function compile_book(book: Bend.Book): string {
   const dev = reach([...[...FL.bangs].map(seg_fid), ...wide ? clos : []]);
   const segs = all.filter((s) => !s.native && live.has(s.fid));
   const spins = all.filter((s) => s.native && live.has(s.fid));
-  const lits = pk_lits([...all.flatMap((s) => s.lines), ...FL.img,
-    ...FL.tabs.keys()].join("\n"));
+  const lits = pk_lits([...all.map((s) => s.lines), FL.img,
+    [...FL.tabs.keys()]]);
   const tabs = [lits, c_header(segs, clos)].join("\n");
   // a spin may call one defined after it
   const img = [...FL.plain ? [PK_PLAIN] : [],
