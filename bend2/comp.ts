@@ -492,15 +492,51 @@ function term_kids(t: HTerm): HTerm[] {
     : t.$ === "Mat" ? [t.h, t.m] : t.$ === "Rwt" ? [t.f] : [];
 }
 
+// term_kids(s) in place, no array a node: each node's kids are read first,
+// as term_kids reads them, then walked in its order. A Let's body and the
+// kids of Ann, Lam, Mat and Rwt stay in the tail.
 function term_any(t: HTerm, p: (s: HTerm, tail: boolean) => boolean,
   tail = true): boolean {
   const s = term_force(t);
   if (p(s, tail)) {
     return true;
   }
-  const kids = term_kids(s);
-  return kids.some((x, i) => term_any(x, p, tail && (s.$
-    === "Let" ? i === kids.length - 1 : "Ann Lam Mat Rwt".includes(s.$))));
+  switch (s.$) {
+    case "Let": {
+      const on = let_live(s);
+      const b = term_open(s).b;
+      for (let j = 0; j < s.v.length; j++) {
+        if (on[j] && term_any(s.v[j], p, false)) {
+          return true;
+        }
+      }
+      return term_any(b, p, tail);
+    }
+    case "App": {
+      const m = term_spine(s);
+      if (term_any(m.h, p, false)) {
+        return true;
+      }
+      for (const a of m.args) {
+        if (term_any(a, p, false)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    case "Ann":
+      return term_any(s.x, p, tail);
+    case "Lam":
+      return term_any(term_open(s).b, p, tail);
+    case "Ctr":
+      return !term_const(s) && ctr_flds(s).some((x) => term_any(x, p, false));
+    case "Mat":
+      return term_any(s.h, p, tail) || term_any(s.m, p, tail);
+    case "Rwt":
+      return term_any(s.f, p, tail);
+    default:
+      return false;
+  }
 }
 
 function term_const(t: HTerm): boolean {
