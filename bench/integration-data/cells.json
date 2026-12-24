@@ -12710,7 +12710,7 @@
     }
    },
    {
-    "load_end": "{ 2.17 1.73 1.62 } | 100.0 /Users/taelin/run.noindex/node73549/lib/bend ; 9.7 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer"
+    "load_end": "{ 2.17 1.73 1.62 } | 100.0 bend ; 9.7 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer"
    }
   ],
   "checks": [
