@@ -5395,6 +5395,7 @@ function file_new(book: Bend.Book, js: boolean) {
     folds: new Map<HTerm, HTerm | null>(),
     deeps: new Map<HTerm, HTerm | null>(),
     calls: new Map<Name, Set<Name>>(),
+    reaches: new Map<string, boolean>(),
     spent: new Set<Name>(),
     spines: new Map<HTerm, Spine>(),
     shapes: new Map<Name, Shape>(),
@@ -10442,13 +10443,20 @@ function fold_all(sc: Scope, b: HTerm, k: Name | null): boolean {
   });
 }
 
-// Whether def d is k or calls its way to it.
-function def_reach(d: Name, k: Name, seen = new Set<Name>()): boolean {
+// Whether def d is k or calls its way to it. A search keeps the calls of
+// each def it meets (FL.calls), so what it walked stays as it found it: a
+// path it found is there again, and a search that found none met every def
+// d reaches. So the answer is kept for the pair (FL.reaches).
+function def_reach(d: Name, k: Name): boolean {
+  return memo(FL.reaches, d + "\0" + k, () => def_reach_in(d, k, new Set()));
+}
+
+function def_reach_in(d: Name, k: Name, seen: Set<Name>): boolean {
   if (d === k || seen.has(d)) {
     return d === k;
   }
   seen.add(d);
-  return [...def_calls(d)].some((c) => def_reach(c, k, seen));
+  return [...def_calls(d)].some((c) => def_reach_in(c, k, seen));
 }
 
 // Whether def d calls its way back to itself.
