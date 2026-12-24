@@ -5252,6 +5252,15 @@ function arg_key(k: Name, i: number): string {
   return k + "~" + i;
 }
 
+// A full collection, where the host has one (Bun's; the node hook has none):
+// it frees what only an old-generation sweep would, and what the compiler
+// computes does not hang on it.
+function gc_full(): void {
+  if (typeof Bun !== "undefined") {
+    Bun.gc(true);
+  }
+}
+
 // A unit's emission builds terms (instantiated arms, arm_self's copies) that
 // die with it, but a memo keyed by a term keeps them: the memos whose values
 // hold terms or probes are weak, and the pure ones over MEMO_MAX entries
@@ -12564,13 +12573,15 @@ static inline u64 memo_put(u64 *t, u64 i, u64 v) {
 // The passes over FL.book before C is emitted, run by compile_book and by
 // memo's probe. Other front passes belong here, so memo's probe sees them
 // (tak tables only after the closure pass and literal folding).
-function book_passes(): void {
+function book_passes(nv = true): void {
   drop_book(["main", ...RUNTIME_ADTS]);
   flow_book(["main", ...RUNTIME_ADTS]);
   clo_book(["main"]);
   cf_book(["main"]);
   file_book(["main", ...RUNTIME_ADTS]);
-  nv_book();
+  if (nv) {
+    nv_book();
+  }
 }
 
 // A checked body spells a word's literal as its constructor over 32 bits,
@@ -12639,11 +12650,21 @@ export function compile_book(book0: Bend.Book): string {
   const book = lits_book(book0);
   FL = file_new(memo_book(main_pure(book)), false);
   unbuilt_book();
-  book_passes();
+  // what checking and unbuilt_book's rechecks left is garbage now, and old:
+  // under a small heap (BUN_JSC_forceRAMSize) it would hold the heap near
+  // its limit, so every young collection of the passes would come early
+  gc_full();
+  // the range pass waits for inst_book: if it makes copies, the first
+  // file's ranges would never be read
+  book_passes(false);
   // the copies' file: the passes again, over the book that holds them
   if (inst_book()) {
     FL = file_new(FL.book, false);
+    // so are the first file's caches
+    gc_full();
     book_passes();
+  } else {
+    nv_book();
   }
   const us = c_units();
   const all = us.flatMap((u) => u.segs);
