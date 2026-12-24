@@ -1142,6 +1142,18 @@ function arg_key(k: Name, i: number): string {
   return k + "~" + i;
 }
 
+// A full collection, where the host has one (Bun's; the node hook has none):
+// it frees what only an old-generation sweep would, and what the compiler
+// computes does not hang on it. A heap under GC_MIN has nothing to gain (the
+// collection takes 4 ms of a small program's emit).
+const GC_MIN = 1 << 26;
+
+function gc_full(): void {
+  if (typeof Bun !== "undefined" && process.memoryUsage().heapUsed > GC_MIN) {
+    Bun.gc(true);
+  }
+}
+
 function file_new(book: Bend.Book, js: boolean) {
   PROBES.length = 1;
   return {
@@ -3226,6 +3238,10 @@ function c_header(segs: Seg[], clos: string[]): string {
 export function compile_book(book: Bend.Book): string {
   FL = file_new(main_pure(book), false);
   unbuilt_book();
+  // what checking and unbuilt_book's rechecks left is garbage now, and old:
+  // under a small heap (BUN_JSC_forceRAMSize) it would hold the heap near
+  // its limit, so every young collection of the passes would come early
+  gc_full();
   inst_book(["main", ...RUNTIME_ADTS]);
   file_book(["main", ...RUNTIME_ADTS]);
   const us = c_units();
