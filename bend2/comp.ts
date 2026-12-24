@@ -11053,8 +11053,10 @@ function pass_go(t: HTerm, as: HTerm[], p: Of<"Var">, self: [Name, number],
   const j = ck && ck.k !== null && !ck.b ? one(ck.all) : -1;
   const at = j < 0 || ck!.all.length !== fun_of(ck!.k!).n ? null
     : ck!.k === self[0] ? { i: self[1], key: null } : pass_of(ck!.k!);
-  // a self call runs as a loop, so its chain is the last one
-  st.n += Number(at?.key === null || !flat_of(ck!.k!));
+  // a self call runs as a loop, so its chain is the last one; a call whose
+  // head is not a def (a local's, or no call at all) is not one the twin
+  // check counts (m counts Refs only)
+  st.n += Number(ck?.k != null && (at?.key === null || !flat_of(ck.k)));
   st.ok &&= at?.key !== null || last && term_strip(ck!.all[j]).$ === "Var";
   st.bare ||= top && at?.i === j && at.key !== null && bare_of(ck!.k!);
   return at?.i !== j ? null : all([pass_go(ck!.all[j], [], p, self, st,
