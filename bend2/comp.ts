@@ -6493,7 +6493,11 @@ function unbuilt_book(): void {
     } else if (t.$ === "Ctr") {
       built.add(t.k!);
     }
-    Object.entries(x).forEach(([k, v]) => k !== "s" && scan(v, seen));
+    for (const k of Object.keys(x)) {
+      if (k !== "s") {
+        scan((x as Record<string, unknown>)[k], seen);
+      }
+    }
   };
   while (todo.length > 0) {
     const k = todo.pop()!;
@@ -6513,9 +6517,8 @@ function unbuilt_book(): void {
         (p, q) => p === "CID" && built.add(q));
     }
   }
-  const names = (text: string, ks: Name[]) =>
-    ks.some((k) => text.includes(`"k":${JSON.stringify(k)}`));
-  let texts: Map<Name, [string, string]> | null = null;
+  const names = (text: Set<Name>, ks: Name[]) => ks.some((k) => text.has(k));
+  let texts: Map<Name, [Set<Name>, Set<Name>]> | null = null;
   for (const T in FL.book.tlds) {
     const adt = FL.book.tlds[T];
     if (adt.$ !== "ADT" || adt.b || OWNED.includes(T)) {
@@ -6527,8 +6530,8 @@ function unbuilt_book(): void {
     if (dead.length === 0 || dead.length === adt.c.length || !self()) {
       continue;
     }
-    texts ??= new Map([...reach].map((k) => [k, [lt_text(Bend.term_lower(
-      tld_of(k).T)), lt_text((tld_of(k) as Bend.Def).e ?? null)]]));
+    texts ??= new Map([...reach].map((k) => [k, [lt_ks(Bend.term_lower(
+      tld_of(k).T)), lt_ks((tld_of(k) as Bend.Def).e ?? null)]]));
     if ([...texts].some(([k, [tT]]) => names(tT, dead) || (names(tT, [T])
       && (k === "main" || def_foreign(tld_of(k)))))) {
       continue;
@@ -6762,6 +6765,32 @@ function lt_bare(t: any): any {
     }
   }
   return o;
+}
+
+// The names a lowered term's text (lt_text) spells as a "k": every string
+// field k, at any depth, past the spans. A node met again adds nothing.
+function lt_ks(t: unknown): Set<Name> {
+  const ks = new Set<Name>();
+  const seen = new Set<object>();
+  const go = (x: any): void => {
+    if (x === null || typeof x !== "object" || seen.has(x)) {
+      return;
+    }
+    seen.add(x);
+    if (Array.isArray(x)) {
+      x.forEach(go);
+      return;
+    }
+    for (const j of Object.keys(x)) {
+      if (j === "k" && typeof x[j] === "string") {
+        ks.add(x[j]);
+      } else if (j !== "s") {
+        go(x[j]);
+      }
+    }
+  };
+  go(t);
+  return ks;
 }
 
 function lt_text(t: unknown): string {
