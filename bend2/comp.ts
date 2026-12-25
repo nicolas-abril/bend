@@ -118,6 +118,8 @@ const WORDS: Record<string, Lay> = Object.setPrototypeOf(
 
 const WIDE = 247;
 
+const INST_GEN = 2;
+
 const ERRS = ("|*|*|out of memory: run again with a bigger span, as in"
   + " +RTS --gpu 8GB|a function the device does not hold|a Nat past the"
   + " largest immediate 2^48-1|*|memory fault (machine stack overflow?)|an"
@@ -1140,6 +1142,31 @@ function arg_key(k: Name, i: number): string {
   return k + "~" + i;
 }
 
+// A full collection, where the host has one (Bun's; the node hook has none):
+// it frees what only an old-generation sweep would, and what the compiler
+// computes does not hang on it. A heap under GC_MIN has nothing to gain (the
+// collection takes 4 ms of a small program's emit).
+const GC_MIN = 1 << 26;
+
+function gc_full(): void {
+  if (typeof Bun !== "undefined" && process.memoryUsage().heapUsed > GC_MIN) {
+    Bun.gc(true);
+  }
+}
+
+// The same between two phases, on a heap over GC_BIG, without the memos the
+// next phase would only fill again. JSC's own collections free there too, but
+// give no page back while the compiler runs: it does so between two events.
+const GC_BIG = 1 << 29;
+
+function gc_big(min = GC_BIG): void {
+  if (typeof Bun !== "undefined" && process.memoryUsage().heapUsed > min) {
+    [FL.ground, FL.uses, FL.spines].forEach((m: Map<HTerm, unknown>) =>
+      m.clear());
+    Bun.gc(true);
+  }
+}
+
 function file_new(book: Bend.Book, js: boolean) {
   PROBES.length = 1;
   return {
@@ -1858,6 +1885,442 @@ function main_pure(book: Bend.Book, whole = false): Bend.Book {
   }
   Bend.book_valid(b, done);
   return b;
+}
+
+// Unbuilt
+// =======
+
+// A constructor that no def main reaches builds (in Bend or in a foreign
+// def's C) is never a value, so a datatype that enters itself only through
+// such constructors (Box{v: T} beside a BoxRec{b: Box<T>} nothing builds)
+// is a plain record, laid out flat. Each such type loses them, and each
+// reached def that matches one is written again without its arm and
+// elaborated by bend.ts' def_check against the type; if one is refused, the
+// type stays. The runtime's types (OWNED), a type a foreign def's or main's
+// type names, and one with a dropped constructor a def's type names, stay.
+// C only.
+
+// The defs the roots reach by the names their checked terms call, the
+// constructors those terms build, and their calls of generic defs
+// (inst_lead), each with the def it is in. One walk a book: the passes ask
+// in turn.
+type Reach = { ks: Name[]; built: Set<Name>; gens: [Name, any][] };
+
+const REACH = new WeakMap<Bend.Book, Map<string, Reach>>();
+
+function book_reach(roots: Name[]): Reach {
+  return memo(memo(REACH, FL.book, () => new Map()), roots.join(), () => {
+    const seen = new Set<Name>();
+    const built = new Set<Name>();
+    const gens: [Name, any][] = [];
+    let at = "";
+    const leads = new Map<Name, number>();
+    const todo = [...roots];
+    const scan = (x: any): void => {
+      if (x === null || typeof x !== "object") {
+        return;
+      }
+      if (Array.isArray(x)) {
+        return x.forEach(scan);
+      }
+      if (x.$ === "Ref") {
+        seen.has(x.k) || todo.push(x.k);
+      } else if (x.$ === "Ctr") {
+        built.add(x.k);
+      } else if (x.$ === "App") {
+        let h = x;
+        for (; h.$ === "App" || h.$ === "Ann"; h = h.$ === "App" ? h.f : h.x);
+        h.$ === "Ref" && memo(leads, h.k, () => inst_lead(h.k)) > 0
+          && gens.push([at, x]);
+      }
+      // a variable's v is its type; a let's v are its values
+      for (const k in x) {
+        if (k !== "s" && k !== "T" && k !== "c"
+          && (k !== "v" || x.$ === "Let")) {
+          scan(x[k]);
+        }
+      }
+    };
+    while (todo.length > 0) {
+      const k = todo.pop()!;
+      if (!seen.has(k)) {
+        seen.add(k);
+        const tld = FL.book.tlds[at = k];
+        scan(tld?.$ === "Def" ? tld.e : null);
+      }
+    }
+    return { ks: [...seen], built, gens };
+  });
+}
+
+// Adds the constructors a foreign def's C builds, or answers false: no C.
+function unbuilt_ids(tld: Bend.TLD | undefined, built: Set<Name>): boolean {
+  if (def_foreign(tld)) {
+    const path = tld.i.find((x) => x.endsWith(".c"));
+    if (path === undefined) {
+      return false;
+    }
+    c_ids(fs.readFileSync(fs.realpathSync(path), "utf8"), tld.m ?? "",
+      (p, q) => p === "CID" && built.add(q));
+  }
+  return true;
+}
+
+function unbuilt_book(): void {
+  // most programs build all or none of each such type: they stop here
+  const { ks, built: made } = book_reach(["main", ...RUNTIME_ADTS]);
+  const has = new Set(made);
+  if (!ks.every((k) => unbuilt_ids(tld_of(k), has))) {
+    return;
+  }
+  const self = (T: Name) => (tld_of(T) as Bend.ADT).c.some((c) =>
+    ctr_doms(c).some((F) => ty_holds(F, T)));
+  let some = false;
+  for (const T in FL.book.tlds) {
+    const adt = FL.book.tlds[T];
+    some ||= adt.$ === "ADT" && !adt.b && !OWNED.includes(T)
+      && adt.c.some((c) => has.has(c.k)) && !adt.c.every((c) => has.has(c.k))
+      && self(T);
+  }
+  if (!some) {
+    return;
+  }
+  const reach = new Set<Name>();
+  const built = new Set<Name>();
+  const todo: Name[] = ["main"];
+  const scan = (x: unknown, seen: Set<unknown>): void => {
+    if (x === null || typeof x !== "object" || seen.has(x)) {
+      return;
+    }
+    seen.add(x);
+    const t = x as { $?: string; k?: Name };
+    if (t.$ === "Ref" && !reach.has(t.k!)) {
+      todo.push(t.k!);
+    } else if (t.$ === "Ctr") {
+      built.add(t.k!);
+    }
+    for (const k of Object.keys(x)) {
+      if (k !== "s") {
+        scan((x as Record<string, unknown>)[k], seen);
+      }
+    }
+  };
+  while (todo.length > 0) {
+    const k = todo.pop()!;
+    const tld = tld_of(k);
+    if (reach.has(k) || tld?.$ !== "Def") {
+      continue;
+    }
+    reach.add(k);
+    scan(Bend.term_lower(tld.T), new Set());
+    scan(tld.e ?? null, new Set());
+    if (!unbuilt_ids(tld, built)) {
+      return;
+    }
+  }
+  const names = (text: Set<Name>, ks: Name[]) => ks.some((k) => text.has(k));
+  let texts: Map<Name, [Set<Name>, Set<Name>]> | null = null;
+  for (const T in FL.book.tlds) {
+    const adt = FL.book.tlds[T];
+    if (adt.$ !== "ADT" || adt.b || OWNED.includes(T)) {
+      continue;
+    }
+    const dead = adt.c.filter((c) => !built.has(c.k)).map((c) => c.k);
+    if (dead.length === 0 || dead.length === adt.c.length || !self(T)) {
+      continue;
+    }
+    texts ??= new Map([...reach].map((k) => [k, [lt_ks(Bend.term_lower(
+      tld_of(k).T)), lt_ks((tld_of(k) as Bend.Def).e ?? null)]]));
+    if ([...texts].some(([k, [tT]]) => names(tT, dead) || (names(tT, [T])
+      && (k === "main" || def_foreign(tld_of(k)))))) {
+      continue;
+    }
+    // over the book's own (a book may inherit its defs: lits_book, io_base)
+    const old = FL.book;
+    const ctrs = Object.create(null);
+    for (const k in old.ctrs) {
+      if (!dead.includes(k)) {
+        ctrs[k] = old.ctrs[k];
+      }
+    }
+    const tlds = Object.create(old.tlds);
+    tlds[T] = { ...adt, c: adt.c.filter((c) => built.has(c.k)) };
+    const book = { ...old, ctrs, tlds };
+    FL.book = book;
+    FL.hold.clear();
+    let ok = !self(T);
+    for (const [k, [, te]] of texts) {
+      const tld = old.tlds[k] as Bend.Def;
+      if (!ok || !tld.e || !names(te, dead)) {
+        continue;
+      }
+      const def: Bend.Def = { ...tld,
+        v: Bend.term_higher(lt_unarm(tld.e, dead)) };
+      try {
+        ok &&= tld.x === 0;
+        book.tlds[k] = { ...def, v: null };
+        def.e = Bend.def_check(book, k, def);
+        book.tlds[k] = def;
+      } catch {
+        ok = false;
+      }
+    }
+    if (!ok) {
+      FL.book = old;
+    }
+    FL.hold.clear();
+  }
+}
+
+// An unannotated lowered term without the arms of the constructors ks.
+function lt_unarm(t: any, ks: Name[]): any {
+  if (t === null || typeof t !== "object") {
+    return t;
+  }
+  if (Array.isArray(t)) {
+    return t.map((x) => lt_unarm(x, ks));
+  }
+  if (t.$ === "Ann") {
+    return lt_unarm(t.x, ks);
+  }
+  if (t.$ === "Mat" && ks.includes(t.k)) {
+    return lt_unarm(t.m, ks);
+  }
+  const o: any = {};
+  for (const k in t) {
+    if (k !== "s" && k !== "c") {
+      o[k] = lt_unarm(t[k], ks);
+    }
+  }
+  return o;
+}
+
+// Inst
+// ====
+
+// A flat generic def called with closed erased leading arguments at which
+// its parameters or result take other layouts (a record or a word where the
+// generic def takes a box) gets a copy per instance, those arguments
+// applied, and the call names the copy; the copy's own calls at the same
+// arguments name it, so a loop stays one. The copy's spin takes and returns
+// the instance's words (#1588, lost in #1817: bendlang/bend#2375). Past WIDE
+// words fun_of boxes the parameters as for any def. Runs before the passes,
+// which then run once, over the book with the copies and the calls written
+// again: whether a def is flat is asked of a file of its own, which holds
+// only the generic defs such calls name and what those reach.
+
+// How many leading arguments of k a copy would fix: its erased ones.
+function inst_lead(k: Name): number {
+  const tld = tld_of(k);
+  if (!done_live(tld) || def_foreign(tld) || tld.x !== 0 || !tld.e
+    || tld.b && OPERATIONS[k]) {
+    return 0;
+  }
+  // only among its own params: an eta-short def's type binds more
+  const doms = tele_unbind(tld.T).doms.slice(0, tld.n);
+  return Math.max(doms.findIndex(dom_live), 0);
+}
+
+function inst_book(roots: Name[]): void {
+  const copies = new Map<string, Name | null>();
+  // over the book's own (a book may inherit its defs: lits_book, io_base)
+  const old = FL.book;
+  const tlds: Record<Name, Bend.TLD> = Object.create(old.tlds);
+  // copies of copies stop at INST_GEN (a call that grows its erased
+  // argument, as polymorphic recursion does, would copy without end)
+  const gen = new Map<Name, number>();
+  let at = 0;
+  // a call's head and its arguments, through annotations
+  const call = (t: any): [any, any[]] | null => {
+    const xs: any[] = [];
+    for (; t.$ === "App" || t.$ === "Ann"; t = t.$ === "App" ? t.f : t.x) {
+      if (t.$ === "App") {
+        xs.unshift(t.x);
+      }
+    }
+    return t.$ === "Ref" ? [t, xs] : null;
+  };
+  // k's type at the arguments xs, if records go other ways there: a word
+  // goes in one register either way
+  const gain = (k: Name, xs: Bend.LTerm[]): HTerm | null => {
+    const lays = (U: HTerm) => {
+      const { doms, ret } = tele_unbind(U);
+      return [...doms.filter(dom_live).map(([, , A]) => lay_of(A)),
+        lay_of(ret)];
+    };
+    const G = (tld_of(k) as Bend.Def).T;
+    const T = xs.reduce((T: HTerm, x) => ty_all(T).B(Bend.term_higher(
+      lt_bare(x))), G);
+    const [ls, gs] = [lays(T), lays(G)];
+    return ls.length === gs.length && ls.every((l, i) => lay_eq(l, gs[i])
+      || l.arms === null && l.ks.length === 1) ? null : T;
+  };
+  const text = (k: Name, xs: Bend.LTerm[]) =>
+    k + "\0" + xs.map((x) => lt_text(lt_bare(x))).join("\0");
+  // the generic defs called where records gain, flat or not
+  const gens = new Set<Name>();
+  const gains = new Map<string, boolean>();
+  const leads = new Map<Name, number>();
+  const lead = (k: Name) => memo(leads, k, () => inst_lead(k));
+  const on = new Set<Name>();
+  for (const [d, t] of book_reach(roots).gens) {
+    const [h, as] = call(t)!;
+    const xs = as.slice(0, lead(h.k));
+    if (xs.length === lead(h.k) && xs.every((x) => term_shut(x))
+      && memo(gains, text(h.k, xs), () => gain(h.k, xs) !== null)) {
+      gens.add(h.k);
+      on.add(d);
+    }
+  }
+  if (gens.size === 0) {
+    return;
+  }
+  FL = file_new({ ...old, tlds }, false);
+  file_book([...gens]);
+  // the defs that hold such a call, then the copies
+  const todo = [...on].filter((d) => done_live(tlds[d]));
+  const copy = (k: Name, xs: Bend.LTerm[]): Name | null => {
+    const key = text(k, xs);
+    if (!copies.has(key) && at >= INST_GEN) {
+      return null;
+    }
+    return memo(copies, key, () => {
+      const T = flat_of(k) ? gain(k, xs) : null;
+      if (T === null) {
+        return null;
+      }
+      const tld = tld_of(k) as Bend.Def;
+      const as = xs.map((x) => Bend.term_higher(lt_bare(x)));
+      let n = copies.size;
+      while (tlds[k + "~at" + n]) {
+        n++;
+      }
+      const k2 = k + "~at" + n;
+      // the body applied, elaborated again at the instance's type
+      const def: Bend.Def = { ...tld, n: tld.n - xs.length, T,
+        v: as.reduce((v, a) => Bend.term_apply(v, a),
+          Bend.term_higher(lt_bare(tld.e))) };
+      try {
+        tlds[k2] = { ...def, v: null };
+        def.e = Bend.def_check(FL.book, k2, def);
+        tlds[k2] = def;
+      } catch {
+        delete tlds[k2];
+        return null;
+      }
+      todo.push(k2);
+      gen.set(k2, at + 1);
+      return k2;
+    });
+  };
+  const go = (t: any): any => {
+    if (t === null || typeof t !== "object") {
+      return t;
+    }
+    if (Array.isArray(t)) {
+      const ys = t.map(go);
+      return ys.some((y, i) => y !== t[i]) ? ys : t;
+    }
+    if (t.$ === "App") {
+      const c = call(t);
+      const m = c ? lead(c[0].k) : 0;
+      if (c && m > 0 && c[1].length >= m
+        && c[1].slice(0, m).every((x) => term_shut(x))) {
+        const k2 = copy(c[0].k, c[1].slice(0, m));
+        if (k2 !== null) {
+          return c[1].slice(m).reduce((f, x) => ({ $: "App", f, x: go(x) }),
+            { ...c[0], k: k2 });
+        }
+      }
+    }
+    // a variable's v is its type or value, an annotation's T a type
+    let o: any = null;
+    for (const k in t) {
+      const v = k === "s" || k === "c" || (k === "T" && t.$ === "Ann")
+        || (k === "v" && t.$ === "Var") ? t[k] : go(t[k]);
+      if (v !== t[k]) {
+        o ??= { ...t };
+        o[k] = v;
+      }
+    }
+    return o ?? t;
+  };
+  for (let d = todo.pop(); d !== undefined; d = todo.pop()) {
+    const tld = tlds[d] as Bend.Def;
+    at = gen.get(d) ?? 0;
+    const e = go(tld.e);
+    if (e !== tld.e) {
+      tlds[d] = { ...tld, e };
+    }
+  }
+  FL = file_new([...copies.values()].some((k) => k !== null) ? FL.book : old,
+    false);
+}
+
+// Whether a lowered term names no variable (a closed type argument): a
+// solved hole's variable is its value.
+function term_shut(t: unknown, seen = new Set<unknown>()): boolean {
+  if (t === null || typeof t !== "object" || seen.has(t)) {
+    return true;
+  }
+  seen.add(t);
+  const x = t as { $?: string; i?: number; v?: unknown };
+  return x.$ === "Var" ? x.i! < 0 && x.v !== undefined && term_shut(x.v, seen)
+    : Object.entries(t).every(([k, v]) => k === "s" || term_shut(v, seen));
+}
+
+// A lowered term without annotations, solved holes read as their values
+// (a value's free variables are levels of the term's own scope).
+function lt_bare(t: any): any {
+  if (t === null || typeof t !== "object") {
+    return t;
+  }
+  if (Array.isArray(t)) {
+    return t.map(lt_bare);
+  }
+  if (t.$ === "Ann") {
+    return lt_bare(t.x);
+  }
+  if (t.$ === "Var" && t.i < 0 && t.v !== undefined) {
+    return lt_bare(Bend.term_lower(t.v));
+  }
+  const o: any = {};
+  for (const k in t) {
+    if (k !== "s" && k !== "c") {
+      o[k] = lt_bare(t[k]);
+    }
+  }
+  return o;
+}
+
+// The names a lowered term's text (lt_text) spells as a "k": every string
+// field k, at any depth, past the spans. A node met again adds nothing.
+function lt_ks(t: unknown): Set<Name> {
+  const ks = new Set<Name>();
+  const seen = new Set<object>();
+  const go = (x: any): void => {
+    if (x === null || typeof x !== "object" || seen.has(x)) {
+      return;
+    }
+    seen.add(x);
+    if (Array.isArray(x)) {
+      x.forEach(go);
+      return;
+    }
+    for (const j of Object.keys(x)) {
+      if (j === "k" && typeof x[j] === "string") {
+        ks.add(x[j]);
+      } else if (j !== "s") {
+        go(x[j]);
+      }
+    }
+  };
+  go(t);
+  return ks;
+}
+
+function lt_text(t: unknown): string {
+  return JSON.stringify(t, (k, v) => k === "s" ? undefined : v);
 }
 
 // ANF
@@ -2787,8 +3250,17 @@ function c_header(segs: Seg[], clos: string[]): string {
 
 export function compile_book(book: Bend.Book): string {
   FL = file_new(main_pure(book), false);
+  unbuilt_book();
+  // what checking and unbuilt_book's rechecks left is garbage now, and old:
+  // under a small heap (BUN_JSC_forceRAMSize) it would hold the heap near
+  // its limit, so every young collection of the passes would come early
+  gc_full();
+  inst_book(["main", ...RUNTIME_ADTS]);
   file_book(["main", ...RUNTIME_ADTS]);
+  gc_big();
   const us = c_units();
+  // the units' text is live, and may be most of the heap (tacle/mpeg2's)
+  gc_big(3 << 28);
   const all = us.flatMap((u) => u.segs);
   const clos = us.flatMap((u) => [...u.clos]);
   const edges = all.flatMap((s) => [...s.refs].map((r) => [s.fid, r]));
