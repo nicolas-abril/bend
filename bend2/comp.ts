@@ -967,8 +967,8 @@ function lits_mat(m: any, T: any): any | null {
   const e = ends.at(-1)!;
   const put = (t: any): any => {
     if (!ok || !t || typeof t !== "object" || t.$ === "Var" && t.i < e.i) {
-      ok &&= t?.$ !== "Var" || !t.v || !lt_any(Bend.term_lower(t, 1 << 29),
-        (y) => y.$ === "Var" && y.i >= e.i && y.i < 1 << 29);
+      ok &&= t?.$ !== "Var" || !t.v || !lt_past(Bend.term_lower(t, 1 << 29),
+        e.i);
       return t;
     }
     if (self(t, e)) {
@@ -988,9 +988,11 @@ function lits_mat(m: any, T: any): any | null {
     Bend.Mat(`${m.k}#${v}`, h, d, m.s), end), T) : null;
 }
 
-function lt_any(t: any, p: (t: any) => boolean): boolean {
-  return !!t && typeof t === "object"
-    && (p(t) || Object.keys(t).some((j) => j !== "s" && lt_any(t[j], p)));
+// whether a type's term names a level from i on
+function lt_past(t: any, i: number): boolean {
+  return !!t && typeof t === "object" && (t.$ === "Var" && t.i >= i
+    && t.i < 1 << 29 || Object.keys(t).some((j) => j !== "s"
+    && lt_past(t[j], i)));
 }
 
 function mat_lits(x: HTerm, k: Name, self: HTerm): Row[] {
