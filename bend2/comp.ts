@@ -3355,7 +3355,13 @@ function cf_call(t: any): any | null {
   const key = `${g.k}~${m.k}~${Bend.term_key(cf_swap(t, j, Bend.Ref("~")))}`;
   let kf: Name | null | undefined = FL.cfk.get(key);
   if (kf === undefined) {
+    // one open answer, or more than 32, and no arm is worth a run
     let n = 0;
+    const shut = (s: any): boolean => {
+      const x = s.$ === "Ann" ? s.x : s;
+      return x.$ === "Mat" ? shut(x.h) && shut(x.m) : x.$ === "Lam" ? shut(x.f)
+        : x.$ === "Efq" || (++n <= 32 && !cf_open(s));
+    };
     const arms = (s: any): any => {
       const x = s.$ === "Ann" ? s.x : s;
       if (s.$ === "Ann" && "Mat Lam Efq".includes(x.$)) {
@@ -3363,8 +3369,9 @@ function cf_call(t: any): any | null {
         return b && Bend.Ann(b, cf_ret(s.T, t.T), s.s);
       }
       if (x.$ === "Mat") {
-        const [h, e] = [arms(x.h), arms(x.m)];
-        return h && e && Bend.Mat(x.k, h, e, x.s);
+        const h = arms(x.h);
+        const e = h && arms(x.m);
+        return e && Bend.Mat(x.k, h, e, x.s);
       }
       if (x.$ === "Lam") {
         const b = arms(x.f);
@@ -3373,10 +3380,11 @@ function cf_call(t: any): any | null {
       if (x.$ === "Efq") {
         return x;
       }
-      const v = ++n <= 32 && !cf_open(s) ? cf_eval(cf_swap(t, j, s)) : null;
+      const v = cf_eval(cf_swap(t, j, s));
       return v && Bend.Ann(v, t.T, s.s);
     };
-    const e = arms(cf_lower(cf_body(g.k)));
+    const l = cf_lower(cf_body(g.k));
+    const e = shut(l) ? arms(l) : null;
     kf = e ? `${g.k}~lit${FL.cfk.size}` : null;
     FL.cfk.set(key, kf);
     if (e) {
@@ -3765,22 +3773,22 @@ function clo_names(t: any): Name[] {
   const seen = new Set<object>();
   const ks = new Set<Name>();
   const go = (t: any): void => {
-    if (t && typeof t === "object" && !seen.has(t)) {
-      seen.add(t);
-      if (Array.isArray(t)) {
-        for (let i = t.length - 1; i >= 0; i--) {
-          go(t[i]);
-        }
-        return;
+    if (Array.isArray(t)) {
+      for (let i = t.length - 1; i >= 0; i--) {
+        go(t[i]);
       }
+    } else if (t.$ === "Ref") {
+      ks.add(t.k);
+    } else if (t.$ !== "Lit" && !(t.$ === "Var" && !t.v) && !seen.has(t)) {
+      seen.add(t);
       const js = Object.keys(t);
       for (let i = js.length - 1; i >= 0; i--) {
-        js[i] !== "s" && go(t[js[i]]);
+        const y = js[i] !== "s" ? t[js[i]] : null;
+        y !== null && typeof y === "object" && go(y);
       }
-      t.$ === "Ref" && ks.add(t.k);
     }
   };
-  go(t);
+  t && typeof t === "object" && go(t);
   const out = [...ks].reverse();
   CLO_NAMES.set(t, out);
   return out;
