@@ -409,7 +409,7 @@ function lit_call(s: Of<"Lit">): HTerm | null {
 }
 
 function term_force(t: HTerm): HTerm {
-  const s = Bend.term_force(t);
+  const s: HTerm = t.$ === "Var" ? Bend.term_force(t) : t;
   return s.$ !== "Lit" ? s
     : memo(FL.steps, s.k + s.v, () => lit_call(s) ?? Bend.lit_step(s));
 }
@@ -418,8 +418,9 @@ function term_strip(t: HTerm): HTerm {
   return term_force(Bend.term_strip(t));
 }
 
+// (a hit makes no closure, here and below)
 function term_open(t: Of<"Lam"> | Of<"Let">): Open {
-  return memo(FL.opens, t, () => {
+  return FL.opens.get(t) ?? memo(FL.opens, t, () => {
     const ps = (t.$ === "Lam" ? [t.k] : t.k).map(probe);
     return { ps, b: t.$ === "Lam" ? t.f(ps[0]) : t.f(ps) };
   });
@@ -439,7 +440,7 @@ function let_live(t: Of<"Let">): boolean[] {
 }
 
 function term_spine(tm: HTerm): Spine {
-  return memo(FL.spines, tm, () => {
+  return FL.spines.get(tm) ?? memo(FL.spines, tm, () => {
     const apps: Of<"App">[] = [];
     let h = tm;
     let c = term_force(tm);
@@ -507,11 +508,12 @@ function term_any(t: HTerm, p: (s: HTerm, tail: boolean) => boolean,
 function term_const(t: HTerm): boolean {
   const s = Bend.term_strip(t);
   return s.$ === "Lit" ? lit_call(s) === null
-    : s.$ === "Ctr" && memo(FL.ground, s, () => s.x.every(term_const));
+    : s.$ === "Ctr" && (FL.ground.get(s)
+      ?? memo(FL.ground, s, () => s.x.every(term_const)));
 }
 
 function term_uses(tm: HTerm): Bend.PMap<number> {
-  return memo(FL.uses, tm, () => {
+  return FL.uses.get(tm) ?? memo(FL.uses, tm, () => {
     const t = term_force(tm);
     const add = t.$ === "Mat" ? Math.max : (a: number, b: number) => a + b;
     const u = term_kids(t).reduce((u, x) => Bend.pmap_union(u, term_uses(x),
@@ -569,7 +571,8 @@ function tpl_ops(pre: string, names: string, C: string, JS = C) {
 // ====
 
 function tele_unbind(T: HTerm) {
-  return memo(FL.teles, T, () => Bend.tele_unbind(FL.book, T));
+  return FL.teles.get(T)
+    ?? memo(FL.teles, T, () => Bend.tele_unbind(FL.book, T));
 }
 
 function tele_fill(T: HTerm, xs: HTerm[]): HTerm {
@@ -667,7 +670,8 @@ function ty_holds(A: HTerm | null, p: Name | { tags: string; not: boolean },
 }
 
 function ty_key(T: HTerm): string {
-  return memo(FL.keys, T, () => Bend.term_key(Bend.term_lower(T)));
+  return FL.keys.get(T)
+    ?? memo(FL.keys, T, () => Bend.term_key(Bend.term_lower(T)));
 }
 
 function tld_of(k: Name): Bend.TLD {
