@@ -237,10 +237,11 @@
 // shown against the goal; ?TODO alone checks at any goal and marks
 // the book incomplete.
 
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
-import * as url from "node:url";
+// (as main.ts loads them)
+const fs = process.getBuiltinModule("node:fs");
+const os = process.getBuiltinModule("node:os");
+const path = process.getBuiltinModule("node:path");
+const url = process.getBuiltinModule("node:url");
 
 // Core
 // ====
@@ -706,6 +707,27 @@ export function term_strip<X>(tm: TermOf<X>): TermOf<X> {
   return t;
 }
 
+// A part with no variable is the same raised or lowered: term_higher and
+// term_lower answer the node they were given when its parts came back as they
+// were, so a literal or a closed type is one node however often it is copied.
+function same(a: unknown, b: unknown): boolean {
+  return a === b;
+}
+
+function terms_map<X, Y, E>(xs: TermOf<X>[],
+  f: (x: TermOf<X>, e: E) => TermOf<Y>,
+  e: E): TermOf<Y>[] {
+  let out: any[] = xs;
+  for (let i = 0; i < xs.length; i++) {
+    const y: unknown = f(xs[i], e);
+    if (y !== xs[i]) {
+      out = out === xs ? xs.slice() : out;
+      out[i] = y;
+    }
+  }
+  return out;
+}
+
 export function term_higher(tm: LTerm, env: Env = null): HTerm {
   switch (tm.$) {
     case "Var": {
@@ -731,7 +753,7 @@ export function term_higher(tm: LTerm, env: Env = null): HTerm {
           "Note: we broke this after launch, sorry. Until 2.0.16 a bare operator meant Nat.\n"
           + "That was a bug: operators demand annotation. Wrap the expression and it'll work again.");
       }
-      return Ref(tm.k, tm.s, tm.b);
+      return tm;
     }
     case "Sub": {
       return term_higher(tm.f, list_set(env, tm.i, (s?: Span) => term_higher(patt_term(tm.v, s), env)));
@@ -761,10 +783,12 @@ export function term_higher(tm: LTerm, env: Env = null): HTerm {
       }, b.s, b.q);
     }
     case "Typ": {
-      return Typ(term_higher(tm.g, env), tm.s);
+      const g = term_higher(tm.g, env);
+      return same(g, tm.g) ? tm as never : Typ(g, tm.s);
     }
     case "Min": {
-      return Min(term_higher(tm.a, env), term_higher(tm.b, env), tm.s);
+      const [a, b] = [term_higher(tm.a, env), term_higher(tm.b, env)];
+      return same(a, tm.a) && same(b, tm.b) ? tm as never : Min(a, b, tm.s);
     }
     case "App": {
       const f = term_higher(tm.f, env);
@@ -772,16 +796,21 @@ export function term_higher(tm: LTerm, env: Env = null): HTerm {
       if (f.$ === "Lam") {
         return f.f(x);
       }
-      return App(f, x, tm.s);
+      return same(f, tm.f) && same(x, tm.x) ? tm as never : App(f, x, tm.s);
     }
     case "ADT": {
-      return ADT(tm.k, tm.x.map((x) => term_higher(x, env)), tm.s, tm.r);
+      const x = terms_map(tm.x, term_higher, env);
+      return same(x, tm.x) ? tm as never : ADT(tm.k, x, tm.s, tm.r);
     }
     case "Ctr": {
-      return Ctr(tm.k, tm.x.map((x) => term_higher(x, env)), tm.s);
+      const x = terms_map(tm.x, term_higher, env);
+      return same(x, tm.x) ? tm as never : Ctr(tm.k, x, tm.s);
     }
     case "Mat": {
-      return Mat(tm.k, term_higher(tm.h, env), term_higher(tm.m, env), tm.s);
+      const h = term_higher(tm.h, env);
+      const m = term_higher(tm.m, env);
+      return same(h, tm.h) && same(m, tm.m) ? tm as never
+        : Mat(tm.k, h, m, tm.s);
     }
     case "Eql": {
       return Eql(term_higher(tm.a, env), term_higher(tm.b, env), term_higher(tm.T, env), tm.s);
@@ -790,7 +819,9 @@ export function term_higher(tm: LTerm, env: Env = null): HTerm {
       return Rwt(term_higher(tm.e, env), term_higher(tm.p, env), term_higher(tm.f, env), tm.s);
     }
     case "Ann": {
-      return Ann(term_higher(tm.x, env), term_higher(tm.T, env), tm.s);
+      const x = term_higher(tm.x, env);
+      const T = term_higher(tm.T, env);
+      return same(x, tm.x) && same(T, tm.T) ? tm as never : Ann(x, T, tm.s);
     }
     default: {
       return tm;
@@ -807,10 +838,12 @@ export function term_lower(term: HTerm, d: number = 0): LTerm {
       return Let(tm.k, xs.map((_, j) => d + j), vs, term_lower(tm.f(xs), d + tm.k.length), tm.s, tm.q);
     }
     case "Typ": {
-      return Typ(term_lower(tm.g, d), tm.s);
+      const g = term_lower(tm.g, d);
+      return same(g, tm.g) ? tm as never : Typ(g, tm.s);
     }
     case "Min": {
-      return Min(term_lower(tm.a, d), term_lower(tm.b, d), tm.s);
+      const [a, b] = [term_lower(tm.a, d), term_lower(tm.b, d)];
+      return same(a, tm.a) && same(b, tm.b) ? tm as never : Min(a, b, tm.s);
     }
     case "All": {
       const x: HTerm = Var(tm.k, d);
@@ -821,16 +854,23 @@ export function term_lower(term: HTerm, d: number = 0): LTerm {
       return Lam(tm.k, d, term_lower(tm.f(x), d + 1), tm.s, tm.q);
     }
     case "App": {
-      return App(term_lower(tm.f, d), term_lower(tm.x, d), tm.s);
+      const f = term_lower(tm.f, d);
+      const x = term_lower(tm.x, d);
+      return same(f, tm.f) && same(x, tm.x) ? tm as never : App(f, x, tm.s);
     }
     case "ADT": {
-      return ADT(tm.k, tm.x.map((x) => term_lower(x, d)), tm.s, tm.r);
+      const x = terms_map(tm.x, term_lower, d);
+      return same(x, tm.x) ? tm as never : ADT(tm.k, x, tm.s, tm.r);
     }
     case "Ctr": {
-      return Ctr(tm.k, tm.x.map((x) => term_lower(x, d)), tm.s);
+      const x = terms_map(tm.x, term_lower, d);
+      return same(x, tm.x) ? tm as never : Ctr(tm.k, x, tm.s);
     }
     case "Mat": {
-      return Mat(tm.k, term_lower(tm.h, d), term_lower(tm.m, d), tm.s);
+      const h = term_lower(tm.h, d);
+      const m = term_lower(tm.m, d);
+      return same(h, tm.h) && same(m, tm.m) ? tm as never
+        : Mat(tm.k, h, m, tm.s);
     }
     case "Eql": {
       return Eql(term_lower(tm.a, d), term_lower(tm.b, d), term_lower(tm.T, d), tm.s);
@@ -839,7 +879,9 @@ export function term_lower(term: HTerm, d: number = 0): LTerm {
       return Rwt(term_lower(tm.e, d), term_lower(tm.p, d), term_lower(tm.f, d), tm.s);
     }
     case "Ann": {
-      return Ann(term_lower(tm.x, d), term_lower(tm.T, d), tm.s);
+      const x = term_lower(tm.x, d);
+      const T = term_lower(tm.T, d);
+      return same(x, tm.x) && same(T, tm.T) ? tm as never : Ann(x, T, tm.s);
     }
     default: {
       return tm as LTerm;

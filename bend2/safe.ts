@@ -44,14 +44,17 @@
 // names it, and --verdict fails, as it does for a def that reaches no
 // kernel def.
 
-import * as child from "node:child_process";
-import * as crypto from "node:crypto";
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
+import type * as Child from "node:child_process";
 
 import * as B from "./bend.ts";
 import type { Book, Def, HTerm, Name, Quant, ADT } from "./bend.ts";
+
+// (as main.ts loads them)
+const child = () => process.getBuiltinModule("node:child_process");
+const crypto = () => process.getBuiltinModule("node:crypto");
+const fs = process.getBuiltinModule("node:fs");
+const os = process.getBuiltinModule("node:os");
+const path = process.getBuiltinModule("node:path");
 
 // Types
 // =====
@@ -1635,7 +1638,7 @@ function kernel_bin(): string {
   }
   const src = path.join(B.BEND_DIR, "bendtt.lean");
   const text = fs.readFileSync(src, "utf8");
-  const hash = crypto.createHash("sha256").update(LEAN_VERSION).update("\0").update(text).digest("hex").slice(0, 16);
+  const hash = crypto().createHash("sha256").update(LEAN_VERSION).update("\0").update(text).digest("hex").slice(0, 16);
   const dir = path.join(os.homedir(), ".bend", "bendtt", hash);
   const bin = path.join(dir, "bendtt");
   if (fs.existsSync(bin)) {
@@ -1678,12 +1681,12 @@ function kernel_bin(): string {
 // (1.3.14) can lose a pipe's bytes under load (status 0, stdout ""; seen
 // for the kernel, and for clang --version behind a tee that got its text)
 export function run_read(bin: string, args: string[],
-  opts: child.SpawnSyncOptionsWithBufferEncoding = {}): [child.SpawnSyncReturns<Buffer>, string] {
+  opts: Child.SpawnSyncOptionsWithBufferEncoding = {}): [Child.SpawnSyncReturns<Buffer>, string] {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bend-run-"));
   const log = path.join(dir, "out");
   const fd = fs.openSync(log, "w");
   try {
-    const got = child.spawnSync(bin, args, { ...opts, stdio: ["ignore", fd, fd] });
+    const got = child().spawnSync(bin, args, { ...opts, stdio: ["ignore", fd, fd] });
     return [got, fs.readFileSync(log, "utf8")];
   } finally {
     fs.closeSync(fd);
