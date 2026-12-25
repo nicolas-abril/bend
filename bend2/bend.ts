@@ -714,7 +714,8 @@ function same(a: unknown, b: unknown): boolean {
   return a === b;
 }
 
-function terms_map<X, Y, E>(xs: TermOf<X>[], f: (x: TermOf<X>, e: E) => TermOf<Y>,
+function terms_map<X, Y, E>(xs: TermOf<X>[],
+  f: (x: TermOf<X>, e: E) => TermOf<Y>,
   e: E): TermOf<Y>[] {
   let out: any[] = xs;
   for (let i = 0; i < xs.length; i++) {
@@ -808,7 +809,8 @@ export function term_higher(tm: LTerm, env: Env = null): HTerm {
     case "Mat": {
       const h = term_higher(tm.h, env);
       const m = term_higher(tm.m, env);
-      return same(h, tm.h) && same(m, tm.m) ? tm as never : Mat(tm.k, h, m, tm.s);
+      return same(h, tm.h) && same(m, tm.m) ? tm as never
+        : Mat(tm.k, h, m, tm.s);
     }
     case "Eql": {
       return Eql(term_higher(tm.a, env), term_higher(tm.b, env), term_higher(tm.T, env), tm.s);
@@ -867,7 +869,8 @@ export function term_lower(term: HTerm, d: number = 0): LTerm {
     case "Mat": {
       const h = term_lower(tm.h, d);
       const m = term_lower(tm.m, d);
-      return same(h, tm.h) && same(m, tm.m) ? tm as never : Mat(tm.k, h, m, tm.s);
+      return same(h, tm.h) && same(m, tm.m) ? tm as never
+        : Mat(tm.k, h, m, tm.s);
     }
     case "Eql": {
       return Eql(term_lower(tm.a, d), term_lower(tm.b, d), term_lower(tm.T, d), tm.s);
