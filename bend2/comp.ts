@@ -483,7 +483,12 @@ function probe(k: Name): Of<"Var"> {
   return p;
 }
 
-function term_same(a: HTerm, b: HTerm, d = 1 << 29): boolean {
+// With u, a call of one def and a call of another copy of it (clo_make)
+// are the same if their bodies, the calls' arguments put in, are: a word
+// match's levels each hold their own copy of a default's lambdas (mat_lits).
+// u holds the pairs being opened, and one met again is not the same.
+function term_same(a: HTerm, b: HTerm, d = 1 << 29,
+  u: Set<string> | null = null): boolean {
   const x = Bend.term_strip(a);
   const y = Bend.term_strip(b) as any;
   const key = (t: HTerm) => JSON.stringify(Bend.term_lower(t, d), (k, v) =>
@@ -493,13 +498,44 @@ function term_same(a: HTerm, b: HTerm, d = 1 << 29): boolean {
   }
   if (x.$ === "Lam") {
     const v: HTerm = Bend.Var(x.k, d);
-    return x.k === y.k && x.q?.$ === y.q?.$ && term_same(x.f(v), y.f(v), d + 1);
+    return x.k === y.k && x.q?.$ === y.q?.$
+      && term_same(x.f(v), y.f(v), d + 1, u);
   }
-  return x.$ === "App" ? term_same(x.f, y.f, d) && term_same(x.x, y.x, d)
+  if (u && x.$ === "Let") {
+    const vs = x.k.map((k, j) => Bend.Var(k, d + j));
+    return x.k.join() === y.k.join() && x.v.length === y.v.length
+      && x.q.every((q, j) => q.$ === y.q[j]?.$)
+      && x.v.every((t, j) => term_same(t, y.v[j], d, u))
+      && term_same(x.f(vs), y.f(vs), d + vs.length, u);
+  }
+  if (u && x.$ === "App") {
+    const [f, xs] = Bend.term_unapply(x);
+    const [g, ys] = Bend.term_unapply(y);
+    const [p, q] = [Bend.term_strip(f), Bend.term_strip(g)];
+    const src = (k: Name) => FL.clo_of.get(k)?.src ?? k;
+    if (p.$ === "Ref" && q.$ === "Ref" && p.k !== q.k
+      && src(p.k) === src(q.k)) {
+      const pq = p.k + " " + q.k;
+      const open = (k: Name, as: HTerm[]) => {
+        const e = (tld_of(k) as Bend.Def | undefined)?.e;
+        return e && as.reduce((t, a) => Bend.term_apply(t, a),
+          Bend.term_higher(e));
+      };
+      const [l, r] = [open(p.k, xs), open(q.k, ys)];
+      if (!l || !r || u.has(pq)) {
+        return false;
+      }
+      u.add(pq);
+      const out = term_same(l, r, d, u);
+      u.delete(pq);
+      return out;
+    }
+  }
+  return x.$ === "App" ? term_same(x.f, y.f, d, u) && term_same(x.x, y.x, d, u)
     : x.$ === "Ctr" ? x.k === y.k && x.x.length === y.x.length
-      && x.x.every((t, i) => term_same(t, y.x[i], d))
-    : x.$ === "Mat" ? x.k === y.k && term_same(x.h, y.h, d)
-      && term_same(x.m, y.m, d) : key(x) === key(y);
+      && x.x.every((t, i) => term_same(t, y.x[i], d, u))
+    : x.$ === "Mat" ? x.k === y.k && term_same(x.h, y.h, d, u)
+      && term_same(x.m, y.m, d, u) : key(x) === key(y);
 }
 
 function probe_of(t: HTerm): Of<"Var"> {
@@ -1367,7 +1403,8 @@ function mat_lits(x: HTerm, k: Name, self: HTerm): Row[] {
         .reduce((f, a) => Bend.term_apply(f, a), end);
       const w = arms.length < 2 && cov
         && Bend.Ctr("WCon", [probe("b"), probe("t")]) as HTerm;
-      const own = arms.length < 2 && !(w && term_same(cov!(w), inst(w)));
+      const own = arms.length < 2
+        && !(w && term_same(cov!(w), inst(w), 1 << 29, new Set()));
       const sub = own ? inst : cov;
       for (const [c, a] of arms) {
         walk(a, bits + 1, val + (c === "True" ? 2 ** bits : 0), sub && ((v) =>
