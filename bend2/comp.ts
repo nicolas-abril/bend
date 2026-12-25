@@ -504,7 +504,7 @@ function term_same(a: HTerm, b: HTerm, d = 1 << 29,
       && term_same(x.f(v), y.f(v), d + 1, u);
   }
   if (u && x.$ === "Let") {
-    const vs = x.k.map((k, j) => Bend.Var(k, d + j));
+    const vs: HTerm[] = x.k.map((k, j) => Bend.Var(k, d + j));
     return x.k.join() === y.k.join() && x.v.length === y.v.length
       && x.q.every((q, j) => q.$ === y.q[j]?.$)
       && x.v.every((t, j) => term_same(t, y.v[j], d, u))
@@ -512,7 +512,7 @@ function term_same(a: HTerm, b: HTerm, d = 1 << 29,
   }
   if (u && x.$ === "App") {
     const [f, xs] = Bend.term_unapply(x);
-    const [g, ys] = Bend.term_unapply(y);
+    const [g, ys] = Bend.term_unapply(y as HTerm);
     const [p, q] = [Bend.term_strip(f), Bend.term_strip(g)];
     const src = (k: Name) => FL.clo_of.get(k)?.src ?? k;
     if (p.$ === "Ref" && q.$ === "Ref" && p.k !== q.k
