@@ -11963,7 +11963,7 @@ function c_units(): Unit[] {
     // itself there, or passes it on to one that walks
     const lends = us.flatMap((u) => u.lends);
     lends.forEach(([at, r]) => at === r && fact_add("walk", at));
-    graph_close(new Set(lends.flatMap(([at]) => fact("walk", at) ? [at] : [])),
+    graph_close(new Set(lends.flatMap(([at]) => FL.facts.has("walk " + at) ? [at] : [])),
       lends.map(([at, r]) => [at, r])).forEach((r) => fact_add("walk", r));
     for (const [k] of done_defs()) {
       FL.units.has(k) && brw_of(k).forEach((b, i) => b
