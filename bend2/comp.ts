@@ -650,15 +650,51 @@ function term_kids(t: HTerm): HTerm[] {
     : t.$ === "Mat" ? [t.h, t.m] : t.$ === "Rwt" ? [t.f] : [];
 }
 
+// term_kids(s) in place, no array a node: each node's kids are read first,
+// as term_kids reads them, then walked in its order. A Let's body and the
+// kids of Ann, Lam, Mat and Rwt stay in the tail.
 function term_any(t: HTerm, p: (s: HTerm, tail: boolean) => boolean,
   tail = true): boolean {
   const s = term_force(t);
   if (p(s, tail)) {
     return true;
   }
-  const kids = term_kids(s);
-  return kids.some((x, i) => term_any(x, p, tail && (s.$
-    === "Let" ? i === kids.length - 1 : "Ann Lam Mat Rwt".includes(s.$))));
+  switch (s.$) {
+    case "Let": {
+      const on = let_live(s);
+      const b = term_open(s).b;
+      for (let j = 0; j < s.v.length; j++) {
+        if (on[j] && term_any(s.v[j], p, false)) {
+          return true;
+        }
+      }
+      return term_any(b, p, tail);
+    }
+    case "App": {
+      const m = term_spine(s);
+      if (term_any(m.h, p, false)) {
+        return true;
+      }
+      for (const a of m.args) {
+        if (term_any(a, p, false)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    case "Ann":
+      return term_any(s.x, p, tail);
+    case "Lam":
+      return term_any(term_open(s).b, p, tail);
+    case "Ctr":
+      return !term_const(s) && ctr_flds(s).some((x) => term_any(x, p, false));
+    case "Mat":
+      return term_any(s.h, p, tail) || term_any(s.m, p, tail);
+    case "Rwt":
+      return term_any(s.f, p, tail);
+    default:
+      return false;
+  }
 }
 
 // The most calls of k along one path: a match takes its arm with the most.
@@ -5296,6 +5332,15 @@ function arg_key(k: Name, i: number): string {
   return k + "~" + i;
 }
 
+// A full collection, where the host has one (Bun's; the node hook has none):
+// it frees what only an old-generation sweep would, and what the compiler
+// computes does not hang on it.
+function gc_full(): void {
+  if (typeof Bun !== "undefined") {
+    Bun.gc(true);
+  }
+}
+
 // A unit's emission builds terms (instantiated arms, arm_self's copies) that
 // die with it, but a memo keyed by a term keeps them: the memos whose values
 // hold terms or probes are weak, and the pure ones over MEMO_MAX entries
@@ -5396,6 +5441,7 @@ function file_new(book: Bend.Book, js: boolean) {
     folds: new Map<HTerm, HTerm | null>(),
     deeps: new Map<HTerm, HTerm | null>(),
     calls: new Map<Name, Set<Name>>(),
+    reaches: new Map<string, boolean>(),
     spent: new Set<Name>(),
     spines: new Map<HTerm, Spine>(),
     shapes: new Map<Name, Shape>(),
@@ -5505,7 +5551,8 @@ function file_book(roots: Name[]): void {
           src_add(s.k);
           [s.k, d + " " + s.k].forEach((k) =>
             FL.sites.set(k, (FL.sites.get(k) ?? 0) + 1));
-          FL.froms.set(s.k, [...FL.froms.get(s.k) ?? [], d]);
+          const ds = FL.froms.get(s.k);
+          ds ? ds.push(d) : FL.froms.set(s.k, [d]);
         }
       }
       // a match applied in a tail is the body's case tree, no closure
@@ -6494,7 +6541,11 @@ function unbuilt_book(): void {
     } else if (t.$ === "Ctr") {
       built.add(t.k!);
     }
-    Object.entries(x).forEach(([k, v]) => k !== "s" && scan(v, seen));
+    for (const k of Object.keys(x)) {
+      if (k !== "s") {
+        scan((x as Record<string, unknown>)[k], seen);
+      }
+    }
   };
   while (todo.length > 0) {
     const k = todo.pop()!;
@@ -6514,9 +6565,8 @@ function unbuilt_book(): void {
         (p, q) => p === "CID" && built.add(q));
     }
   }
-  const names = (text: string, ks: Name[]) =>
-    ks.some((k) => text.includes(`"k":${JSON.stringify(k)}`));
-  let texts: Map<Name, [string, string]> | null = null;
+  const names = (text: Set<Name>, ks: Name[]) => ks.some((k) => text.has(k));
+  let texts: Map<Name, [Set<Name>, Set<Name>]> | null = null;
   for (const T in FL.book.tlds) {
     const adt = FL.book.tlds[T];
     if (adt.$ !== "ADT" || adt.b || OWNED.includes(T)) {
@@ -6528,8 +6578,8 @@ function unbuilt_book(): void {
     if (dead.length === 0 || dead.length === adt.c.length || !self()) {
       continue;
     }
-    texts ??= new Map([...reach].map((k) => [k, [lt_text(Bend.term_lower(
-      tld_of(k).T)), lt_text((tld_of(k) as Bend.Def).e ?? null)]]));
+    texts ??= new Map([...reach].map((k) => [k, [lt_ks(Bend.term_lower(
+      tld_of(k).T)), lt_ks((tld_of(k) as Bend.Def).e ?? null)]]));
     if ([...texts].some(([k, [tT]]) => names(tT, dead) || (names(tT, [T])
       && (k === "main" || def_foreign(tld_of(k)))))) {
       continue;
@@ -6763,6 +6813,32 @@ function lt_bare(t: any): any {
     }
   }
   return o;
+}
+
+// The names a lowered term's text (lt_text) spells as a "k": every string
+// field k, at any depth, past the spans. A node met again adds nothing.
+function lt_ks(t: unknown): Set<Name> {
+  const ks = new Set<Name>();
+  const seen = new Set<object>();
+  const go = (x: any): void => {
+    if (x === null || typeof x !== "object" || seen.has(x)) {
+      return;
+    }
+    seen.add(x);
+    if (Array.isArray(x)) {
+      x.forEach(go);
+      return;
+    }
+    for (const j of Object.keys(x)) {
+      if (j === "k" && typeof x[j] === "string") {
+        ks.add(x[j]);
+      } else if (j !== "s") {
+        go(x[j]);
+      }
+    }
+  };
+  go(t);
+  return ks;
 }
 
 function lt_text(t: unknown): string {
@@ -7390,6 +7466,12 @@ function crc_c(ps: number[]): string {
   return out.join("\n");
 }
 
+// Whether a def's sites are each in their own def, all copies of one (or
+// that one): read at every site of a spin, kept with the def's list of sites
+// (FL.froms, whole once file_book ends; the closure pass, which makes the
+// copies, has run by then).
+const ONE_SRC = new WeakMap<Name[], boolean>();
+
 function emit_spin(sc: Scope, ck: Spine): Val {
   const k = ck.k!;
   const { h, lays, ret } = fun_of(k);
@@ -7450,8 +7532,9 @@ function emit_spin(sc: Scope, ck: Spine): Val {
     // from a def and its copy too (grp_defs); clang inlines one with one site
     const hot = loop_of(sc.def).length > 0 && loop_of(k).length === 0
       && FL.sites.get(k)! > 1 && memo(FL.bigs, k, () => big(k))
-      || ds.length > 1 && new Set(ds).size === ds.length
-        && new Set(ds.map((d) => FL.clo_of.get(d)?.src ?? d)).size === 1
+      || ds.length > 1 && memo(ONE_SRC, ds, () => new Set(ds).size
+        === ds.length && new Set(ds.map((d) => FL.clo_of.get(d)?.src ?? d))
+        .size === 1)
       || nest_of(k) === 1 && !wide(k)
       && (loop_of(sc.def).length > 0 || inner_of().has(sc.def))
       || FL.sites.get(k)!
@@ -10414,13 +10497,20 @@ function fold_all(sc: Scope, b: HTerm, k: Name | null): boolean {
   });
 }
 
-// Whether def d is k or calls its way to it.
-function def_reach(d: Name, k: Name, seen = new Set<Name>()): boolean {
+// Whether def d is k or calls its way to it. A search keeps the calls of
+// each def it meets (FL.calls), so what it walked stays as it found it: a
+// path it found is there again, and a search that found none met every def
+// d reaches. So the answer is kept for the pair (FL.reaches).
+function def_reach(d: Name, k: Name): boolean {
+  return memo(FL.reaches, d + "\0" + k, () => def_reach_in(d, k, new Set()));
+}
+
+function def_reach_in(d: Name, k: Name, seen: Set<Name>): boolean {
   if (d === k || seen.has(d)) {
     return d === k;
   }
   seen.add(d);
-  return [...def_calls(d)].some((c) => def_reach(c, k, seen));
+  return [...def_calls(d)].some((c) => def_reach_in(c, k, seen));
 }
 
 // Whether def d calls its way back to itself.
@@ -12610,13 +12700,15 @@ static inline u64 memo_put(u64 *t, u64 i, u64 v) {
 // The passes over FL.book before C is emitted, run by compile_book and by
 // memo's probe. Other front passes belong here, so memo's probe sees them
 // (tak tables only after the closure pass and literal folding).
-function book_passes(): void {
+function book_passes(nv = true): void {
   drop_book(["main", ...RUNTIME_ADTS]);
   flow_book(["main", ...RUNTIME_ADTS]);
   clo_book(["main"]);
   cf_book(["main"]);
   file_book(["main", ...RUNTIME_ADTS]);
-  nv_book();
+  if (nv) {
+    nv_book();
+  }
 }
 
 // A checked body spells a word's literal as its constructor over 32 bits,
@@ -12685,11 +12777,21 @@ export function compile_book(book0: Bend.Book): string {
   const book = lits_book(book0);
   FL = file_new(memo_book(main_pure(book)), false);
   unbuilt_book();
-  book_passes();
+  // what checking and unbuilt_book's rechecks left is garbage now, and old:
+  // under a small heap (BUN_JSC_forceRAMSize) it would hold the heap near
+  // its limit, so every young collection of the passes would come early
+  gc_full();
+  // the range pass waits for inst_book: if it makes copies, the first
+  // file's ranges would never be read
+  book_passes(false);
   // the copies' file: the passes again, over the book that holds them
   if (inst_book()) {
     FL = file_new(FL.book, false);
+    // so are the first file's caches
+    gc_full();
     book_passes();
+  } else {
+    nv_book();
   }
   const us = c_units();
   const all = us.flatMap((u) => u.segs);
