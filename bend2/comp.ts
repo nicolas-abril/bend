@@ -5345,10 +5345,8 @@ function gc_full(): void {
 // die with it, but a memo keyed by a term keeps them: the memos whose values
 // hold terms or probes are weak, and the pure ones over MEMO_MAX entries
 // (ground, uses, spines; as WeakMaps, millions of entries slow each GC) are
-// cleared when a unit starts. Few units reuse much of another's: at 2^18
-// their dead terms were a sixth of the live heap at the peak of a large
-// build, and 2^12 keeps the time.
-const MEMO_MAX = 1 << 12;
+// cleared when a unit starts.
+const MEMO_MAX = 1 << 18;
 
 function file_new(book: Bend.Book, js: boolean) {
   PROBES.length = 1;
