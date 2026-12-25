@@ -496,19 +496,24 @@ function term_same(a: HTerm, b: HTerm, d = 1 << 29,
   u: Set<string> | null = null): boolean {
   const x = Bend.term_strip(a);
   const y = Bend.term_strip(b) as any;
-  const key = (t: HTerm) => JSON.stringify(Bend.term_lower(t, d), (k, v) =>
-    k === "s" ? undefined : v?.$ === "Ann" ? Bend.term_strip(v) : v);
+  // a binder the front end named (_12) is the same under another number
+  const nm = (k: Name | Name[]) => String(k).replace(/\b_\d+\b/g, "_");
+  const key = (t: HTerm) => JSON.stringify(Bend.term_lower(t, d), (k, v) => {
+    const s = v?.$ === "Ann" ? Bend.term_strip(v) as any : v;
+    return k === "s" ? undefined
+      : /^(Lam|All|Let|Var)$/.test(s?.$) ? { ...s, k: nm(s.k) } : s;
+  });
   if (x === y || x.$ !== y.$) {
     return x === y;
   }
   if (x.$ === "Lam") {
     const v: HTerm = Bend.Var(x.k, d);
-    return x.k === y.k && x.q?.$ === y.q?.$
+    return nm(x.k) === nm(y.k) && x.q?.$ === y.q?.$
       && term_same(x.f(v), y.f(v), d + 1, u);
   }
   if (u && x.$ === "Let") {
     const vs: HTerm[] = x.k.map((k, j) => Bend.Var(k, d + j));
-    return x.k.join() === y.k.join() && x.v.length === y.v.length
+    return nm(x.k) === nm(y.k) && x.v.length === y.v.length
       && x.q.every((q, j) => q.$ === y.q[j]?.$)
       && x.v.every((t, j) => term_same(t, y.v[j], d, u))
       && term_same(x.f(vs), y.f(vs), d + vs.length, u);
@@ -1465,13 +1470,25 @@ function mat_lits(x: HTerm, k: Name, self: HTerm): Row[] {
     walk(mat_arms(x).arms[0][1], 0, 0, null);
     return ws;
   });
-  return plan.map(([a, bits, val, n]): Row => {
+  return lits_join(plan.map(([a, bits, val, n]): Row => {
     if (n === 0) {
       return [a, bits, val, 0];
     }
     const [arm, flds] = arm_self(a, n, self, back(bits, val));
     return [arm, bits, val, flds];
-  });
+  }));
+}
+
+// With no arm for both values of a bit, each side has its own default. One
+// that says the same of self as the last row is that row, unless a row after
+// it takes some of its words.
+function lits_join(rows: Row[]): Row[] {
+  const [end, , , flds] = rows.at(-1)!;
+  const same = rows.map(([a, bits, , f]) => bits < 32 && f + flds === 0
+    && term_same(a, end));
+  return rows.filter(([, bits, val], i) => !same[i] || i === rows.length - 1
+    || rows.some(([, b, v], j) => j > i && !same[j]
+      && (val - v) % 2 ** Math.min(bits, b) === 0));
 }
 
 // An arm in which no node is re-formed comes out as it went in, whatever
