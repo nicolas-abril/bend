@@ -10376,10 +10376,32 @@ function param_fixed(p: Of<"Var">): boolean {
     }));
 }
 
+// A closure or a call's frame takes its live words as its segment's
+// parameters, at most WIDE of them: past that, the widest flat records it
+// keeps go as nodes. A record under WIDE words stays flat, but two of them,
+// or one beside a call's wide result, may not fit one segment.
+function live_fit(sc: Scope, ps: Of<"Var">[], more: number): void {
+  let n = more + ps.reduce((a, p) => a + sc.uses.get(p)!.val.ws.length, 0);
+  const flat = ps.filter((p) => sc.uses.get(p)!.val.lay.arms !== null
+    && !sc.uses.get(p)!.val.lay.grp)
+    .sort((p, q) => sc.uses.get(q)!.val.ws.length
+      - sc.uses.get(p)!.val.ws.length);
+  for (const p of flat) {
+    if (n <= WIDE) {
+      return;
+    }
+    const b = sc.uses.get(p)!;
+    n -= b.val.ws.length - 1;
+    sc.uses.set(p, { ...b, val: val_new([emit_alias(sc, val_box(sc, b.val),
+      p.k, "box")], BOX) });
+  }
+}
+
 function emit_clo(sc: Scope, x: HTerm, ty: HTerm | null): Val {
   // it may outlive a group's node: it takes the words
   [...sc.uses].forEach(([p, b]) => b.val.lay.grp && rest_use([x], p) > 0
     && sc.uses.set(p, { ...b, val: val_hold(sc, grp_read(sc, b.val), p.k) }));
+  live_fit(sc, [...sc.uses.keys()].filter((p) => rest_use([x], p) > 0), 1);
   const live = [...sc.uses].filter(([p]) => rest_use([x], p) > 0);
   live.forEach(([p, b]) => {
     sc.uses.set(p, { ...b, n: b.n - rest_use([x], p) + 1 });
@@ -11060,8 +11082,12 @@ function emit_fork(sc: Scope, x: Of<"Let">, ty: HTerm | null): void {
     const rr = ret_root(c.k!, cvs);
     const kn = seg_name("k");
     spare_flush(sc);
-    const ws = [...sc.uses].filter(([p]) => !i || p === o.ps[i - 1]
-      || p.k === GRP_OWN && !before.has(p))
+    const fresh = [...sc.uses.keys()].filter((p) => !i || p === o.ps[i - 1]
+      || p.k === GRP_OWN && !before.has(p));
+    live_fit(sc, fresh, fun_of(c.k!).ret.ks.length + [...sc.uses].filter(([p]) =>
+      pos.has(p) && !fresh.includes(p)).reduce((a, [, b]) =>
+      a + b.val.ws.length, 0));
+    const ws = [...sc.uses].filter(([p]) => fresh.includes(p))
       .flatMap(([p, b]) => (pos.set(p, depth), depth += b.val.ws.length,
         b.val.ws));
     const kf = seg_fid(kn);
