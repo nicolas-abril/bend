@@ -12349,11 +12349,24 @@ function c_header(segs: Seg[], clos: string[]): string {
     [...entries.map((s) => s.fid), "FID_EXIT", "FID_ENTER"]].flatMap((ms) =>
     ms.length > 65536 ? die("an id over 65535")
       : ms.map((m, i) => `#define ${m} ${i}`));
+  // what a task enters (only a forky segment makes one past the first two)
+  // and what a closure's call does: their widest words bound the ladders
+  const made = new Set([seg_fid("main"), seg_fid(CLO_APPLY), ...segs.flatMap(
+    (s) => forky.has(s.fid) ? [...s.refs] : [])]);
+  const tasks = entries.filter((s) => made.has(s.fid));
+  const applied = new Set([...clos, seg_fid("IO~emit"),
+    ...[...FL.fids].map(seg_fid)]);
+  const funs = entries.filter((s) => applied.has(s.fid));
+  const wide = (ss: Seg[]) => Math.max(1, ...ss.map((s) => s.params.length
+    - (s.frame?.at.length ?? 0)));
   const resw = Math.max(...entries.map((s) => s.ret.ks.length));
+  const outw = Math.max(...tasks.map((s) => s.ret.ks.length));
   const n = Math.max(resw, ...entries.filter((s) => s.frame === null)
     .map((s) => s.params.length));
   const reg = (f: string, k = n) => [...Array(k).keys()].map((i) =>
     f.replaceAll("#", String(i))).join(" ");
+  const load = (k: number) => "do { " + reg(
+    "if ((N) <= #) break; r# = e.mem[(A) + #];", k) + " } while (0);";
   const ws = reg("r#").split(" ");
   if (n > 6) ws.splice(6, 0, "rp");
   if (n > 16) ws.splice(17, 0, "rq");
@@ -12375,14 +12388,16 @@ function c_header(segs: Seg[], clos: string[]): string {
       .filter((j) => m >> j & 1).map((j) => `SEAL_AT(${j});`).join(" ")
     } break;`).join(" ")}`,
   `#define STAT_LEN ${FL.img.length}`, `#define WL_RESW ${resw}`,
-  `#define BANGS ${FL.bangs.size}`, ...FL.grps.size === 0 ? [] : ["#if DEVICE",
+  `#define BANGS ${FL.bangs.size}`, `#define FORKS ${Number(forky.size > 0)}`,
+  ...FL.grps.size === 0 ? [] : ["#if DEVICE",
     "#define GRP_KEEP(x)", "#else", '#define GRP_KEEP(x) __asm__("" : "+r"(x))',
     "#endif"], `#define WL_BANK Term ${ws.join(", ")};`,
-  "#define WL_LOAD(A, N) do { "
-    + reg("if ((N) <= #) break; r# = e.mem[(A) + #];") + " } while (0);",
-  `#define WL_LAST(X) switch (war) { ${reg("case #: r# = (X); break;")} }`,
-  `#define WL_SAVE(V) ${reg("(V)[#] = r#;", resw)}`,
-  `#define WL_TAKE(V) ${reg("r# = (V)[#];", resw)}`,
+  `#define WL_LOAD(A, N) ${load(wide(tasks))}`,
+  `#define WL_CAPS(A, N) ${load(wide(funs) - 1)}`,
+  `#define WL_LAST(X) switch (war) { ${reg("case #: r# = (X); break;",
+    wide(funs))} }`,
+  `#define WL_SAVE(V) ${reg("(V)[#] = r#;", outw)}`,
+  `#define WL_TAKE(V) ${reg("r# = (V)[#];", outw)}`,
   `#define WL_PUT(V, N) do { ${reg("if ((N) <= #) break; (V)[#] = r#;")} } while (0);`,
   `#define WL_GET(V, N) do { ${reg("if ((N) <= #) break; r# = (V)[#];")} } while (0);`,
   `#define WL_REGS ${n}`,
@@ -13488,6 +13503,12 @@ using namespace metal;
 #define PRESERVE(A)
 #endif
 #define OUTLINE FAR __attribute__((cold)) PRESERVE(preserve_most)
+// What runs once, or beside a system call, is not worth clang's time.
+#if __has_attribute(optnone)
+#define ONCE    __attribute__((noinline, optnone))
+#else
+#define ONCE
+#endif
 #define DEVICE  0
 #define clz(x)  (u32)__builtin_clz(x)
 #define popcount(x) (u32)__builtin_popcount(x)
@@ -13565,7 +13586,8 @@ using namespace metal;
 #define STK(I)    sp[(long)(I) * LANE_STEP]
 
 #define WL_RETN(N)  { rn = (N); sp -= LANE_STEP; WL_DYN((u32)STK(0)); }
-#define WL_SEQ(F) (seq || (!DEVICE && fid_nofk(F)))
+// A program with no fork runs in sequence at any thread count.
+#define WL_SEQ(F) (!FORKS || seq || (!DEVICE && fid_nofk(F)))
 #define WL_CONT     STK(-3)
 #define WL_IDX      STK(-2)
 #define WL_POPN(N)  sp -= (N) * LANE_STEP
@@ -16086,7 +16108,7 @@ ${segs}
     WL_FRAME(t)
     seq |= fid_nofk(f) << 1;
     u32 rw = fid_resw(f);
-    if (rw) {
+    if (FORKS && rw) {
       WL_LOAD(a + war - rw, rw)
       WL_ARGS(a, war - rw)
     } else {
@@ -16122,7 +16144,7 @@ ${segs}
     u32 f    = term_aux(fun);
     u32 war  = fid_arity(f) - 1;
     u64 a    = term_loc(fun);
-    WL_LOAD(a, war)
+    WL_CAPS(a, war)
     spare_free(e, cls_fit(war), a);
     WL_LAST(arg)
     WL_DYN(f);
@@ -16149,7 +16171,7 @@ ${segs}
     Term cont = STK(0);
     u32  idx  = (u32)STK(1);
     u32  wf   = term_aux(cont);
-    if (cont != TERM_HOLE && fid_resw(wf)) {
+    if (FORKS && cont != TERM_HOLE && fid_resw(wf)) {
       u64 wa = term_loc(cont);
       u32 wn = fid_arity(wf);
       WL_FRAME(cont)
@@ -16458,7 +16480,7 @@ static void alc_open(u64* alc) {
 }
 
 // A stack starts FK_ALIGN-aligned (Lazy forks).
-static Term* pool_stack(void) {
+ONCE static Term* pool_stack(void) {
   u64   len = 1ull << 31;
   u64   alt = 4 * SIGSTKSZ;
   char* p   = pool_mmap(len + 16384 + alt + FK_ALIGN);
@@ -16585,7 +16607,7 @@ static int cpu_read(const char* path, long* a, long* b) {
   return n;
 }
 
-static long cpu_count(void) {
+ONCE static long cpu_count(void) {
   long n = sysconf(_SC_NPROCESSORS_ONLN);
 #ifdef __linux__
   cpu_set_t set;
@@ -17048,7 +17070,7 @@ static bool corpus_at(void* at, u64 size) {
   return p == at;
 }
 
-static void* corpus_map(u64 size) {
+ONCE static void* corpus_map(u64 size) {
   for (u64 hint = 1ull << 45; hint > size; hint /= 2) {
     if (corpus_at((void*)hint, size)) {
       return (void*)hint;
@@ -17057,7 +17079,7 @@ static void* corpus_map(u64 size) {
   return pool_mmap(size);
 }
 
-static void corpus_lay(u64* H, u64 size) {
+ONCE static void corpus_lay(u64* H, u64 size) {
   u64 span = size / 8;
   u64 cap  = span > HEAP_OFF ? (span - HEAP_OFF) / (PAGE_LEN + (io_gpu ? 12 : 10)) : 0;
   if (cap <= CUBE) {
@@ -17109,7 +17131,7 @@ static u32* view_map(void) {
   return p;
 }
 
-static u64* corpus_setup(bool gpu, long threads, u64 bytes) {
+ONCE static u64* corpus_setup(bool gpu, long threads, u64 bytes) {
   io_gpu     = gpu;
   KEEP_WORDS = gpu ? CHUNK : CAP_WORDS;
   alc_open(ALC[0]);
@@ -17131,6 +17153,9 @@ OUTLINE Term corpus_eval(u64* H, Term t) {
   Env  e = { H, ALC[0] };
   Term rv[WL_RESW];
   while ((t = work_loop(e, io_stk, t, !BANGS && pool_size == 1)) != 0) {
+    if (!FORKS) {
+      break;
+    }
     u64 tl = task_tail(t);
     if ((u32)H[tl + 1] != 0) {
       task_deal(H, t, 0, 0, NULL);
@@ -17254,7 +17279,7 @@ static IoWork* io_pop(IoWork** q) {
   return a;
 }
 
-static void io_spawn(Term m) {
+ONCE static void io_spawn(Term m) {
   IoWork* a = io_mem(calloc(1, sizeof(IoWork)));
   a->cont  = m;
   a->item  = term_clo(FID(IO~emit), 0);
@@ -17524,7 +17549,7 @@ static bool io_bit(u8* set, int fd, bool put) {
   return *at >> fd % 8 & 1;
 }
 
-static void io_wait(Env e, bool block) {
+ONCE static void io_wait(Env e, bool block) {
   int top  = io_size != 0 ? io_wake_fd[0] : 0;
   u64 soon = io_park != NULL ? io_park->next->time : 0;
   io_parked(a) {
@@ -17706,7 +17731,7 @@ ${reqs}
 // Main
 // ====
 
-int main(int argc, char** argv) {
+ONCE int main(int argc, char** argv) {
   long   thr = cpu_count();
   int    gpu = -1;
   u64    mem = 0;
