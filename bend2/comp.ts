@@ -5412,6 +5412,19 @@ function gc_full(): void {
   }
 }
 
+// The same between two phases, on a heap over GC_BIG, without the memos the
+// next phase would only fill again. JSC's own collections free there too, but
+// give no page back while the compiler runs: it does so between two events.
+const GC_BIG = 1 << 29;
+
+function gc_big(min = GC_BIG): void {
+  if (typeof Bun !== "undefined" && process.memoryUsage().heapUsed > min) {
+    [FL.ground, FL.uses, FL.spines].forEach((m: Map<HTerm, unknown>) =>
+      m.clear());
+    Bun.gc(true);
+  }
+}
+
 // A unit's emission builds terms (instantiated arms, arm_self's copies) that
 // die with it, but a memo keyed by a term keeps them: the memos whose values
 // hold terms or probes are weak, and the pure ones over MEMO_MAX entries
@@ -13077,6 +13090,8 @@ function book_passes(): void {
   flow_book(["main", ...RUNTIME_ADTS]);
   clo_book(["main"]);
   cf_book(["main"]);
+  gc_big();
+  gc_big();
   file_book(["main", ...RUNTIME_ADTS]);
   nv_book();
 }
@@ -13153,7 +13168,10 @@ export function compile_book(book0: Bend.Book): string {
   gc_full();
   inst_book(["main", ...RUNTIME_ADTS]);
   book_passes();
+  gc_big();
   const us = c_units();
+  // the units' text is live, and may be most of the heap (tacle/mpeg2's)
+  gc_big(3 << 28);
   const all = us.flatMap((u) => u.segs);
   const clos = us.flatMap((u) => [...u.clos]);
   const reach = (from: string[]) => graph_close(new Set(from),
