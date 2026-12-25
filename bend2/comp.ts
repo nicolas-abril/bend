@@ -36,6 +36,8 @@ type Seg = {
   fork: boolean;
   native: boolean;
   head?: string;
+  // an owned copy's parameters its def borrows (emit_args' mine)
+  mine?: boolean[];
 };
 
 type Spine = {
@@ -2006,10 +2008,13 @@ function emit_jump(sc: Scope, args: string[], k: Name, bang = false): void {
     `WL_AGAIN(${sc.seg.fid});`);
 }
 
-function emit_args(sc: Scope, ck: Spine, jump = false, fork = false): Val[] {
+function emit_args(sc: Scope, ck: Spine, jump = false, fork = false,
+  mine: boolean[] | null = null): Val[] {
   const k = ck.k!;
-  const lays = fun_of(k).lays;
-  const brw = brw_of(k);
+  const { lays, live } = fun_of(k);
+  // an owned copy's self jump passes its owned parameters on owned
+  const brw = brw_of(k).map((b, i) => b
+    && !(jump && sc.seg.def === k && sc.seg.mine?.[i]));
   ck.all.forEach((a, q) =>
     fact("arg", arg_key(k, q)) && facts_hot(sc.def, a, true));
   const xs = ck.xs.map(term_strip);
@@ -2026,6 +2031,22 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false): Val[] {
       const bd = sc.uses.get(p)!;
       const twin = vars.filter((y) => probe_of(y) === p).length > 1;
       const dead = rest_use(sc.rest, p) === 0;
+      // A box the caller owns whole and lets go at a call that borrows it
+      // and walks it (fact walk) goes to a copy of the callee that owns
+      // it (k~oi), which frees it as it reads it: the caller would sink it
+      // after the call, a second walk. Lent sites keep the def borrowing,
+      // so neither the def's convention nor this site's cost depends on
+      // the def's other sites. One such parameter a site: a copy per
+      // parameter set would multiply.
+      if (mine && !mine.some(Boolean) && brw[i] && dead && !twin && !fork
+        && lays[i] === BOX && fact("walk", at) && bd.val.ws.length > 0
+        && val_owned(bd.val).length === bd.val.ws.length
+        && (ty_adt(live[i]?.[2])?.k ?? "Array") !== "Array") {
+        mine[i] = true;
+        sc.uses.delete(p);
+        const v = val_to(sc, bd.val, lays[i]);
+        return { ...v, ws: val_own(v), rs: v.rs.map(() => null) };
+      }
       if (!dead || (!jump && twin)) {
         FL.unit!.lent.add(at);
       } else {
@@ -2069,8 +2090,9 @@ function emit_put(sc: Scope, dst: Val | null, v: Val): void {
 function emit_spin(sc: Scope, ck: Spine): Val {
   const k = ck.k!;
   const { lays, ret } = fun_of(k);
-  const ws = emit_args(sc, ck).flatMap((v) => v.ws);
-  const name = emit_native(sc, k);
+  const mine: boolean[] = [];
+  const ws = emit_args(sc, ck, false, false, mine).flatMap((v) => v.ws);
+  const name = emit_native(sc, k, mine);
   const o = name_local(sc, "o");
   const out = val_new(ret.ks.map((kd, j) =>
     `${kd === "w32" ? "(u32)" : ""}${o}[${j}]`), ret);
@@ -2087,21 +2109,23 @@ function emit_spin(sc: Scope, ck: Spine): Val {
 }
 
 // A foreign def's last parameter, past its live ones, is its continuation k.
-function emit_open(k: Name): [Scope, Val[]] {
+function emit_open(k: Name, mine: boolean[] = []): [Scope, Val[]] {
   const sc = scope_new();
   const { live, lays, ret } = fun_of(k);
-  const brw = brw_of(k);
+  const brw = brw_of(k).map((b, i) => b && !mine[i]);
   const vals = lays.map((l, i) => val_new(l.ks.map(() =>
     name_local(sc, live[i]?.[1] ?? "k")), l, l.ks.map(() =>
     brw[i] ? arg_key(k, i) : null)));
   return [{ ...sc, seg: seg_new(k, ret, vals), def: k }, vals];
 }
 
-function emit_native(sc: Scope, k: Name): string {
-  const name = name_id("spin_", k);
-  memo(FL.units, "spin " + k, (n) => unit_new(n, () => {
-    const [sl, vals] = emit_open(k);
-    const seg = Object.assign(sl.seg, { fid: name, native: true });
+function emit_native(sc: Scope, k: Name, mine: boolean[] = []): string {
+  const key = k + mine.map((m, i) => m ? "~o" + i : "").join("");
+  const name = name_id("spin_", key);
+  memo(FL.units, "spin " + key, (n) => unit_new(n, () => {
+    const [sl, vals] = emit_open(k, mine);
+    const seg = Object.assign(sl.seg, { fid: name, native: true,
+      mine: mine.some(Boolean) ? mine : undefined });
     emit_body(sl, fun_of(k).h!, tld_of(k).T, vals,
       val_new(seg.ret.ks.map((_, j) => `o[${j}]`), seg.ret));
     const body = [...seg_text([...seg.ks.flatMap((kd, i) =>
@@ -2721,6 +2745,12 @@ function c_units(): Unit[] {
     const us = [...FL.units.values()];
     const lent = graph_close(new Set(us.flatMap((u) => [...u.lent])),
       us.flatMap((u) => u.lends.map(([at, r]) => [r, at])));
+    // a borrowed parameter walks if its def passes a part of it back to
+    // itself there, or passes it on to one that walks
+    const lends = us.flatMap((u) => u.lends);
+    lends.forEach(([at, r]) => at === r && fact_add("walk", at));
+    graph_close(new Set(lends.flatMap(([at]) => FL.facts.has("walk " + at)
+      ? [at] : [])), lends).forEach((r) => fact_add("walk", r));
     for (const [k] of done_defs()) {
       brw_of(k).forEach((b, i) => b && !lent.has(arg_key(k, i))
         && fact_add("own", arg_key(k, i)));
