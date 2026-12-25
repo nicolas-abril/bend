@@ -43,6 +43,8 @@ type Seg = {
   native: boolean;
   head?: string;
   kept?: number;
+  // an owned copy's parameters its def borrows (emit_args' mine)
+  mine?: boolean[];
   als: Map<string, string>;
   st: number[];
   pre: string[];
@@ -5728,7 +5730,7 @@ function spare_free(sc: Scope, s: Spare): void {
 // allocating when it holds no cell. Whether the call takes it is settled when the unit ends: only if
 // every path after the call frees the spare unused (those frees go).
 function spare_cand(sc: Scope, k: Name, name: string, lend: boolean[],
-  ws: string[]): Cand | null {
+  ws: string[], mine: boolean[] = []): Cand | null {
   const at = FL.js || loop_of(k).length > 0 ? -1 : sc.spares.findIndex((s) =>
     !s.cand && has(FL.alcs, name + " " + s.cls));
   if (at < 0) {
@@ -5741,7 +5743,7 @@ function spare_cand(sc: Scope, k: Name, name: string, lend: boolean[],
     : ws.indexOf(w));
   const cand: Cand = { tok: FL.unit!.cands.length, used: false, frees: 0,
     pass: () => [emit_native(sc, k, undefined, lend, false,
-      { cls: s.cls, k: s.k, map }), s.name] };
+      { cls: s.cls, k: s.k, map }, mine), s.name] };
   FL.unit!.cands.push(cand);
   sc.spares[at] = { ...s, cand };
   return cand;
@@ -7037,7 +7039,8 @@ function emit_jump(sc: Scope, args: string[], k: Name, bang = false,
 }
 
 function emit_args(sc: Scope, ck: Spine, jump = false, fork = false,
-  inl = false, lend: boolean[] | null = null): Val[] {
+  inl = false, lend: boolean[] | null = null,
+  mine: boolean[] | null = null): Val[] {
   const k = ck.k!;
   const { lays, live } = fun_of(k);
   const xs = ck.xs.map(term_strip);
@@ -7047,6 +7050,10 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false,
   // a borrowed copy's self jump passes its borrowed parameter on as it is
   if (jump && sc.seg.def === k && sc.seg.kept !== undefined) {
     brw[sc.seg.kept] = true;
+  }
+  // an owned copy's self jump passes its owned parameters on owned
+  if (jump && sc.seg.def === k) {
+    sc.seg.mine?.forEach((m, i) => m && (brw[i] = false));
   }
   ck.all.forEach((a, q) =>
     fact("arg", arg_key(k, q)) && facts_hot(sc.def, a, true));
@@ -7077,6 +7084,20 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false,
       const bd = sc.uses.get(p)!;
       const twin = vars.filter((y) => probe_of(y) === p).length > 1;
       const dead = rest_use(sc.rest, p) === 0;
+      // A box the caller owns whole and lets go at a call that borrows it
+      // goes to a copy of the callee that owns it (k~oi), which frees it
+      // as it reads it: the caller would sink it after the call, a second
+      // walk. Lent sites keep the def borrowing, so neither the def's
+      // convention nor this site's cost depends on the other sites.
+      if (mine && brw[i] && dead && !twin && !fork && lays[i] === BOX
+        && !slot[i] && !g && !FL.rets.has(k) && bd.val.ws.length > 0
+        && val_owned(bd.val).length === bd.val.ws.length
+        && (ty_adt(live[i]?.[2])?.k ?? "Array") !== "Array") {
+        mine[i] = true;
+        sc.uses.delete(p);
+        const v = val_to(sc, bd.val, lays[i]);
+        return { ...v, ws: val_own(v), rs: v.rs.map(() => null) };
+      }
       if (!dead || (!jump && twin)) {
         FL.unit!.lent.add(at);
       } else {
@@ -7477,7 +7498,8 @@ function emit_spin(sc: Scope, ck: Spine): Val {
   const at = sc.seg.lines.length;
   // a spin emitted in place has no lent copy: it owns as it always has
   const lend: boolean[] | null = ivs ? null : [];
-  const vs = emit_args(sc, ck, false, false, false, lend);
+  const mine: boolean[] | null = ivs ? null : [];
+  const vs = emit_args(sc, ck, false, false, false, lend, mine);
   const ws = vs.flatMap((v) => v.ws);
   // clang runtime-unrolls a loop of an unknown count only: a known count it
   // cannot unroll fully is hidden, if no other loop is in its cycle
@@ -7500,7 +7522,7 @@ function emit_spin(sc: Scope, ck: Spine): Val {
     tld_of(k).T, def_vals(k, vs.map((v) => v.ws)).map((v, i) =>
       ({ ...v, iv: ivs[i] })), out));
   } else {
-    const name = emit_native(sc, k, undefined, lend!);
+    const name = emit_native(sc, k, undefined, lend!, false, undefined, mine!);
     out.ws.forEach((w) => FL.locals.set(w, "o"));
     file_push(sc, `Term ${o}[${out.ws.length}];`);
     const ks = lays.flatMap((l) => l.ks);
@@ -7514,7 +7536,7 @@ function emit_spin(sc: Scope, ck: Spine): Val {
         out.ws[j] = ws[i];
       }
     });
-    const cand = spare_cand(sc, k, name, lend!, ws);
+    const cand = spare_cand(sc, k, name, lend!, ws, mine!);
     const xs = ws.flatMap((w, i) => !arr_q(ks[i])
       ? [hid.includes(i) ? `NAT_HIDE(${w})` : w]
       : [w = emit_alias(sc, w, "a"), arr_loc(sc, w)]);
@@ -8118,11 +8140,12 @@ function lane_check(spins: Seg[]): void {
 }
 
 // A foreign def's last parameter, past its live ones, is its continuation k.
-function emit_open(k: Name, lend: boolean[] = []): [Scope, Val[]] {
+function emit_open(k: Name, lend: boolean[] = [],
+  mine: boolean[] = []): [Scope, Val[]] {
   const sc = scope_new();
   const { live, lays, ret } = fun_of(k);
   const vals = def_vals(k, lays.map((l, i) => l.ks.map(() =>
-    name_local(sc, live[i]?.[1] ?? "k"))), lend);
+    name_local(sc, live[i]?.[1] ?? "k"))), lend, mine);
   return [{ ...sc, seg: seg_new(k, ret, vals), def: k },
     grp_vals(sc, k, vals)];
 }
@@ -8130,8 +8153,9 @@ function emit_open(k: Name, lend: boolean[] = []): [Scope, Val[]] {
 // Def k's parameters over the words ws, as k holds them: a borrowed one is
 // rooted in its own key, but for a slot's array word, which is k's; a lent
 // one, in a lent copy, is "+".
-function def_vals(k: Name, ws: string[][], lend: boolean[] = []): Val[] {
-  const brw = brw_of(k);
+function def_vals(k: Name, ws: string[][], lend: boolean[] = [],
+  mine: boolean[] = []): Val[] {
+  const brw = brw_of(k).map((b, i) => b && !mine[i]);
   const vals = fun_of(k).lays.map((l, i) => val_new(ws[i], l, l.ks.map((_, j) =>
     lend[i] ? "+" : brw[i] && !(j === 0 && slot_q(k, i)) ? arg_key(k, i)
       : null)));
@@ -8144,8 +8168,10 @@ function def_vals(k: Name, ws: string[][], lend: boolean[] = []): Val[] {
 // (emit_match); its self jumps keep the parameter borrowed (emit_args)
 function emit_native(sc: Scope, k: Name, to?: Name,
   lend: boolean[] = [], kept = false,
-  sp?: { cls: number; k?: Name; map?: number[] }): string {
+  sp?: { cls: number; k?: Name; map?: number[] },
+  mine: boolean[] = []): string {
   const base = k + lend.map((l, i) => l ? "~" + i : "").join("")
+    + mine.map((m, i) => m ? "~o" + i : "").join("")
     + (kept ? "~kept" : "");
   const at = sp ? `@${sp.cls}.${sp.k}.${sp.map?.join(".")}` : "";
   const key = base + at;
@@ -8156,10 +8182,11 @@ function emit_native(sc: Scope, k: Name, to?: Name,
     const go = (first = false) => {
       // a pass names its words as the last did: what those lent is not its
       FL.unit!.arrs.clear();
-      const [sl, vals] = emit_open(k, lend);
+      const [sl, vals] = emit_open(k, lend, mine);
       nv_params(k, vals);
       const seg = Object.assign(sl.seg, { fid: name, native: true, lane: to,
-        kept: kept ? lend.indexOf(true) : undefined, puts: new Map() });
+        kept: kept ? lend.indexOf(true) : undefined, puts: new Map(),
+        mine: mine.some(Boolean) ? mine : undefined });
       const pw = vals.flatMap((v) => v.ws);
       if (sp) {
         sl.spares.push({ cls: sp.cls, name: "r_sp", taken: !sp.map, k: sp.k,
@@ -11510,7 +11537,8 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
       arr_q(sc.seg.ks[j]) ? [w, arr_loc(sc, w)] : [w]);
     block(sc, `if (term_shr(e, ${sw})) {`, () => file_push(sc,
       `Term ok = ${emit_native(sc, d, undefined, fun_of(d).lays.map((_, i) =>
-        i === pi), true)}(${["e", "o", ...xs].join(", ")});`,
+        i === pi), true, undefined, sc.seg.mine?.map((m, i) => m && i !== pi)
+        ?? [])}(${["e", "o", ...xs].join(", ")});`,
       `term_sink(e, ${sw});`, "return ok;"));
   }
   const tab = emit_tab(sc, cells, ret, sw);
