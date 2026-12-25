@@ -363,25 +363,29 @@ function probe(k: Name): Of<"Var"> {
 }
 
 function term_same(a: HTerm, b: HTerm, d = 1 << 29): boolean {
-  const x = Bend.term_strip(a);
-  const y = Bend.term_strip(b) as any;
-  // a binder the front end named (_12) is the same under another number
-  const nm = (k: Name | Name[]) => String(k).replace(/\b_\d+\b/g, "_");
-  const key = (t: HTerm) => JSON.stringify(Bend.term_lower(t, d), (k, v) => {
-    const s = v?.$ === "Ann" ? Bend.term_strip(v) as any : v;
-    return k === "s" ? undefined
-      : /^(Lam|All|Let|Var)$/.test(s?.$) ? { ...s, k: nm(s.k) } : s;
-  });
+  // a datatype of no parameter is its name, evaluated or not
+  const bare = (t: HTerm): HTerm => {
+    const s = Bend.term_strip(t);
+    return s.$ === "ADT" && s.x.length + s.r.length === 0 ? Bend.Ref(s.k) : s;
+  };
+  const x = bare(a);
+  const y = bare(b) as any;
+  const key = (t: HTerm) => JSON.stringify(Bend.term_lower(t, d), (k, v) =>
+    k === "s" ? undefined : v?.$ === "Ann" ? Bend.term_strip(v) : v);
   if (x === y || x.$ !== y.$) {
     return x === y;
   }
-  if (x.$ === "Lam") {
+  if (x.$ === "Lam" || x.$ === "All") {
     const v: HTerm = Bend.Var(x.k, d);
-    return nm(x.k) === nm(y.k) && x.q?.$ === y.q?.$
-      && term_same(x.f(v), y.f(v), d + 1);
+    const b = (t: any) => t.$ === "All" ? t.B(v) : t.f(v);
+    return x.k === y.k && x.q?.$ === y.q?.$ && term_same(b(x), b(y), d + 1)
+      && (x.$ === "Lam" || term_same(x.A, y.A, d));
   }
   return x.$ === "App" ? term_same(x.f, y.f, d) && term_same(x.x, y.x, d)
-    : x.$ === "Ctr" ? x.k === y.k && x.x.length === y.x.length
+    : x.$ === "Lit" ? x.k === y.k && x.v === y.v
+    : x.$ === "Ref" ? x.k === y.k && !x.b === !y.b
+    : x.$ === "Ctr" || x.$ === "ADT" ? x.k === y.k
+      && (x as any).r?.join() === y.r?.join() && x.x.length === y.x.length
       && x.x.every((t, i) => term_same(t, y.x[i], d))
     : x.$ === "Mat" ? x.k === y.k && term_same(x.h, y.h, d)
       && term_same(x.m, y.m, d) : key(x) === key(y);
@@ -878,7 +882,125 @@ function mat_arms(t: HTerm) {
   return { arms, end };
 }
 
+// The front end makes a match on word literals a match per bit, the default
+// copied under each: 32 copies a literal, and more where literals nest. On a
+// checked body, lits_rows makes it an arm per literal (k#bits, no fields)
+// and one default, a lambda on the word, if the copies say the same of the
+// word, at the same types. Else, or if an arm binds bits, it stays a tree.
+
+type LitEnd = { b: any; i: number; j: number; bits: number; val: number };
+
+function lit_bits(k: Name): number | null {
+  const i = k.indexOf("#");
+  return i < 0 ? null : Number(k.slice(i + 1));
+}
+
+function lits_rows(t: any): any {
+  if (!t || typeof t !== "object") {
+    return t;
+  }
+  const s = t.$ === "Ann" && t.x.$ === "Mat" && WORDS[t.x.k] === W32
+    && lits_mat(t.x, t.T) || t;
+  let out = s;
+  for (const j in s) {
+    const y = "sTkiq$".includes(j) ? s[j] : lits_rows(s[j]);
+    if (y !== s[j]) {
+      out = out !== s ? out : Array.isArray(s) ? [...s] : { ...s };
+      out[j] = y;
+    }
+  }
+  return out;
+}
+
+function lits_mat(m: any, T: any): any | null {
+  const rows: [number, any][] = [];
+  const ends: LitEnd[] = [];
+  const bare = (t: any): any => t.$ === "Ann" ? bare(t.x) : t;
+  const walk = (t: any, bits: number, val: number): boolean => {
+    const h = bare(t);
+    if (h.$ !== "Mat" || bits === 32) {
+      return h.$ === "Mat" && rows.push([val, h.h]) > 0;
+    }
+    let s = bare(h.h), n = 0;
+    for (; s.$ === "Mat"; s = bare(s.m), n++) {
+      if (!walk(s.h, bits + 1, val + (s.k === "True" ? 2 ** bits : 0))) {
+        return false;
+      }
+    }
+    const f = s.$ === "Lam" ? bare(s.f) : s;
+    return n > 1 || f.$ === "Lam" && s !== f
+      && ends.push({ b: f.f, i: s.i, j: f.i, bits, val }) > 0;
+  };
+  // whether t is the matched word, as the copy e has taken it apart
+  const self = (t: any, e: LitEnd): boolean => {
+    let w = t.$ === "Ctr" && t.k === m.k && bare(t.x[0]);
+    for (let i = 0; i <= e.bits && w.$ === "Ctr"; i++) {
+      const [b, r] = w.x.map(bare);
+      w = i === e.bits ? b.$ === "Var" && b.i === e.i && r.$ === "Var"
+        && r.i === e.j : b.k === (e.val >>> i & 1 ? "True" : "False") && r;
+    }
+    return w === true;
+  };
+  // a binder the front end named (_12) is the same under another number
+  const name = (k: any) => String(k).replace(/\b_\d+\b/g, "_");
+  const same = (a: any, b: any, p: LitEnd, q: LitEnd): boolean => {
+    if (!a || !b || typeof a !== "object" || a.$ !== b.$) {
+      return a === b;
+    }
+    if (a.$ === "Ann") {
+      return same(a.x, b.x, p, q) && term_same(a.T, b.T);
+    }
+    if (a.$ === "Ctr" && (self(a, p) || self(b, q))) {
+      return self(a, p) && self(b, q);
+    }
+    for (const j in a) {
+      if (j !== "s" && a[j] !== b[j] && !(j === "k" && "LamLetVar".includes(a.$)
+        ? name(a.k) === name(b.k) : same(a[j], b[j], p, q))) {
+        return false;
+      }
+    }
+    return a.length === b.length;
+  };
+  // the default under one lambda, not two, unless it reads a bit or holds a
+  // type that names the word or a binder of its own
+  let ok = walk(m.h, 0, 0) && rows.length > 0 && ends.length > 0;
+  const e = ends.at(-1)!;
+  const put = (t: any): any => {
+    if (!ok || !t || typeof t !== "object" || t.$ === "Var" && t.i < e.i) {
+      ok &&= t?.$ !== "Var" || !t.v || !lt_any(Bend.term_lower(t, 1 << 29),
+        (y) => y.$ === "Var" && y.i >= e.i && y.i < 1 << 29);
+      return t;
+    }
+    if (self(t, e)) {
+      return Bend.Var("c", e.i, t.s);
+    }
+    ok = t.$ !== "Var" || t.i > e.j;
+    const out: any = Array.isArray(t) ? [] : {};
+    for (const j in t) {
+      out[j] = "sq".includes(j) ? t[j] : j !== "i" ? put(t[j])
+        : Array.isArray(t.i) ? t.i.map((i: number) => i - 1) : t.i - 1;
+    }
+    return out;
+  };
+  ok &&= ends.every((x) => x === e || same(x.b, e.b, x, e));
+  const end = ok && Bend.Ann(Bend.Lam("c", e.i, put(e.b), m.s), T);
+  return ok ? Bend.Ann(rows.reduceRight((d: any, [v, h]) =>
+    Bend.Mat(`${m.k}#${v}`, h, d, m.s), end), T) : null;
+}
+
+function lt_any(t: any, p: (t: any) => boolean): boolean {
+  return !!t && typeof t === "object"
+    && (p(t) || Object.keys(t).some((j) => j !== "s" && lt_any(t[j], p)));
+}
+
 function mat_lits(x: HTerm, k: Name, self: HTerm): Row[] {
+  const { arms: lits, end } = mat_arms(x);
+  if (lit_bits(lits[0][0]) !== null) {
+    const l = Bend.term_strip(end) as Of<"Lam">;
+    const { ps, b } = term_open(l);
+    return [...lits.map(([k, h]): Row => [h, 32, lit_bits(k)!, 0]),
+      [rest_use([b], ps[0]) > 0 ? l.f(self) : b, 0, 0, 0]];
+  }
   const ws: Row[] = [];
   const back = (bits: number, val: number) => (ps: HTerm[]) => {
     let w = ps.length === 2 ? Bend.Ctr("WCon", ps) : ps[0];
@@ -911,19 +1033,7 @@ function mat_lits(x: HTerm, k: Name, self: HTerm): Row[] {
     }
   };
   walk(mat_arms(x).arms[0][1], 0, 0, null);
-  return lits_join(ws);
-}
-
-// With no arm for both values of a bit, each side has its own default. One
-// that says the same of self as the last row is that row, unless a row after
-// it takes some of its words.
-function lits_join(rows: Row[]): Row[] {
-  const [end, , , flds] = rows.at(-1)!;
-  const same = rows.map(([a, bits, , f]) => bits < 32 && f + flds === 0
-    && term_same(a, end));
-  return rows.filter(([, bits, val], i) => !same[i] || i === rows.length - 1
-    || rows.some(([, b, v], j) => j > i && !same[j]
-      && (val - v) % 2 ** Math.min(bits, b) === 0));
+  return ws;
 }
 
 function arm_self(arm: HTerm, n: number, self: HTerm,
@@ -1035,7 +1145,7 @@ function fun_of(k: Name): Fun {
       return { n: 0, h: null, live: [], lays: [BOX, BOX], ret: BOX };
     }
     const doms = tele_unbind(tld.T).doms;
-    const h = tld.e ? Bend.term_higher(tld.e) : null;
+    const h = tld.e ? Bend.term_higher(lits_rows(tld.e)) : null;
     const n = tld.n + (h === null ? 0
       : Math.min(def_raise(h, tld.n), doms.length - tld.n));
     const live = doms.slice(0, n).filter(dom_live);
@@ -1064,7 +1174,8 @@ function def_raise(t: HTerm, left: number): number {
     return left > 0 ? def_raise(b, left - 1) : 1 + def_raise(b, 0);
   }
   if (s.$ === "Mat") {
-    return Math.min(def_raise(s.h, left - 1 + FL.book.ctrs[s.k].n),
+    return Math.min(def_raise(s.h, left - 1
+      + (FL.book.ctrs[s.k]?.n ?? 0)),
       def_raise(s.m, left));
   }
   return s.$ === "Efq" ? Infinity : 0;
@@ -2298,9 +2409,11 @@ function emit_unfold(sc: Scope, m: Spine): HTerm | null {
       return null;
     }
     const { arms, end } = mat_arms(w);
-    const arm = arms.find(([k]) => k === c.k);
+    const v = lit_bits(arms[0][0]) !== null
+      ? `${c.k}#${Bend.u32_from_term(c, c.k as "U32")}` : c.k;
+    const arm = arms.find(([k]) => k === v);
     b = arm?.[1] ?? end;
-    xs = arm ? [...ctr_flds(c), ...xs.slice(1)] : xs;
+    xs = arm ? [...v === c.k ? ctr_flds(c) : [], ...xs.slice(1)] : xs;
     hit = true;
   }
   return !hit || term_any(b, bad) ? null : lets.reduceRight((b2, l) =>
