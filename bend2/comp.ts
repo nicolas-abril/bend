@@ -1083,6 +1083,33 @@ function ret_can(unit: string): boolean {
     || ret.ks.join() === "box" && lays.some((l) => l.ks.join() === "box");
 }
 
+// A return the probe met. One that keeps its def out of rets ends the probe
+// of a body of over PROBE_BIG nodes: nothing else is read from it
+// (perceus/deriv's mul has a million).
+const PROBE_BIG = 1 << 17;
+const PROBE_END = {};
+
+function probe_ret(r: string): void {
+  const k = unit_def(), d = tld_of(k);
+  const rs = memo(FL.cand, k, () => new Set<string>()).add(r);
+  if ((rs.size > 1 || !r.startsWith(k + "~")) && d?.$ === "Def"
+    && lt_over(d.e, PROBE_BIG)) {
+    throw PROBE_END;
+  }
+}
+
+// Whether a lowered term has over n nodes, types aside.
+function lt_over(t: unknown, n: number): boolean {
+  const todo = [t];
+  for (; todo.length > 0 && n >= 0; n--) {
+    const x = todo.pop() as any;
+    for (const j in x) {
+      j !== "s" && j !== "T" && typeof x[j] === "object" && todo.push(x[j]);
+    }
+  }
+  return n < 0;
+}
+
 function ret_at(k: Name): number {
   const i = FL.rets.get(k) ?? -1;
   return i >= 0 && !fact("rown", k) && brw_of(k)[i] ? i : -1;
@@ -2123,7 +2150,7 @@ function emit_task(sc: Scope, fid: string, rem: number, words: string[],
 function emit_jump(sc: Scope, args: string[], k: Name, bang = false): void {
   const fid = seg_fid(k);
   if (!k.includes("$") && k !== unit_def()) {
-    FL.probe ? memo(FL.cand, unit_def(), () => new Set<string>()).add("call")
+    FL.probe ? probe_ret("call")
       : FL.rets.has(k) && fact_add("rown", k);
   }
   sc.seg.fork ||= bang;
@@ -2259,7 +2286,7 @@ function emit_put(sc: Scope, dst: Val | null, v: Val): void {
   const u = unit_def();
   const w = val_to(sc, v, dst?.lay ?? sc.seg.ret);
   const lent = !sc.inl && w.lay.ks.join() === "box" && (FL.probe
-    ? memo(FL.cand, u, () => new Set<string>()).add(w.rs[0] ?? "own")
+    ? probe_ret(w.rs[0] ?? "own")
     : ret_at(u) >= 0 && w.rs[0] === arg_key(u, ret_at(u)));
   if (!lent && !FL.probe && !sc.inl) {
     FL.rets.has(u) && fact_add("rown", u);
@@ -2945,7 +2972,15 @@ function c_units(): Unit[] {
     });
   }
   FL.probe = true;
-  FL.units.forEach((u) => ret_can(u.name) && unit_emit(u));
+  FL.units.forEach((u) => {
+    try {
+      ret_can(u.name) && unit_emit(u);
+    } catch (e) {
+      if (e !== PROBE_END) {
+        throw e;
+      }
+    }
+  });
   FL.probe = false;
   FL.cand.forEach((rs, k) => {
     const i = Number([...rs][0].slice(k.length + 1));
