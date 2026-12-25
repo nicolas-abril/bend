@@ -1117,7 +1117,9 @@ function flat_of(k: Name): boolean {
 // the rest only rebuilds is the tail call. A shape the walk does not take
 // bails, and the def compiles as without the pass.
 
-type SvCx = Map<HTerm, [Name, HTerm[]]>;
+// the nodes matched on the way here, the last first: each arm adds one to
+// its match's (a copied Map per arm cost awfy json's parser 800 MB)
+type SvCx = { s: HTerm; c: [Name, HTerm[]]; up: SvCx } | null;
 type SvK = (v: HTerm, cx: SvCx) => HTerm;
 type Same = { T: HTerm; kids: Same[] | null; j: number | null };
 type SvSt = { def: Name; S: Same | null; core: boolean; fuel: number;
@@ -1171,11 +1173,19 @@ function sv_var(t: HTerm): HTerm {
   return s.$ === "Var" && s.i > 0 && PROBES[s.i]?.k === s.k ? PROBES[s.i] : s;
 }
 
+function sv_at_node(cx: SvCx, s: HTerm): [Name, HTerm[]] | undefined {
+  while (cx && cx.s !== s) {
+    cx = cx.up;
+  }
+  return cx?.c;
+}
+
 // whether t is u, or the node u matched, rebuilt
 function sv_eqv(t: HTerm, u: HTerm, cx: SvCx): boolean {
   const s = sv_var(t);
-  const c = cx.get(sv_var(u));
-  const d: [Name, HTerm[]] | undefined = s.$ === "Var" ? cx.get(s)
+  const c = sv_at_node(cx, sv_var(u));
+  const d: [Name, HTerm[]] | undefined = s.$ === "Var"
+    ? sv_at_node(cx, s)
     : s.$ === "Ctr" ? [s.k, s.x] : undefined;
   return s === sv_var(u) || !!c && !!d && c[0] === d[0]
     && c[1].length === d[1].length
@@ -1320,7 +1330,7 @@ function sv_mat(M: Of<"Mat">, all: Of<"All">, v: HTerm, rest: HTerm[],
   const on = (s: HTerm): HTerm => {
     const m = arms.reduceRight<HTerm>((m, [c, h]) => Bend.Mat(c,
       sv_fields(c, adt.x, st, (ys) => sv_ev(h, [...ys, ...rest], null,
-        new Map(cx).set(s, [c, ys]), k, st)), m), Bend.Efq());
+        { s, c: [c, ys], up: cx }, k, st)), m), Bend.Efq());
     SV_CASES.add(m);
     return Bend.App(Bend.Ann(m, Bend.All(all.q, "s", 0, all.A,
       (_: HTerm) => st.R)), s);
@@ -1410,7 +1420,7 @@ function sv_same(k: Name): Same | null {
   const ps = doms.map(([, x]) => probe(x));
   const tails: [HTerm, SvCx][] = [];
   const st = { def: k, S, core: false, fuel: 20000, R: DUMMY };
-  const same = sv_try(() => (sv_ev(sv_raw(k), ps, tld.T, new Map(),
+  const same = sv_try(() => (sv_ev(sv_raw(k), ps, tld.T, null,
     (v, cx) => (tails.push([v, cx]), DUMMY), st), tails.every(([v, cx]) =>
     ls.every((l) => {
       const x = l.j === null ? v : sv_at(v, S, l);
@@ -1444,7 +1454,7 @@ function sv_core(k: Name): HTerm {
   const n = tele_unbind(tld.T).doms.length;
   const go = (T: HTerm, ps: HTerm[]): HTerm => {
     const all = ty_all(T);
-    return ps.length === n ? sv_ev(sv_raw(k), ps, tld.T, new Map(), (v) => {
+    return ps.length === n ? sv_ev(sv_raw(k), ps, tld.T, null, (v) => {
       const x = sv_at(v, S, ans);
       if (x === null) {
         throw SV_BAIL;
