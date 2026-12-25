@@ -1267,20 +1267,27 @@ function ctr_build(sc: Scope, k: Name, exprs: string[], stat = false): string {
 
 // A String literal: a token for its chars, laid out by pk_lits as UTF-8 after
 // the static image and read through a view (which, as a literal, holds
-// nothing)
+// nothing). Each of its tails is one too, so a literal holds its first char
+// and its tail's token ("" for the empty one), not its chars.
 function pk_lit(k: Name, nil: Name, exprs: string[]): string | null {
   const c = /^(\d+)ull$/.exec(exprs[0]);
-  const tl = exprs[1] === `term_pak(${cid_mac(nil)}, 0)` ? []
-    : FL.pkcs.get(exprs[1])?.cs;
-  if (!c || !tl) {
+  const tl = exprs[1] === `term_pak(${cid_mac(nil)}, 0)` ? "" : exprs[1];
+  if (!c || tl !== "" && !FL.pkcs.has(tl)) {
     return null;
   }
-  const cs = [Number(c[1]), ...tl];
-  return memo(FL.pkls, cs.join(), () => {
+  return memo(FL.pkls, c[1] + " " + tl, () => {
     const id = `PKL_${FL.pkcs.size}`;
-    FL.pkcs.set(id, { k, cs });
+    FL.pkcs.set(id, { k, c: Number(c[1]), tl });
     return id;
   });
+}
+
+function pk_chars(id: string): number[] {
+  const cs: number[] = [];
+  for (let l = FL.pkcs.get(id); l; l = FL.pkcs.get(l.tl)) {
+    cs.push(l.c);
+  }
+  return cs;
 }
 
 // as the runtime's utf8_enc: past U+10FFFF, F8 and 4 bytes
@@ -1303,7 +1310,7 @@ function pk_lits(code: string[][]): string {
   code.forEach((ls) => ls.forEach((l) =>
     l.match(/\bPKL_\d+\b/g)?.forEach((id) => seen.add(id))));
   const ids = [...seen]
-    .map((id) => ({ id, ...FL.pkcs.get(id)! }))
+    .map((id) => ({ id, k: FL.pkcs.get(id)!.k, cs: pk_chars(id) }))
     .sort((a, b) => b.cs.length - a.cs.length);
   const at = FL.img.length, bs: number[] = [], laid: [number[], number][] = [];
   const defs = ids.map(({ id, k, cs }) => {
@@ -5429,7 +5436,7 @@ function file_new(book: Bend.Book, js: boolean) {
     tabs: new Map<string, number>(),
     lits: new Map<string, number>(),
     pkls: new Map<string, string>(),
-    pkcs: new Map<string, { k: Name; cs: number[] }>(),
+    pkcs: new Map<string, { k: Name; c: number; tl: string }>(),
     consts: new Map<Lay, WeakMap<HTerm, Val>>(),
     img: [] as string[],
     tails: new Map<Name, Set<Name>>(),
