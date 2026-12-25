@@ -669,7 +669,7 @@ function ty_key(T: HTerm): string {
 }
 
 function tld_of(k: Name): Bend.TLD {
-  return FL.book.tlds[k];
+  return FL.book.tlds[k] ?? FL.made[k];
 }
 
 function ty_tag(t: HTerm | null, tags: string): boolean {
@@ -784,7 +784,10 @@ function lay_arr(lay: Lay) {
 function ctr_adt(x: Of<"Ctr">, ty: HTerm | null): [Of<"ADT">, number | null] {
   const f = FL.book.ctrs[x.k].f;
   if (!ty && tld_of(f).n) die("a constructor outside a datatype");
-  const adt = adt_of(ty ?? Bend.ADT(f, []));
+  // a folded constant's field can reach an arm annotated with a level the
+  // fold's raise left unbound (tests/run/fold_poly_unfold): a datatype
+  // with no parameters is then its constructor's own
+  const adt = adt_of(ty && (ty_adt(ty) || tld_of(f).n) ? ty : Bend.ADT(f, []));
   return [adt, adt.k === "U32" || adt.k === "F32"
     ? Bend.u32_from_term(x, adt.k) : null];
 }
@@ -1017,7 +1020,7 @@ function fun_of(k: Name): Fun {
       return { n: 0, h: null, live: [], lays: [BOX, BOX], ret: BOX };
     }
     const doms = tele_unbind(tld.T).doms;
-    const h = tld.e ? Bend.term_higher(tld.e) : null;
+    const h = FL.cfh.get(k) ?? (tld.e ? Bend.term_higher(tld.e) : null);
     const n = tld.n + (h === null ? 0
       : Math.min(def_raise(h, tld.n), doms.length - tld.n));
     const live = doms.slice(0, n).filter(dom_live);
@@ -1103,6 +1106,514 @@ function flat_of(k: Name): boolean {
   });
 }
 
+// Fold
+// ===
+
+// A call of a def on closed arguments (no variable in them) runs at compile
+// time, on the checker's evaluator (term_wnf) with CF_FUEL def unfoldings
+// (CF_ALL in a program), and becomes its value when that is a constant of
+// at most CF_SIZE nodes: Nats, U32s, strings and other constructors, no
+// F32, no function, no Array. Nothing that reaches an @unsafe def is run: its
+// copies of an Array alias at run time (tests/run/array_lent). A call whose
+// one open argument calls a def that answers a closed constant from every
+// arm of its match (word(k) in textstats) calls a copy of that def whose
+// arms answer the outer call's values (score(word(k)): one Nat an arm).
+// An unfolding copies its def's body, so a call also stops past CF_NODES
+// body nodes: kmeans' U32.show(rbatch!(..)), the whole benchmark, copied 72M
+// in 0.8 s (1.2 GB) before its fuel ran out; the most a value folded took is
+// 3.3M (tests/compile/record_wide_boxed_params), 1.2M in the benchmarks.
+// 2^13 unfoldings: 2^16 folded more in 12 of 269 programs, none in a hot
+// path, and its calls that ran out took ~5 s of the 244 benchmarks' emit.
+
+const CF_FUEL = 1 << 13;
+const CF_NODES = 1 << 23;
+const CF_ALL = 1 << 22;
+const CF_SIZE = 64;
+const CF_OUT = { lit: true };
+
+function cf_book(roots: Name[]): void {
+  const todo = [...roots];
+  const seen = new Set<Name>();
+  while (todo.length > 0) {
+    const k = todo.pop()!;
+    const tld = tld_of(k);
+    if (seen.has(k) || !done_live(tld) || def_foreign(tld) || !tld.e) {
+      seen.add(k);
+      continue;
+    }
+    seen.add(k);
+    const h = FL.funs.get(k)?.h ?? FL.cfh.get(k);
+    const e0 = h ? cf_lower(h) : tld.e;
+    const e = cf_walk(e0);
+    if (e !== e0) {
+      FL.funs.has(k) ? fun_of(k).h = Bend.term_higher(e)
+        : FL.cfh.set(k, Bend.term_higher(e));
+    }
+    clo_vars(e, (y) => y.$ === "Ref" && todo.push(y.k));
+  }
+  // the lowered bodies serve this pass alone: kept, each would hold a second
+  // copy of its body through emission, which never reads them
+  FL.lows = new WeakMap();
+}
+
+// A def's body as fun_of would give it, without computing fun_of (its
+// layouts are read later, once the units are known).
+function cf_body(k: Name): HTerm {
+  const tld = tld_of(k) as Bend.Def;
+  return FL.funs.get(k)?.h ?? FL.cfh.get(k) ?? Bend.term_higher(tld.e!);
+}
+
+const CF_KIDS = ["f", "x", "h", "m", "v"];
+
+function cf_walk(t: any): any {
+  let out = (t.$ === "Ann" ? cf_call(t) : null) ?? t;
+  for (const j of CF_KIDS) {
+    const y = out[j];
+    let v = y;
+    if (Array.isArray(y)) {
+      for (let i = 0; i < y.length; i++) {
+        const z = cf_walk(y[i]);
+        if (z !== y[i]) {
+          v = v === y ? [...y] : v;
+          v[i] = z;
+        }
+      }
+    } else if (y && typeof y === "object" && y.$) {
+      v = cf_walk(y);
+    }
+    if (v !== y) {
+      out = out === t ? { ...t } : out;
+      out[j] = v;
+    }
+  }
+  return out;
+}
+
+// The nodes of a def's body, each once, types aside.
+function cf_nodes(d: Bend.Def): number {
+  return memo(FL.cfn, d, () => {
+    const seen = new Set<object>();
+    const go = (t: any): void => {
+      if (t && typeof t === "object" && !seen.has(t)) {
+        seen.add(t);
+        for (const j in t) {
+          j !== "s" && j !== "T" && go(t[j]);
+        }
+      }
+    };
+    go(d.e);
+    return seen.size;
+  });
+}
+
+// A full call's head def and arguments, under its annotations.
+function cf_spine(t: any): { k: Name; xs: any[] } | null {
+  let s = t;
+  const xs: any[] = [];
+  for (; s.$ === "Ann" || s.$ === "App"; s = s.$ === "Ann" ? s.x : s.f) {
+    s.$ === "App" && xs.unshift(s.x);
+  }
+  const d = s.$ === "Ref" && !s.b ? tld_of(s.k) : undefined;
+  return d && done_live(d) && !def_foreign(d) && !(s.k in FL.made)
+    && !d.u && d.x === 0 && xs.length === d.n ? { k: s.k, xs } : null;
+}
+
+// A body as term_lower gives it, built once per body.
+function cf_lower(h: HTerm): any {
+  return memo(FL.lows, h, () => Bend.term_lower(h));
+}
+
+// t's spine with argument j replaced by x, head by k and types' results by R
+function cf_swap(t: any, j: number, x: any, k?: Name, R?: any): any {
+  const n = cf_spine(t)!.xs.length;
+  const go = (s: any, i: number, top: boolean): any => s.$ === "Ann"
+    ? Bend.Ann(go(s.x, i, false), R ? top ? R : cf_ret(s.T, R) : s.T, s.s)
+    : s.$ === "App" ? Bend.App(go(s.f, i - 1, false),
+      i === j ? x : s.x, s.s)
+    : k ? Bend.Ref(k, s.s) : s;
+  return go(t, n - 1, true);
+}
+
+function cf_ret(T: any, R: any): any {
+  return T.$ === "All" ? Bend.All(T.q, T.k, T.i, T.A, cf_ret(T.B, R), T.s) : R;
+}
+
+const cf_open = (t: any) => lt_any(t, (y) => y.$ === "Var");
+
+function cf_call(t: any): any | null {
+  const m = cf_spine(t);
+  if (m === null || lt_any(t.T, (y) => y.$ === "Var" || y.$ === "All"
+    || ((y.$ === "Ref" || y.$ === "ADT") && "IO F32 Array".split(" ")
+      .includes(y.k)))) {
+    return null;
+  }
+  // the open arguments, up to two (a call with two is not run)
+  const open: number[] = [];
+  for (let i = 0; i < m.xs.length && open.length < 2; i++) {
+    cf_open(m.xs[i]) && open.push(i);
+  }
+  // A fork's call (f!(..)) is work its author sends away, not a constant:
+  // a call over one is not run (U32.show(batch!(..)) ran out of fuel in
+  // every bench, 5-135 ms of its emit). Its arguments still fold.
+  if (open.length === 0
+    && m.xs.some((x) => lt_any(x, (y) => y.$ === "Ref" && !!y.b))) {
+    return null;
+  }
+  if (open.length === 0) {
+    const v = cf_eval(t);
+    return v && Bend.Ann(v, t.T, t.s);
+  }
+  const g = open.length === 1 ? cf_spine(m.xs[open[0]]) : null;
+  const gd = g && tld_of(g.k) as Bend.Def;
+  if (!g || !gd!.e || def_raise(cf_body(g.k), gd!.n) !== 0) {
+    return null;
+  }
+  // g's body, each arm's closed answer a replaced by this call's value on a
+  const j = open[0];
+  const key = `${g.k}~${m.k}~${Bend.term_key(cf_swap(t, j, Bend.Ref("~")))}`;
+  let kf: Name | null | undefined = FL.cfk.get(key);
+  if (kf === undefined) {
+    // one open answer, or more than 32, and no arm is worth a run
+    let n = 0;
+    const shut = (s: any): boolean => {
+      const x = s.$ === "Ann" ? s.x : s;
+      return x.$ === "Mat" ? shut(x.h) && shut(x.m) : x.$ === "Lam" ? shut(x.f)
+        : x.$ === "Efq" || (++n <= 32 && !cf_open(s));
+    };
+    const arms = (s: any): any => {
+      const x = s.$ === "Ann" ? s.x : s;
+      if (s.$ === "Ann" && "Mat Lam Efq".includes(x.$)) {
+        const b = arms(x);
+        return b && Bend.Ann(b, cf_ret(s.T, t.T), s.s);
+      }
+      if (x.$ === "Mat") {
+        const h = arms(x.h);
+        const e = h && arms(x.m);
+        return e && Bend.Mat(x.k, h, e, x.s);
+      }
+      if (x.$ === "Lam") {
+        const b = arms(x.f);
+        return b && Bend.Lam(x.k, x.i, b, x.s, x.q);
+      }
+      if (x.$ === "Efq") {
+        return x;
+      }
+      const v = cf_eval(cf_swap(t, j, s));
+      return v && Bend.Ann(v, t.T, s.s);
+    };
+    const l = cf_lower(cf_body(g.k));
+    const e = shut(l) ? arms(l) : null;
+    kf = e ? `${g.k}~lit${FL.cfk.size}` : null;
+    FL.cfk.set(key, kf);
+    if (e) {
+      FL.made[kf!] = { ...gd!, T: Bend.term_higher(cf_ret(
+        Bend.term_lower(gd!.T), t.T)), v: Bend.term_higher(e), e };
+    }
+  }
+  return kf && cf_swap(m.xs[j], -1, null, kf, t.T);
+}
+
+// A closed call's value, as a constant term, or null. Only what is read is
+// evaluated, one weak head at a time, so a shared result is not expanded.
+// The evaluator is pure and fuel only falls, so a call that failed fails
+// again: it answers null at once and spends what it would have spent,
+// its unfoldings or all the fuel there is, whichever is less (cfno holds
+// one more than the fuel for a call that ran out). A call cf_low proves
+// needs more unfoldings than the fuel is not run either.
+function cf_eval(t: any): any | null {
+  const n = Math.min(CF_FUEL, FL.cffuel);
+  const key = Bend.term_key(t);
+  const no = FL.cfno.get(key) ?? (cf_low(t) > n ? n + 1 : undefined);
+  if (no !== undefined) {
+    FL.cffuel -= Math.min(no, n);
+    return null;
+  }
+  let fuel = n, nodes = CF_NODES, out = true;
+  const tlds = new Proxy(FL.book.tlds, { get: (o, k) => {
+    const d = o[k as Name];
+    if (--fuel < 0 || (d?.$ === "Def" && (d.u || (nodes -= cf_nodes(d)) < 0))) {
+      throw CF_OUT;
+    }
+    return d;
+  } });
+  const book = { ...FL.book, tlds };
+  // a word's or a string's literal stays one (term_force would open its bits
+  // and its chars)
+  const wnf = (y: HTerm): HTerm => {
+    const s = Bend.term_strip(Bend.term_wnf(book, y));
+    return s.$ === "Lit" && (s.k === "U32" || s.k === "String") ? s
+      : term_force(s);
+  };
+  const chars = (v: string) => [...v].map((c) => c.codePointAt(0)!);
+  let size = 0;
+  const u32 = (y: HTerm): number | null => {
+    const s = wnf(y);
+    if (s.$ === "Lit" || s.$ !== "Ctr" || s.k !== "U32") {
+      return s.$ === "Lit" && s.k === "U32" ? s.v : null;
+    }
+    let [w, v] = [wnf(s.x[0]), 0];
+    for (let i = 0; i < 32; i++, w = wnf((w as Of<"Ctr">).x[1])) {
+      const b = w.$ === "Ctr" && w.k === "WCon" ? wnf(w.x[0]) : null;
+      if (b?.$ !== "Ctr" || (b.k !== "True" && b.k !== "False")) {
+        return null;
+      }
+      v += b.k === "True" ? 2 ** i : 0;
+    }
+    return w.$ === "Ctr" && w.k === "WNil" ? v : null;
+  };
+  const go = (y: HTerm): any => {
+    let s = wnf(y);
+    if (++size > CF_SIZE || s.$ === "Lit") {
+      return size <= CF_SIZE && s.$ === "Lit" && s.k !== "F32"
+        && (s.k !== "String" || chars(s.v).length <= 4 * CF_SIZE) ? s : null;
+    }
+    if (s.$ !== "Ctr" || s.k === "F32") {
+      return null;
+    }
+    if (s.k === "U32") {
+      const v = u32(s);
+      return v === null ? null : Bend.Lit("U32", v);
+    }
+    if (s.k === "Succ" || s.k === "Zero") {
+      let k = 0;
+      for (; s.$ === "Ctr" && s.k === "Succ"; s = wnf(s.x[0])) {
+        k++;
+      }
+      k += s.$ === "Lit" && s.k === "Nat" ? s.v : 0;
+      return (s.$ === "Lit" && s.k === "Nat")
+        || (s.$ === "Ctr" && s.k === "Zero")
+        ? k < 2 ** 48 ? Bend.Lit("Nat", k) : null : null;
+    }
+    if (s.k === "SCon" || s.k === "SNil") {
+      const cs: number[] = [];
+      for (; s.$ === "Ctr" && s.k === "SCon"; s = wnf(s.x[1])) {
+        const c = wnf(s.x[0]);
+        const u = c.$ === "Ctr" && c.k === "Chr" ? u32(c.x[0]) : null;
+        if (u === null || cs.length > 4 * CF_SIZE) {
+          return null;
+        }
+        cs.push(u);
+      }
+      const tail = s.$ === "Lit" && s.k === "String" ? chars(s.v)
+        : s.$ === "Ctr" && s.k === "SNil" ? [] : null;
+      return tail && cs.length + tail.length <= 4 * CF_SIZE
+        ? Bend.lit_of([...cs, ...tail]) : null;
+    }
+    const xs = s.x.map(go);
+    return xs.every((x) => x) ? Bend.Ctr(s.k, xs) : null;
+  };
+  // The run is lazy, the program strict: every cell the run made (an
+  // argument, a let's value, a field) is read in full, a Nat to its end,
+  // and a call whose run would stop there (a Nat past 2^48-1 read only by
+  // a comparison, an argument of a branch not taken) is not folded.
+  const nat = new Map<HTerm, number>();
+  const whole = (y: HTerm): number | null => {
+    const ys: HTerm[] = [];
+    let s = wnf(y), k: number | undefined;
+    for (; k === undefined && s.$ === "Ctr" && s.k === "Succ"; s = wnf(y)) {
+      ys.push(y);
+      y = s.x[0];
+      k = nat.get(y);
+    }
+    k ??= s.$ === "Lit" && s.k === "Nat" ? s.v
+      : s.$ === "Ctr" && s.k === "Zero" ? 0 : undefined;
+    for (let i = ys.length - 1; k !== undefined && i >= 0; i--) {
+      nat.set(ys[i], ++k);
+    }
+    return k ?? null;
+  };
+  const type = (y: any): boolean => {
+    for (y = Bend.term_force(y); y.$ === "Ann" || y.$ === "App"; ) {
+      y = Bend.term_force(y.$ === "Ann" ? y.x : y.f);
+    }
+    return ["All", "Typ", "ADT", "Eql"].includes(y.$)
+      || (y.$ === "Ref" && FL.book.tlds[y.k]?.$ === "ADT");
+  };
+  const log: HTerm[] = [];
+  // a cell not yet read whose term names no def that may build a Nat, nor
+  // a successor, needs no strict read: what it runs cannot stop (Base's
+  // word bits); the cells it names are read on their own
+  const quiet = (y: any): boolean => {
+    for (const st = [y]; st.length > 0; ) {
+      const s = st.pop();
+      if (s.$ === "Ann" || s.$ === "App") {
+        st.push(s.$ === "Ann" ? s.x : s.f, ...s.$ === "App" ? [s.x] : []);
+      } else if (s.$ === "Ctr" && s.k !== "Succ") {
+        st.push(...s.x);
+      } else if (s.$ === "Var" && s.v !== undefined) {
+        log.push(s);
+      } else if (s.$ === "Ref" ? cf_builds(s.k) : s.$ !== "Lit") {
+        return false;
+      }
+    }
+    return true;
+  };
+  const was = Bend.CELLS.log;
+  Object.assign(Bend.CELLS, { log, run: Bend.CELLS.run + 1, dead: cf_free });
+  let lazy = 0;
+  try {
+    const v = go(Bend.term_higher(t));
+    // the strict reads get fuel and nodes of their own: Base's bit-level
+    // words leave many cells the lazy run skipped (U32.pow's partial
+    // products), each cheap for the run's native op
+    [lazy, fuel, nodes] = [n - fuel, n, CF_NODES];
+    const seen = new Set<HTerm>();
+    for (let i = 0; v !== null && i < log.length; i++) {
+      const c = log[i] as Of<"Var">;
+      if (seen.has(c)) {
+        continue;
+      }
+      seen.add(c);
+      // a cell not yet read that only lambdas whose body never names it
+      // took (an argument or a field nobody reads) is not read either: a
+      // value nobody uses may pass 2^48-1 (the termination checker takes
+      // it as not run)
+      const s = type(c) || (c.i === -1 && ((c as any).d === Bend.CELLS.run
+        || quiet(c.v))) ? null : wnf(c);
+      // a call this evaluator cannot run (of a copy the closure pass made,
+      // not in the book) may stop the run: not folded
+      let h: any = s;
+      while (h?.$ === "App") {
+        h = term_strip(h.f);
+      }
+      if (h?.$ === "Ref" && !(h.k in FL.book.tlds)) {
+        throw CF_OUT;
+      }
+      const k = s?.$ === "Lit" && s.k === "Nat" || s?.$ === "Ctr"
+        && (s.k === "Succ" || s.k === "Zero") ? whole(log[i]) : 0;
+      if (k === null || k > 2 ** 48 - 1 || log.length > CF_NODES) {
+        throw CF_OUT;
+      }
+    }
+    v === null && FL.cfno.set(key, lazy + n - fuel);
+    return v;
+  } catch (x) {
+    x === CF_OUT && FL.cfno.set(key, lazy + n - fuel);
+    return null;
+  } finally {
+    Bend.CELLS.log = was;
+    FL.cffuel -= lazy + n - Math.max(fuel, 0);
+  }
+}
+
+// Whether a lambda's body never names its variable, types aside.
+function cf_free(f: any): boolean {
+  return cf_dead(f[Bend.LOW] ?? memo(FL.cfl, f, () => Bend.term_lower(f)));
+}
+
+// The same for a lowered lambda. One walk answers for every lambda in it.
+function cf_dead(l: any): boolean {
+  if (!FL.cfd.has(l)) {
+    const at: any[] = [];
+    const go = (t: any): void => {
+      if (t?.$ === "Var") {
+        at[t.i] && !t.v && FL.cfd.set(at[t.i], false);
+        return;
+      }
+      const p = t?.$ === "Lam" ? at[t.i] : null;
+      t?.$ === "Lam" && FL.cfd.set(at[t.i] = t, true);
+      for (const j in t) {
+        j !== "s" && j !== "T" && typeof t[j] === "object" && go(t[j]);
+      }
+      t?.$ === "Lam" && (at[t.i] = p);
+    };
+    go(l);
+  }
+  return FL.cfd.get(l)!;
+}
+
+// Whether running k may build a Nat (a successor, as Nat.add, mul and
+// double do, or a call of a def that may), by its body and every def it
+// names, types aside.
+function cf_builds(k: Name): boolean {
+  return memo(FL.cfb, k, () => {
+    const seen = new Set<Name>([k]);
+    const todo = [k];
+    let hit = false;
+    const go = (t: any): void => {
+      if (hit || !t || typeof t !== "object") {
+        return;
+      }
+      hit = t.$ === "Ctr" && t.k === "Succ";
+      if (t.$ === "Ref" && !seen.has(t.k)) {
+        seen.add(t.k);
+        todo.push(t.k);
+      }
+      for (const j in t) {
+        j !== "T" && j !== "s" && go(t[j]);
+      }
+    };
+    while (!hit && todo.length > 0) {
+      const d = tld_of(todo.pop()!);
+      d?.$ === "ADT" || (d?.$ === "Def" && d.e ? go(d.e) : hit = true);
+    }
+    return hit;
+  });
+}
+
+// A lower bound on the unfoldings a closed Nat sum, product or difference
+// of literals takes to read in full (cf_eval reads a Nat to its end), from
+// Base's unary definitions (CF_ARITH, checked once): an add unfolds once
+// for each Succ of its left side and once more, a mul once for each of its
+// left side, and once more, and it adds its right side as often. Every
+// Succ is read, so each side is read in full, but sub's right side only
+// when the left is larger. A def without parameters adds its unfolding.
+// The fuel runs out before the node cap: these defs are small. 0 when t is
+// not such a term.
+const CF_ARITH: Record<Name, string> = {
+  "Nat.add": "Zero(\\0,Succ(\\\\Succ(((Nat.add 0) 1)),!))",
+  "Nat.mul": "Zero(\\Nat0,Succ(\\\\((Nat.add 1) ((Nat.mul 0) 1)),!))",
+  "Nat.sub": "Zero(\\Nat0,Succ(\\Zero(Succ(0),Succ(\\((Nat.sub 0) 1),!)),!))",
+};
+
+function cf_low(t: any): number {
+  const sk = (t: any): string => t.$ === "Ann" ? sk(t.x)
+    : t.$ === "Lam" ? "\\" + sk(t.f)
+    : t.$ === "Mat" ? `${t.k}(${sk(t.h)},${sk(t.m)})`
+    : t.$ === "App" ? `(${sk(t.f)} ${sk(t.x)})` : t.$ === "Var" ? `${t.i}`
+    : t.$ === "Ref" ? t.k : t.$ === "Lit" ? t.k + t.v : t.$ === "Efq" ? "!"
+    : t.$ === "Ctr" ? `${t.k}(${t.x.map(sk)})` : "?";
+  FL.cfok ??= Object.keys(CF_ARITH).every((k) => {
+    const d = tld_of(k);
+    return d?.$ === "Def" && d.e && !d.u && cf_nodes(d) * CF_FUEL < CF_NODES / 2
+      && sk(d.e) === CF_ARITH[k];
+  });
+  let nodes = 0;
+  // [value, unfoldings] or null
+  const go = (t: any, deep: number): [bigint, bigint] | null => {
+    for (; t.$ === "Ann"; t = t.x);
+    if (t.$ === "Lit") {
+      return t.k === "Nat" ? [BigInt(t.v), 0n] : null;
+    }
+    if (t.$ === "Ctr" && (t.k === "Zero" || t.k === "Succ")) {
+      const r = t.k === "Zero" ? [0n, 0n] as [bigint, bigint]
+        : go(t.x[0], deep);
+      return r && [r[0] + BigInt(t.k === "Succ"), r[1]];
+    }
+    const m = deep < 16 ? cf_spine(t) : null;
+    const d = (m && tld_of(m.k)) as Bend.Def;
+    if (m && m.xs.length === 0 && d.e && !d.u) {
+      nodes += cf_nodes(d);
+      const r = go(d.e, deep + 1);
+      return r && [r[0], r[1] + 1n];
+    }
+    const [a, b] = m && m.xs.length === 2 && m.k in CF_ARITH
+      ? m.xs.map((x) => go(x, deep)) : [null, null];
+    if (!a || !b) {
+      return null;
+    }
+    const [[va, pa], [vb, pb]] = [a, b];
+    return m!.k === "Nat.add" ? [va + vb, va + 1n + pa + pb]
+      : m!.k === "Nat.mul" ? [va * vb, va + 1n + va * (vb + 1n) + pa
+        + (va > 0n ? pb : 0n)]
+      : [va > vb ? va - vb : 0n, (va < vb ? va : vb) + 1n + pa
+        + (va > vb ? pb : 0n)];
+  };
+  const r = FL.cfok ? go(t, 0) : null;
+  return r && nodes < CF_NODES / 2 ? Number(r[1] < 1n << 40n ? r[1] : 1n << 40n)
+    : 0;
+}
+
 // Io
 // ==
 
@@ -1146,10 +1657,22 @@ function file_new(book: Bend.Book, js: boolean) {
     book,
     js,
     bangs: new Set<Name>(),
+    lows: new WeakMap<HTerm, Bend.LTerm>(),
     sites: new Map<Name, number>(),
+    // defs the closure pass made (tld_of reads them after the book's)
+    made: Object.create(null) as Record<Name, Bend.Def>,
     srcs: new Map<Name, Set<Name> | null>(),
     loops: new Map<Name, Name[]>(),
     flats: new Map<Name, boolean>(),
+    cfk: new Map<string, Name | null>(),
+    cffuel: CF_ALL,
+    cfn: new Map<Bend.Def, number>(),
+    cfb: new Map<Name, boolean>(),
+    cfd: new Map<any, boolean>(),
+    cfl: new Map<any, any>(),
+    cfno: new Map<string, number>(),
+    cfok: undefined as boolean | undefined,
+    cfh: new Map<Name, HTerm>(),
     funs: new Map<Name, Fun>(),
     nodes: new Map<Name, Lay>(),
     lays: new Map<string, Lay>(),
@@ -2787,6 +3310,7 @@ function c_header(segs: Seg[], clos: string[]): string {
 
 export function compile_book(book: Bend.Book): string {
   FL = file_new(main_pure(book), false);
+  cf_book(["main"]);
   file_book(["main", ...RUNTIME_ADTS]);
   const us = c_units();
   const all = us.flatMap((u) => u.segs);
@@ -2818,6 +3342,34 @@ export function compile_book(book: Bend.Book): string {
   // keep nothing memoized: clang may run next while this process waits
   FL = file_new(book, false);
   return c;
+}
+
+// Every node of an LTerm, types included.
+function clo_vars(t: any, f: (y: any) => void): void {
+  if (t && typeof t === "object") {
+    if (t.$) {
+      f(t);
+    }
+    for (const j in t) {
+      j !== "s" && clo_vars(t[j], f);
+    }
+  }
+}
+
+// Whether a node of an LTerm, types aside, satisfies p.
+function lt_any(t: any, p: (t: any) => boolean): boolean {
+  if (!t || typeof t !== "object") {
+    return false;
+  }
+  if (p(t)) {
+    return true;
+  }
+  for (const j in t) {
+    if (j !== "s" && j !== "T" && lt_any(t[j], p)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // JS
