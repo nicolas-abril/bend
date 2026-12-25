@@ -5322,9 +5322,12 @@ function arg_key(k: Name, i: number): string {
 
 // A full collection, where the host has one (Bun's; the node hook has none):
 // it frees what only an old-generation sweep would, and what the compiler
-// computes does not hang on it.
+// computes does not hang on it. A heap under GC_MIN has nothing to gain (the
+// collection takes 4 ms of a small program's emit).
+const GC_MIN = 1 << 26;
+
 function gc_full(): void {
-  if (typeof Bun !== "undefined") {
+  if (typeof Bun !== "undefined" && process.memoryUsage().heapUsed > GC_MIN) {
     Bun.gc(true);
   }
 }
