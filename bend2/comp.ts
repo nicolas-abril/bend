@@ -3366,7 +3366,14 @@ function cf_eval(t: any): any | null {
     return d;
   } });
   const book = { ...FL.book, tlds };
-  const wnf = (y: HTerm): HTerm => term_strip(Bend.term_wnf(book, y));
+  // a word's or a string's literal stays one (term_force would open its bits
+  // and its chars)
+  const wnf = (y: HTerm): HTerm => {
+    const s = Bend.term_strip(Bend.term_wnf(book, y));
+    return s.$ === "Lit" && (s.k === "U32" || s.k === "String") ? s
+      : term_force(s);
+  };
+  const chars = (v: string) => [...v].map((c) => c.codePointAt(0)!);
   let size = 0;
   const u32 = (y: HTerm): number | null => {
     const s = wnf(y);
@@ -3386,7 +3393,8 @@ function cf_eval(t: any): any | null {
   const go = (y: HTerm): any => {
     let s = wnf(y);
     if (++size > CF_SIZE || s.$ === "Lit") {
-      return s.$ === "Lit" && s.k !== "F32" ? s : null;
+      return size <= CF_SIZE && s.$ === "Lit" && s.k !== "F32"
+        && (s.k !== "String" || chars(s.v).length <= 4 * CF_SIZE) ? s : null;
     }
     if (s.$ !== "Ctr" || s.k === "F32") {
       return null;
@@ -3414,8 +3422,8 @@ function cf_eval(t: any): any | null {
         }
         cs.push(u);
       }
-      const tail = s.$ === "Lit" && s.k === "String" ? [...s.v].map((c) =>
-        c.codePointAt(0)!) : s.$ === "Ctr" && s.k === "SNil" ? [] : null;
+      const tail = s.$ === "Lit" && s.k === "String" ? chars(s.v)
+        : s.$ === "Ctr" && s.k === "SNil" ? [] : null;
       return tail && cs.length + tail.length <= 4 * CF_SIZE
         ? Bend.lit_of([...cs, ...tail]) : null;
     }
