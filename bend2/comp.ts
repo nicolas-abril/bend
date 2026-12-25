@@ -7085,12 +7085,13 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false,
       const twin = vars.filter((y) => probe_of(y) === p).length > 1;
       const dead = rest_use(sc.rest, p) === 0;
       // A box the caller owns whole and lets go at a call that borrows it
-      // goes to a copy of the callee that owns it (k~oi), which frees it
-      // as it reads it: the caller would sink it after the call, a second
-      // walk. Lent sites keep the def borrowing, so neither the def's
-      // convention nor this site's cost depends on the other sites.
+      // and walks it goes to a copy of the callee that owns it (k~oi),
+      // which frees it as it reads it: the caller would sink it after the
+      // call, a second walk. Lent sites keep the def borrowing, so neither
+      // the def's convention nor this site's cost depends on the others.
       if (mine && brw[i] && dead && !twin && !fork && lays[i] === BOX
-        && !slot[i] && !g && !FL.rets.has(k) && bd.val.ws.length > 0
+        && !slot[i] && !g && !FL.rets.has(k) && fact("walk", at)
+        && bd.val.ws.length > 0
         && val_owned(bd.val).length === bd.val.ws.length
         && (ty_adt(live[i]?.[2])?.k ?? "Array") !== "Array") {
         mine[i] = true;
@@ -11958,6 +11959,12 @@ function c_units(): Unit[] {
       [...us.flatMap((u) => u.lends.map(([at, r]) => [r, at])),
         ...[...FL.grpof].flatMap(([d, dg]) => fun_of(d).lays.flatMap((_, i) =>
           [[arg_key(d, i), arg_key(dg, i)], [arg_key(dg, i), arg_key(d, i)]]))]);
+    // a borrowed parameter walks if its def passes a part of it back to
+    // itself there, or passes it on to one that walks
+    const lends = us.flatMap((u) => u.lends);
+    lends.forEach(([at, r]) => at === r && fact_add("walk", at));
+    graph_close(new Set(lends.flatMap(([at]) => fact("walk", at) ? [at] : [])),
+      lends.map(([at, r]) => [at, r])).forEach((r) => fact_add("walk", r));
     for (const [k] of done_defs()) {
       FL.units.has(k) && brw_of(k).forEach((b, i) => b
         && !lent.has(arg_key(k, i)) && fact_add("own", arg_key(k, i)));
