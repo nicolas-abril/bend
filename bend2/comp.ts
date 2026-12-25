@@ -3129,6 +3129,8 @@ function c_header(segs: Seg[], clos: string[]): string {
     .join(", ")} };`,
   `CONSTV Cid CID_T[] = { ${[...cids].map(([k, [n, d]]) => `{ ${[n,
     fact("ctr", k), d].map(Number).join(", ")}${pk_cid(k)} }`).join(", ")} };`,
+  `#define PK_ONE ${Number([...cids.keys()].every((k) =>
+    pk_of(k)?.l !== 0))}`,
   `#define STAT_LEN ${FL.img.length}`, `#define WL_RESW ${resw}`,
   `#define BANGS ${FL.bangs.size}`, `#define WL_BANK Term ${ws.join(", ")};`,
   "#define WL_LOAD(A, N) do { "
@@ -4304,6 +4306,11 @@ INLINE u64 term_peek(DEV u64* H, Term t) {
 #define PK_WORDS 0
 #define PK_UTF8  1
 
+// Where String is the one packed type, as it is but with BEND_PACK=all, an
+// out-of-line reader's shape is known, and its other layout never compiled.
+#define PK_KNOWN(W, TI, NIL, L) if (PK_ONE) { \
+  W = 1; TI = 1; NIL = CID(SNil); L = PK_UTF8; }
+
 DROP void term_drop(Env e, Term t);
 
 INLINE bool pk_tag(Term t) {
@@ -4478,6 +4485,7 @@ INLINE bool pk_more(DEV u64* H, u64 a, u32 L) {
 // a borrowed read of a list node: a packed one's tail is a view
 OUTLINE void pk_view_slow(Env e, Term t, THR Term* out, u32 W, u32 TI,
   u32 NIL, u32 L) {
+  PK_KNOWN(W, TI, NIL, L)
   DEV u64* H = e.mem;
   if (!pk_tag(t)) {
     u64 at = term_peek(H, t);
@@ -4518,8 +4526,10 @@ __attribute__((always_inline)) INLINE void pk_view(Env e, Term t,
 // the same, its shape from the constructor's table entry
 INLINE void pk_view_any(Env e, Term t, THR Term* out) {
   Cid c = CID_T[term_aux(t)];
-  if (c.pkw) {
-    pk_view(e, t, out, c.pkw, c.pkti, c.pknil, c.pkl);
+  u32 W = c.pkw, TI = c.pkti, NIL = c.pknil, L = c.pkl;
+  if (W) {
+    PK_KNOWN(W, TI, NIL, L)
+    pk_view(e, t, out, W, TI, NIL, L);
   } else {
     u64 at = term_peek(e.mem, t);
     for (u32 j = 0; j < c.ar; j += 1) {
@@ -4533,7 +4543,7 @@ INLINE void pk_view_any(Env e, Term t, THR Term* out) {
 OUTLINE u64 pk_copy(Env e, Term t, u64 r) {
   DEV u64* H = e.mem;
   Cid c = CID_T[term_aux(t)];
-  u32 L = c.pkl;
+  u32 L = PK_ONE ? PK_UTF8 : c.pkl;
   u64 a = pk_va(t), n = 0;
   Term fb[8];
   while (pk_more(H, a + n, L)) {
@@ -4739,6 +4749,7 @@ INLINE u64 ctr_take(Env e, Term t, u32 n, THR Term* out) {
 // or not), or a view
 FAR u64 pk_take_slow(Env e, Term t, THR Term* out, u32 W, u32 TI, u32 NIL,
   u32 L) {
+  PK_KNOWN(W, TI, NIL, L)
   DEV u64* H = e.mem;
   if (term_tag(t) == TAG_PKV) {
     pk_view(e, t, out, W, TI, NIL, L);
@@ -4863,13 +4874,18 @@ __attribute__((always_inline)) INLINE u64 pk_take(Env e, Term t,
 
 INLINE u64 pk_take_any(Env e, Term t, THR Term* out) {
   Cid c = CID_T[term_aux(t)];
-  return c.pkw ? pk_take(e, t, out, c.pkw, c.pkti, c.pknil, c.pkl)
-    : ctr_take(e, t, c.ar, out);
+  u32 W = c.pkw, TI = c.pkti, NIL = c.pknil, L = c.pkl;
+  if (!W) {
+    return ctr_take(e, t, c.ar, out);
+  }
+  PK_KNOWN(W, TI, NIL, L)
+  return pk_take(e, t, out, W, TI, NIL, L);
 }
 
 // an owner alone on its block with room for n more units in front: the
 // next class up, its cells at the block's end
 OUTLINE Term pk_grow(Env e, Term t, u64 n, u32 L) {
+  L = PK_ONE ? PK_UTF8 : L;
   DEV u64* H = e.mem;
   u64 b = term_loc(t), cur = H[b], end = pk_end(H, b), len = end - cur;
   u32 cls = pk_cls(H, b);
@@ -4912,6 +4928,7 @@ INLINE void pk_put(DEV u64* H, u64 a, THR Term* ws, u32 W, u32 TI, u32 L) {
 // tail) a node
 FAR Term pk_cons_slow(Env e, u32 CONS, u32 W, u32 TI, u32 NIL, u32 L,
   THR Term* ws) {
+  PK_KNOWN(W, TI, NIL, L)
   DEV u64* H = e.mem;
   Term t = ws[TI];
   bool triv = true;
