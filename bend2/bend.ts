@@ -237,10 +237,11 @@
 // shown against the goal; ?TODO alone checks at any goal and marks
 // the book incomplete.
 
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
-import * as url from "node:url";
+// (as main.ts loads them)
+const fs = process.getBuiltinModule("node:fs");
+const os = process.getBuiltinModule("node:os");
+const path = process.getBuiltinModule("node:path");
+const url = process.getBuiltinModule("node:url");
 
 // Core
 // ====

@@ -9,20 +9,25 @@
 // are native. A page bundles through Bun.build with the loader on, since
 // the bun build CLI takes no plugins.
 
-import * as child from "node:child_process";
-import * as crypto from "node:crypto";
-import * as fs from "node:fs";
-import * as mod from "node:module";
-import * as os from "node:os";
-import * as path from "node:path";
-import * as url from "node:url";
-import * as thr from "node:worker_threads";
+import type { ChildProcess } from "node:child_process";
 
 import type { BunPlugin } from "bun";
 
 import * as Bend from "./bend.ts";
 import * as Comp from "./comp.ts";
 import * as Safe from "./safe.ts";
+
+// Node's modules come through process.getBuiltinModule, and those few runs
+// use on their first use: an import of node:fs has bun build all it exports
+// (streams too), 3 ms of each run
+const child = () => process.getBuiltinModule("node:child_process");
+const crypto = () => process.getBuiltinModule("node:crypto");
+const fs = process.getBuiltinModule("node:fs");
+const mod = () => process.getBuiltinModule("node:module");
+const os = process.getBuiltinModule("node:os");
+const path = process.getBuiltinModule("node:path");
+const url = () => process.getBuiltinModule("node:url");
+const thr = () => process.getBuiltinModule("node:worker_threads");
 
 // Main
 // ====
@@ -178,7 +183,7 @@ function cli_update(): void {
   const cmd = "s=$(curl -fsSL " + ORIGIN
     + "/install.sh) && printf '%s\\n' \"$s\" | sh";
   cli_say(2, cmd + "\n");
-  process.exitCode = child.spawnSync("sh", ["-c", cmd],
+  process.exitCode = child().spawnSync("sh", ["-c", cmd],
     { stdio: "inherit" }).status ?? 1;
 }
 
@@ -318,8 +323,10 @@ async function cli_file(args: string[]): Promise<void> {
       process.exitCode = book_run(book, [file, ...argv]);
       return;
     }
-    const ins = new Set([...seen.keys(), ...Object.values(book.tlds).flatMap((t) =>
-      t.$ === "Def" && t.i !== undefined ? t.i.map(path_real) : [])]);
+    // a foreign file is named by many defs, and its path is resolved once
+    const fors = new Set(Object.values(book.tlds).flatMap((t) =>
+      t.$ === "Def" && t.i !== undefined ? t.i : []));
+    const ins = new Set([...seen.keys(), ...[...fors].map(path_real)]);
     const outputs = new Map<string, string>();
     for (const out of outs) {
       const binary = !/\.(mjs|c?js|c|bendtt)$/.test(out);
@@ -411,7 +418,7 @@ function output_conflicts(out: string, ins: Set<string>): boolean {
 }
 
 // the build step in flight, and the signal that has told bend to stop
-let STEP: child.ChildProcess | undefined;
+let STEP: ChildProcess | undefined;
 let STOP: NodeJS.Signals | undefined;
 
 // step_kill signals the step in flight and all it started: a step leads a
@@ -547,7 +554,7 @@ async function cli_build(bin: string, file: string): Promise<void> {
   const steps: [string, string[]][] = bangs
     ? [[cc, gpu], [path.resolve(bin), ["+RTS", "--gpu-build"]]] : [[cc, cpu]];
   for (const [cmd, args] of steps) {
-    const run = child.spawn(cmd, args, { stdio: "inherit", detached: true,
+    const run = child().spawn(cmd, args, { stdio: "inherit", detached: true,
       env: { ...process.env, BENDRTS: "", TMPDIR: path.dirname(file) } });
     STEP = run;
     const code = await new Promise((done) =>
@@ -941,14 +948,14 @@ function pkg_read(p: string, src: string, dir: string, fix: string): string {
 }
 
 function sha256(text: string): string {
-  return crypto.createHash("sha256").update(text).digest("hex");
+  return crypto().createHash("sha256").update(text).digest("hex");
 }
 
 async function pow_mine(hash: string, bytes: number): Promise<number> {
   const pow  = Number((await hub_ask("/pow.json", "")).pow);
   const step = os.availableParallelism();
   const lim  = 2 ** 53 / (pow * Math.max(1, bytes / 262144));
-  const ws   = Array.from({ length: step }, (_, k) => new thr.Worker(POW_JS,
+  const ws   = Array.from({ length: step }, (_, k) => new (thr().Worker)(POW_JS,
     { eval: true, workerData: { pre: hash + " ", lim, from: k, step } }));
   const n = await new Promise<number>((res) =>
     ws.forEach((w) => w.on("message", res)));
@@ -1203,7 +1210,7 @@ async function load_js(path: string): Promise<string> {
 
 export async function load(u: string, context: unknown,
   next: (u: string, context: unknown) => unknown): Promise<unknown> {
-  const file = u.startsWith("file:") ? url.fileURLToPath(u) : null;
+  const file = u.startsWith("file:") ? url().fileURLToPath(u) : null;
   return file !== null && file.endsWith(".bend")
     ? { format: "module", shortCircuit: true,
       source: await load_js(file) }
@@ -1223,6 +1230,6 @@ if (import.meta.main) {
   process.exit();
 } else if (typeof Bun !== "undefined") {
   Bun.plugin(PLUGIN);
-} else if (thr.isMainThread || thr.isInternalThread === false) {
-  mod.register(import.meta.url);
+} else if (thr().isMainThread || thr().isInternalThread === false) {
+  mod().register(import.meta.url);
 }

@@ -7,9 +7,10 @@
 
 // Compiles a checked Book to C, one source for host and device, or to JS.
 
-import * as fs from "node:fs";
-
 import * as Bend from "./bend.ts";
+
+// (as main.ts loads it)
+const fs = process.getBuiltinModule("node:fs");
 
 // Types
 // =====
@@ -2653,7 +2654,24 @@ function emit_chain(sc: Scope, arms: [string, () => void][]): void {
 const ID_WORDS = /\/\/.*|\/\*[^]*?\*\/|"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'|`(?:\\[^]|[^`\\])*`|(?<![$\u200c\u200d\p{ID_Continue}])([CF]ID)\(([\w./~-]+)\)/gu;
 const ID_C = RegExp(ID_WORDS.source.replace(".", "[^\\r\\n]"), "gu");
 
+// In a C text with no block comment, no backtick and no line that holds a quote
+// and ends in a backslash, no token crosses a line: only the lines that name
+// an id are read (22 of the runtime's 2,800).
 function c_ids(src: string, m = "", use?: (p: string, k: Name) => void): string {
+  const lines = !FL.js && !/\/\*|`|["'].*\\\r?\n/.test(src);
+  let out = "", from = 0;
+  for (let i = lines ? src.indexOf("ID(") : -1; i >= 0;
+    i = src.indexOf("ID(", from)) {
+    const [a, b] = [src.lastIndexOf("\n", i) + 1, src.indexOf("\n", i)];
+    const to = b < 0 ? src.length : b;
+    out += src.slice(from, a) + ids_in(src.slice(a, to), m, use);
+    from = to;
+  }
+  return lines ? out + src.slice(from) : ids_in(src, m, use);
+}
+
+function ids_in(src: string, m: string,
+  use?: (p: string, k: Name) => void): string {
   return src.replace(FL.js ? ID_WORDS : ID_C, (t, p, k, at) => {
     // '#' starts a private JS name; C's ## may paste an ID macro.
     if (!p || (FL.js && src[at - 1] === "#")) {
