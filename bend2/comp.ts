@@ -1154,6 +1154,19 @@ function gc_full(): void {
   }
 }
 
+// The same between two phases, on a heap over GC_BIG, without the memos the
+// next phase would only fill again. JSC's own collections free there too, but
+// give no page back while the compiler runs: it does so between two events.
+const GC_BIG = 1 << 29;
+
+function gc_big(min = GC_BIG): void {
+  if (typeof Bun !== "undefined" && process.memoryUsage().heapUsed > min) {
+    [FL.ground, FL.uses, FL.spines].forEach((m: Map<HTerm, unknown>) =>
+      m.clear());
+    Bun.gc(true);
+  }
+}
+
 function file_new(book: Bend.Book, js: boolean) {
   PROBES.length = 1;
   return {
@@ -3244,7 +3257,10 @@ export function compile_book(book: Bend.Book): string {
   gc_full();
   inst_book(["main", ...RUNTIME_ADTS]);
   file_book(["main", ...RUNTIME_ADTS]);
+  gc_big();
   const us = c_units();
+  // the units' text is live, and may be most of the heap (tacle/mpeg2's)
+  gc_big(3 << 28);
   const all = us.flatMap((u) => u.segs);
   const clos = us.flatMap((u) => [...u.clos]);
   const edges = all.flatMap((s) => [...s.refs].map((r) => [s.fid, r]));
