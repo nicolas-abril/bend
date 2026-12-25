@@ -1875,7 +1875,91 @@ function main_pure(book: Bend.Book, whole = false): Bend.Book {
 // type names, and one with a dropped constructor a def's type names, stay.
 // C only.
 
+// The defs the roots reach by the names their checked terms call, the
+// constructors those terms build, and their calls of generic defs
+// (inst_lead), each with the def it is in. One walk a book: the passes ask
+// in turn.
+type Reach = { ks: Name[]; built: Set<Name>; gens: [Name, any][] };
+
+const REACH = new WeakMap<Bend.Book, Map<string, Reach>>();
+
+function book_reach(roots: Name[]): Reach {
+  return memo(memo(REACH, FL.book, () => new Map()), roots.join(), () => {
+    const seen = new Set<Name>();
+    const built = new Set<Name>();
+    const gens: [Name, any][] = [];
+    let at = "";
+    const leads = new Map<Name, number>();
+    const todo = [...roots];
+    const scan = (x: any): void => {
+      if (x === null || typeof x !== "object") {
+        return;
+      }
+      if (Array.isArray(x)) {
+        return x.forEach(scan);
+      }
+      if (x.$ === "Ref") {
+        seen.has(x.k) || todo.push(x.k);
+      } else if (x.$ === "Ctr") {
+        built.add(x.k);
+      } else if (x.$ === "App") {
+        let h = x;
+        for (; h.$ === "App" || h.$ === "Ann"; h = h.$ === "App" ? h.f : h.x);
+        h.$ === "Ref" && memo(leads, h.k, () => inst_lead(h.k)) > 0
+          && gens.push([at, x]);
+      }
+      // a variable's v is its type; a let's v are its values
+      for (const k in x) {
+        if (k !== "s" && k !== "T" && k !== "c"
+          && (k !== "v" || x.$ === "Let")) {
+          scan(x[k]);
+        }
+      }
+    };
+    while (todo.length > 0) {
+      const k = todo.pop()!;
+      if (!seen.has(k)) {
+        seen.add(k);
+        const tld = FL.book.tlds[at = k];
+        scan(tld?.$ === "Def" ? tld.e : null);
+      }
+    }
+    return { ks: [...seen], built, gens };
+  });
+}
+
+// Adds the constructors a foreign def's C builds, or answers false: no C.
+function unbuilt_ids(tld: Bend.TLD | undefined, built: Set<Name>): boolean {
+  if (def_foreign(tld)) {
+    const path = tld.i.find((x) => x.endsWith(".c"));
+    if (path === undefined) {
+      return false;
+    }
+    c_ids(fs.readFileSync(fs.realpathSync(path), "utf8"), tld.m ?? "",
+      (p, q) => p === "CID" && built.add(q));
+  }
+  return true;
+}
+
 function unbuilt_book(): void {
+  // most programs build all or none of each such type: they stop here
+  const { ks, built: made } = book_reach(["main", ...RUNTIME_ADTS]);
+  const has = new Set(made);
+  if (!ks.every((k) => unbuilt_ids(tld_of(k), has))) {
+    return;
+  }
+  const self = (T: Name) => (tld_of(T) as Bend.ADT).c.some((c) =>
+    ctr_doms(c).some((F) => ty_holds(F, T)));
+  let some = false;
+  for (const T in FL.book.tlds) {
+    const adt = FL.book.tlds[T];
+    some ||= adt.$ === "ADT" && !adt.b && !OWNED.includes(T)
+      && adt.c.some((c) => has.has(c.k)) && !adt.c.every((c) => has.has(c.k))
+      && self(T);
+  }
+  if (!some) {
+    return;
+  }
   const reach = new Set<Name>();
   const built = new Set<Name>();
   const todo: Name[] = ["main"];
@@ -1901,13 +1985,8 @@ function unbuilt_book(): void {
     reach.add(k);
     scan(Bend.term_lower(tld.T), new Set());
     scan(tld.e ?? null, new Set());
-    if (def_foreign(tld)) {
-      const path = tld.i.find((x) => x.endsWith(".c"));
-      if (path === undefined) {
-        return;
-      }
-      c_ids(fs.readFileSync(fs.realpathSync(path), "utf8"), tld.m ?? "",
-        (p, q) => p === "CID" && built.add(q));
+    if (!unbuilt_ids(tld, built)) {
+      return;
     }
   }
   const names = (text: string, ks: Name[]) =>
@@ -1919,9 +1998,7 @@ function unbuilt_book(): void {
       continue;
     }
     const dead = adt.c.filter((c) => !built.has(c.k)).map((c) => c.k);
-    const self = () => (tld_of(T) as Bend.ADT).c.some((c) =>
-      ctr_doms(c).some((F) => ty_holds(F, T)));
-    if (dead.length === 0 || dead.length === adt.c.length || !self()) {
+    if (dead.length === 0 || dead.length === adt.c.length || !self(T)) {
       continue;
     }
     texts ??= new Map([...reach].map((k) => [k, [lt_text(Bend.term_lower(
@@ -1943,7 +2020,7 @@ function unbuilt_book(): void {
     const book = { ...old, ctrs, tlds };
     FL.book = book;
     FL.hold.clear();
-    let ok = !self();
+    let ok = !self(T);
     for (const [k, [, te]] of texts) {
       const tld = old.tlds[k] as Bend.Def;
       if (!ok || !tld.e || !names(te, dead)) {
@@ -1999,58 +2076,98 @@ function lt_unarm(t: any, ks: Name[]): any {
 // applied, and the call names the copy; the copy's own calls at the same
 // arguments name it, so a loop stays one. The copy's spin takes and returns
 // the instance's words (#1588, lost in #1817: bendlang/bend#2375). Past WIDE
-// words fun_of boxes the parameters as for any def. Runs after file_book
-// (flat_of), which runs again, in a new file, over the book with the copies
-// and the calls written again.
+// words fun_of boxes the parameters as for any def. Runs before the passes,
+// which then run once, over the book with the copies and the calls written
+// again: whether a def is flat is asked of a file of its own, which holds
+// only the generic defs such calls name and what those reach.
 
-function inst_book(): boolean {
+// How many leading arguments of k a copy would fix: its erased ones.
+function inst_lead(k: Name): number {
+  const tld = tld_of(k);
+  if (!done_live(tld) || def_foreign(tld) || tld.x !== 0 || !tld.e
+    || tld.b && OPERATIONS[k]) {
+    return 0;
+  }
+  // only among its own params: an eta-short def's type binds more
+  const doms = tele_unbind(tld.T).doms.slice(0, tld.n);
+  return Math.max(doms.findIndex(dom_live), 0);
+}
+
+function inst_book(roots: Name[]): void {
   const copies = new Map<string, Name | null>();
   // over the book's own (a book may inherit its defs: lits_book, io_base)
-  const tlds: Record<Name, Bend.TLD> = Object.create(FL.book.tlds);
   const old = FL.book;
-  FL.book = { ...old, tlds };
-  const todo = [...FL.srcs.keys()].filter((d) => done_live(tlds[d]));
+  const tlds: Record<Name, Bend.TLD> = Object.create(old.tlds);
   // copies of copies stop at INST_GEN (a call that grows its erased
   // argument, as polymorphic recursion does, would copy without end)
   const gen = new Map<Name, number>();
   let at = 0;
-  const lead = (k: Name): number => {
-    const tld = tld_of(k);
-    if (!done_live(tld) || def_foreign(tld) || tld.x !== 0 || !tld.e
-      || !flat_of(k)) {
-      return 0;
+  // a call's head and its arguments, through annotations
+  const call = (t: any): [any, any[]] | null => {
+    const xs: any[] = [];
+    for (; t.$ === "App" || t.$ === "Ann"; t = t.$ === "App" ? t.f : t.x) {
+      if (t.$ === "App") {
+        xs.unshift(t.x);
+      }
     }
-    // only among its own params: an eta-short def's type binds more
-    const doms = tele_unbind(tld.T).doms.slice(0, tld.n);
-    return Math.max(doms.findIndex(dom_live), 0);
+    return t.$ === "Ref" ? [t, xs] : null;
   };
+  // k's type at the arguments xs, if records go other ways there: a word
+  // goes in one register either way
+  const gain = (k: Name, xs: Bend.LTerm[]): HTerm | null => {
+    const lays = (U: HTerm) => {
+      const { doms, ret } = tele_unbind(U);
+      return [...doms.filter(dom_live).map(([, , A]) => lay_of(A)),
+        lay_of(ret)];
+    };
+    const G = (tld_of(k) as Bend.Def).T;
+    const T = xs.reduce((T: HTerm, x) => ty_all(T).B(Bend.term_higher(
+      lt_bare(x))), G);
+    const [ls, gs] = [lays(T), lays(G)];
+    return ls.length === gs.length && ls.every((l, i) => lay_eq(l, gs[i])
+      || l.arms === null && l.ks.length === 1) ? null : T;
+  };
+  const text = (k: Name, xs: Bend.LTerm[]) =>
+    k + "\0" + xs.map((x) => lt_text(lt_bare(x))).join("\0");
+  // the generic defs called where records gain, flat or not
+  const gens = new Set<Name>();
+  const gains = new Map<string, boolean>();
+  const leads = new Map<Name, number>();
+  const lead = (k: Name) => memo(leads, k, () => inst_lead(k));
+  const on = new Set<Name>();
+  for (const [d, t] of book_reach(roots).gens) {
+    const [h, as] = call(t)!;
+    const xs = as.slice(0, lead(h.k));
+    if (xs.length === lead(h.k) && xs.every((x) => term_shut(x))
+      && memo(gains, text(h.k, xs), () => gain(h.k, xs) !== null)) {
+      gens.add(h.k);
+      on.add(d);
+    }
+  }
+  if (gens.size === 0) {
+    return;
+  }
+  FL = file_new({ ...old, tlds }, false);
+  file_book([...gens]);
+  // the defs that hold such a call, then the copies
+  const todo = [...on].filter((d) => done_live(tlds[d]));
   const copy = (k: Name, xs: Bend.LTerm[]): Name | null => {
-    const key = k + "\0" + xs.map((x) => lt_text(lt_bare(x))).join("\0");
+    const key = text(k, xs);
     if (!copies.has(key) && at >= INST_GEN) {
       return null;
     }
     return memo(copies, key, () => {
-      const tld = tld_of(k) as Bend.Def;
-      const as = xs.map((x) => Bend.term_higher(lt_bare(x)));
-      const T = as.reduce((T: HTerm, a) => ty_all(T).B(a), tld.T);
-      const lays = (U: HTerm) => {
-        const { doms, ret } = tele_unbind(U);
-        return [...doms.filter(dom_live).map(([, , A]) => lay_of(A)),
-          lay_of(ret)];
-      };
-      // a word goes in one register either way: only records gain
-      const [ls, gs] = [lays(T), lays(tld.T)];
-      if (ls.length === gs.length && ls.every((l, i) => lay_eq(l, gs[i])
-        || l.arms === null && l.ks.length === 1)) {
+      const T = flat_of(k) ? gain(k, xs) : null;
+      if (T === null) {
         return null;
       }
-      const k2 = memo(FL.ids, "inst " + key, () => {
-        let n = copies.size;
-        while (tlds[k + "~at" + n]) {
-          n++;
-        }
-        return k + "~at" + n;
-      });
+      const tld = tld_of(k) as Bend.Def;
+      const as = xs.map((x) => Bend.term_higher(lt_bare(x)));
+      let n = copies.size;
+      while (tlds[k + "~at" + n]) {
+        n++;
+      }
+      const k2 = k + "~at" + n;
       // the body applied, elaborated again at the instance's type
       const def: Bend.Def = { ...tld, n: tld.n - xs.length, T,
         v: as.reduce((v, a) => Bend.term_apply(v, a),
@@ -2067,16 +2184,6 @@ function inst_book(): boolean {
       gen.set(k2, at + 1);
       return k2;
     });
-  };
-  // a call's head and its arguments, through annotations
-  const call = (t: any): [any, any[]] | null => {
-    const xs: any[] = [];
-    for (; t.$ === "App" || t.$ === "Ann"; t = t.$ === "App" ? t.f : t.x) {
-      if (t.$ === "App") {
-        xs.unshift(t.x);
-      }
-    }
-    return t.$ === "Ref" ? [t, xs] : null;
   };
   const go = (t: any): any => {
     if (t === null || typeof t !== "object") {
@@ -2118,11 +2225,8 @@ function inst_book(): boolean {
       tlds[d] = { ...tld, e };
     }
   }
-  if ([...copies.values()].every((k) => k === null)) {
-    FL.book = old;
-    return false;
-  }
-  return true;
+  FL = file_new([...copies.values()].some((k) => k !== null) ? FL.book : old,
+    false);
 }
 
 // Whether a lowered term names no variable (a closed type argument): a
@@ -3093,11 +3197,8 @@ function c_header(segs: Seg[], clos: string[]): string {
 export function compile_book(book: Bend.Book): string {
   FL = file_new(main_pure(book), false);
   unbuilt_book();
+  inst_book(["main", ...RUNTIME_ADTS]);
   file_book(["main", ...RUNTIME_ADTS]);
-  if (inst_book()) {
-    FL = file_new(FL.book, false);
-    file_book(["main", ...RUNTIME_ADTS]);
-  }
   const us = c_units();
   const all = us.flatMap((u) => u.segs);
   const clos = us.flatMap((u) => [...u.clos]);
