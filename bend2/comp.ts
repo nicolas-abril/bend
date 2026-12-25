@@ -66,6 +66,9 @@ type Scope = {
   rest: HTerm[];
   def: Name;
   fuel: { n: number };
+  // an owned copy's parameters (k~i) an enclosing arm took apart as a node
+  // with fields
+  peel?: string[];
 };
 
 type Spare = { cls: number; name: string; taken: boolean };
@@ -2039,7 +2042,8 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false,
       // the def's other sites. One such parameter a site: a copy per
       // parameter set would multiply.
       if (mine && !mine.some(Boolean) && brw[i] && dead && !twin && !fork
-        && lays[i] === BOX && fact("walk", at) && bd.val.ws.length > 0
+        && lays[i] === BOX && fact("walk", at) && !fact("stop", at)
+        && bd.val.ws.length > 0
         && val_owned(bd.val).length === bd.val.ws.length
         && (ty_adt(live[i]?.[2])?.k ?? "Array") !== "Array") {
         mine[i] = true;
@@ -2076,6 +2080,12 @@ function emit_each(sc: Scope, xs: HTerm[], ats: Lay[] = [],
 }
 
 function emit_put(sc: Scope, dst: Val | null, v: Val): void {
+  // an owned copy that returns where it took its parameter apart, not at
+  // its end, drops a rest there (fact stop): its def's sites keep the
+  // borrowed walk and one sink after it, which costs less
+  if (sc.peel && (dst === null || dst.ws.every((w) => /^o\[\d+\]$/.test(w)))) {
+    sc.peel.forEach((r) => fact_add("stop", r));
+  }
   bind_dead(sc, []);
   if (dst === null) {
     spare_flush(sc);
@@ -2622,8 +2632,13 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
               .map((w) => val_new([w], BOX));
           }];
       }
-      return lay === BOX ? [is(k), h, (al) => node_fields(al, sw, u.rs[0], k,
-        true)]
+      return lay === BOX ? [is(k), h, (al) => {
+        const mi = sc.seg.params.indexOf(sw);
+        if (sc.seg.mine?.[mi] && lay_node(k).ks.length > 0) {
+          al.peel = [...al.peel ?? [], arg_key(sc.seg.def, mi)];
+        }
+        return node_fields(al, sw, u.rs[0], k, true);
+      }]
         : [`${sw} == ${Object.keys(lay.arms!).indexOf(k)}`, h,
           () => val_arm(u, k)];
     });
@@ -2751,6 +2766,9 @@ function c_units(): Unit[] {
     lends.forEach(([at, r]) => at === r && fact_add("walk", at));
     graph_close(new Set(lends.flatMap(([at]) => FL.facts.has("walk " + at)
       ? [at] : [])), lends).forEach((r) => fact_add("walk", r));
+    // and stops early if one it passes it on to does
+    graph_close(new Set(lends.flatMap(([at]) => FL.facts.has("stop " + at)
+      ? [at] : [])), lends).forEach((r) => fact_add("stop", r));
     for (const [k] of done_defs()) {
       brw_of(k).forEach((b, i) => b && !lent.has(arg_key(k, i))
         && fact_add("own", arg_key(k, i)));
