@@ -503,8 +503,13 @@ function probe(k: Name): Of<"Var"> {
 // u holds the pairs being opened, and one met again is not the same.
 function term_same(a: HTerm, b: HTerm, d = 1 << 29,
   u: Set<string> | null = null): boolean {
-  const x = Bend.term_strip(a);
-  const y = Bend.term_strip(b) as any;
+  // a datatype of no parameter is its name, evaluated or not
+  const bare = (t: HTerm): HTerm => {
+    const s = Bend.term_strip(t);
+    return s.$ === "ADT" && s.x.length + s.r.length === 0 ? Bend.Ref(s.k) : s;
+  };
+  const x = bare(a);
+  const y = bare(b) as any;
   // a binder the front end named (_12) is the same under another number
   const nm = (k: Name | Name[]) => String(k).replace(/\b_\d+\b/g, "_");
   const key = (t: HTerm) => JSON.stringify(Bend.term_lower(t, d), (k, v) => {
@@ -515,10 +520,12 @@ function term_same(a: HTerm, b: HTerm, d = 1 << 29,
   if (x === y || x.$ !== y.$) {
     return x === y;
   }
-  if (x.$ === "Lam") {
+  if (x.$ === "Lam" || x.$ === "All") {
     const v: HTerm = Bend.Var(x.k, d);
+    const all = (t: any) => t.$ === "All" ? t.B(v) : t.f(v);
     return nm(x.k) === nm(y.k) && x.q?.$ === y.q?.$
-      && term_same(x.f(v), y.f(v), d + 1, u);
+      && term_same(all(x), all(y), d + 1, u)
+      && (x.$ === "Lam" || term_same(x.A, y.A, d, u));
   }
   if (u && x.$ === "Let") {
     const vs: HTerm[] = x.k.map((k, j) => Bend.Var(k, d + j));
@@ -551,7 +558,10 @@ function term_same(a: HTerm, b: HTerm, d = 1 << 29,
     }
   }
   return x.$ === "App" ? term_same(x.f, y.f, d, u) && term_same(x.x, y.x, d, u)
-    : x.$ === "Ctr" ? x.k === y.k && x.x.length === y.x.length
+    : x.$ === "Lit" ? x.k === y.k && x.v === y.v
+    : x.$ === "Ref" ? x.k === y.k && !x.b === !y.b
+    : x.$ === "Ctr" || x.$ === "ADT" ? x.k === y.k
+      && (x as any).r?.join() === y.r?.join() && x.x.length === y.x.length
       && x.x.every((t, i) => term_same(t, y.x[i], d, u))
     : x.$ === "Mat" ? x.k === y.k && term_same(x.h, y.h, d, u)
       && term_same(x.m, y.m, d, u) : key(x) === key(y);
@@ -1445,9 +1455,195 @@ function mat_arms(t: HTerm) {
   return { arms, end };
 }
 
+// The front end makes a match on word literals a match per bit, the default
+// copied under each: 32 copies a literal, and more where literals nest. On a
+// checked body, lits_rows makes it an arm per literal (k#bits, no fields)
+// and one default, a lambda on the word, if the copies say the same of the
+// word, at the same types. Else, or if an arm binds bits, it stays a tree.
+
+type LitEnd = { b: any; i: number; j: number; q?: Bend.Quant; bits: number;
+  val: number };
+
+function lit_bits(k: Name): number | null {
+  const i = k.indexOf("#");
+  return i < 0 ? null : Number(k.slice(i + 1));
+}
+
+// the fields an arm of a match binds
+function ctr_n(k: Name): number {
+  return lit_bits(k) === null ? FL.book.ctrs[k].n : 0;
+}
+
+// The arm a match takes on c, and whether it binds c's fields; null is the
+// default, undefined a word some of whose bits are not known.
+function mat_arm(arms: [Name, HTerm][], c: Of<"Ctr">):
+  [HTerm, boolean] | null | undefined {
+  const w = lit_bits(arms[0][0]) !== null;
+  const v = w ? Bend.u32_from_term(c, c.k as "U32") : null;
+  const arm = arms.find(([k]) => k === (w ? `${c.k}#${v}` : c.k));
+  return w && v === null ? undefined : arm ? [arm[1], !w] : null;
+}
+
+function lits_rows(t: any): any {
+  if (!t || typeof t !== "object") {
+    return t;
+  }
+  const s = t.$ === "Ann" && t.x.$ === "Mat" && WORDS[t.x.k] === W32
+    && lits_mat(t.x, t.T) || t;
+  let out = s;
+  for (const j in s) {
+    const y = "sTkiq$".includes(j) ? s[j] : lits_rows(s[j]);
+    if (y !== s[j]) {
+      out = out !== s ? out : Array.isArray(s) ? [...s] : { ...s };
+      out[j] = y;
+    }
+  }
+  return out;
+}
+
+function lits_mat(m: any, T: any): any | null {
+  const rows: [number, any][] = [];
+  const ends: LitEnd[] = [];
+  const bare = (t: any): any => t.$ === "Ann" ? bare(t.x) : t;
+  const walk = (t: any, bits: number, val: number): boolean => {
+    const h = bare(t);
+    if (h.$ !== "Mat" || bits === 32) {
+      return h.$ === "Mat" && rows.push([val, h.h]) > 0;
+    }
+    let s = bare(h.h), n = 0;
+    for (; s.$ === "Mat"; s = bare(s.m), n++) {
+      if (!walk(s.h, bits + 1, val + (s.k === "True" ? 2 ** bits : 0))) {
+        return false;
+      }
+    }
+    const f = s.$ === "Lam" ? bare(s.f) : s;
+    return n > 1 || f.$ === "Lam" && s !== f
+      && ends.push({ b: f.f, i: s.i, j: f.i, q: s.q, bits, val }) > 0;
+  };
+  // whether t is the matched word, as the copy e has taken it apart
+  const self = (t: any, e: LitEnd): boolean => {
+    let w = t.$ === "Ctr" && t.k === m.k && bare(t.x[0]);
+    for (let i = 0; i <= e.bits && w.$ === "Ctr"; i++) {
+      const [b, r] = w.x.map(bare);
+      w = i === e.bits ? b.$ === "Var" && b.i === e.i && r.$ === "Var"
+        && r.i === e.j : b.k === (e.val >>> i & 1 ? "True" : "False") && r;
+    }
+    return w === true;
+  };
+  // a binder the front end named (_12) is the same under another number
+  const name = (k: any) => String(k).replace(/\b_\d+\b/g, "_");
+  const same = (a: any, b: any, p: LitEnd, q: LitEnd): boolean => {
+    if (!a || !b || typeof a !== "object" || a.$ !== b.$) {
+      return a === b;
+    }
+    if (a.$ === "Ann") {
+      return same(a.x, b.x, p, q) && term_same(a.T, b.T);
+    }
+    if (a.$ === "Ctr" && (self(a, p) || self(b, q))) {
+      return self(a, p) && self(b, q);
+    }
+    for (const j in a) {
+      if (j !== "s" && a[j] !== b[j] && !(j === "k" && "LamLetVar".includes(a.$)
+        ? name(a.k) === name(b.k) : same(a[j], b[j], p, q))) {
+        return false;
+      }
+    }
+    return a.length === b.length;
+  };
+  // the default under one lambda, not two, unless it reads a bit or holds a
+  // type that names the word or a binder of its own
+  let ok = walk(m.h, 0, 0) && rows.length > 0 && ends.length > 0;
+  const e = ends.at(-1)!;
+  const put = (t: any): any => {
+    if (!ok || !t || typeof t !== "object" || t.$ === "Var" && t.i < e.i) {
+      ok &&= t?.$ !== "Var" || !t.v || !lt_past(Bend.term_lower(t, 1 << 29),
+        e.i);
+      return t;
+    }
+    if (self(t, e)) {
+      return Bend.Var("c", e.i, t.s);
+    }
+    ok = t.$ !== "Var" || t.i > e.j;
+    const out: any = Array.isArray(t) ? [] : {};
+    for (const j in t) {
+      out[j] = "sq".includes(j) ? t[j] : j !== "i" ? put(t[j])
+        : Array.isArray(t.i) ? t.i.map((i: number) => i - 1) : t.i - 1;
+    }
+    return out;
+  };
+  ok &&= ends.every((x) => x === e || same(x.b, e.b, x, e));
+  const end = ok && Bend.Ann(Bend.Lam("c", e.i, put(e.b), m.s, e.q), T);
+  return ok ? Bend.Ann(rows.reduceRight((d: any, [v, h]) =>
+    Bend.Mat(`${m.k}#${v}`, h, d, m.s), end), T) : null;
+}
+
+// whether a type's term names a level from i on
+function lt_past(t: any, i: number): boolean {
+  return !!t && typeof t === "object" && (t.$ === "Var" && t.i >= i
+    && t.i < 1 << 29 || Object.keys(t).some((j) => j !== "s"
+    && lt_past(t[j], i)));
+}
+
+// t with its rows the matches per bit again, which the checker reads: a
+// def's v, and a body a pass has it elaborate again, never hold rows.
+let LIT_VAR = 1 << 28;
+
+function lits_open(t: any): any {
+  if (!t || typeof t !== "object" || "Var Ref Lit".includes(t.$)) {
+    return t;
+  }
+  if (t.$ === "Mat" && lit_bits(t.k) !== null) {
+    const k = t.k.slice(0, t.k.indexOf("#"));
+    const rows: [number, any][] = [];
+    let l = t;
+    for (; l.$ === "Mat" || l.$ === "Ann"; l = l.$ === "Ann" ? l.x : l.m) {
+      l.$ === "Mat" && rows.push([lit_bits(l.k)!, lits_open(l.h)]);
+    }
+    const end = lits_open(l.f);
+    const node = (rs: typeof rows, i: number, val: number): any => {
+      if (i === 32) {
+        return Bend.Mat("WNil", rs[0][1], Bend.Efq());
+      }
+      const on = rs[0][0] >>> i & 1;
+      const [xs, ys] = [on, 1 - on].map((b) =>
+        rs.filter(([v]) => (v >>> i & 1) === b));
+      const [b, w] = [0, 1].map((): any =>
+        ({ $: "PVar", k: "_", i: LIT_VAR++ }));
+      let c: any = { $: "PCtr", k: "WCon", x: [b, w] };
+      for (let j = i - 1; j >= 0; j--) {
+        c = { $: "PCtr", k: "WCon", x: [{ $: "PCtr", k: val >>> j & 1 ? "True"
+          : "False", x: [] }, c] };
+      }
+      const arm = (b: number, rs: typeof rows, m: any) => Bend.Mat(b ? "True"
+        : "False", node(rs, i + 1, val + b * 2 ** i), m);
+      return Bend.Mat("WCon", arm(on, xs, ys.length > 0
+        ? arm(1 - on, ys, Bend.Efq()) : Bend.Lam("_", b.i, Bend.Lam("_", w.i,
+          Bend.Sub(l.i, { $: "PCtr", k, x: [c] }, end), t.s, l.q), t.s, l.q)),
+      Bend.Efq());
+    };
+    return Bend.Mat(k, node(rows, 0, 0), Bend.Efq());
+  }
+  let out = t;
+  for (const j in t) {
+    const y = "sTkiq$".includes(j) ? t[j] : lits_open(t[j]);
+    if (y !== t[j]) {
+      out = out !== t ? out : Array.isArray(t) ? [...t] : { ...t };
+      out[j] = y;
+    }
+  }
+  return out;
+}
+
 // Which levels of x answer for themselves does not hang on self: the walk
 // is kept with x (FL.wlits) and each call re-forms its own rows from it.
 function mat_lits(x: HTerm, k: Name, self: HTerm): Row[] {
+  const { arms: lits, end } = mat_arms(x);
+  if (lit_bits(lits[0][0]) !== null) {
+    const l = Bend.term_strip(end) as Of<"Lam">;
+    const { ps, b } = term_open(l);
+    return [...lits.map(([k, h]): Row => [h, 32, lit_bits(k)!, 0]),
+      [rest_use([b], ps[0]) > 0 ? l.f(self) : b, 0, 0, 0]];
+  }
   const back = (bits: number, val: number) => (ps: HTerm[]) => {
     let w = ps.length === 2 ? Bend.Ctr("WCon", ps) : ps[0];
     for (let i = bits - 1; i >= 0; i--) {
@@ -1683,7 +1879,7 @@ function term_under(t: HTerm, n: number, f: (t: HTerm) => HTerm): HTerm {
     : s.$ === "Lam" ? Bend.Lam(s.k, s.i, (x: HTerm) =>
       term_under(s.f(x), n - 1, f), s.s, s.q)
     : s.$ === "Mat" ? Bend.Mat(s.k, term_under(s.h, n - 1
-      + FL.book.ctrs[s.k].n, f), term_under(s.m, n, f)) : s;
+      + ctr_n(s.k), f), term_under(s.m, n, f)) : s;
 }
 
 function let_end(t: HTerm): HTerm {
@@ -1755,8 +1951,11 @@ function fuse_of(c: Name, p: Name): Name | null {
           return call([s, ...zs]);
         }
         const { arms, end } = mat_arms(w);
-        const arm = arms.find(([n]) => n === x.k);
-        [b, xs] = arm ? [arm[1], [...x.x, ...xs.slice(1)]]
+        const arm = mat_arm(arms, x);
+        if (arm === undefined) {
+          return call([s, ...zs]);
+        }
+        [b, xs] = arm ? [arm[0], [...arm[1] ? x.x : [], ...xs.slice(1)]]
           : [end, xs];
       }
       hit = true;
@@ -2152,7 +2351,7 @@ function def_raise(t: HTerm, left: number): number {
     return left > 0 ? def_raise(b, left - 1) : 1 + def_raise(b, 0);
   }
   if (s.$ === "Mat") {
-    return Math.min(def_raise(s.h, left - 1 + FL.book.ctrs[s.k].n),
+    return Math.min(def_raise(s.h, left - 1 + ctr_n(s.k)),
       def_raise(s.m, left));
   }
   return s.$ === "Efq" ? Infinity : 0;
@@ -2380,7 +2579,7 @@ function loop_down(all: Name[], k: Name, i: number): Map<Name, number> | null {
       if (w.$ === "Mat") {
         const { arms, end } = mat_arms(w);
         return go(end, xs) && arms.every(([c, h]) => {
-          const fs = Array.from({ length: FL.book.ctrs[c].n }, () => probe("f"));
+          const fs = Array.from({ length: ctr_n(c) }, () => probe("f"));
           fs.forEach((f) => c === "Succ" && less.has(id(xs[0]))
             && less.set(f.i, true));
           return go(h, xs.length > 0 ? [...fs, ...xs.slice(1)] : []);
@@ -2644,13 +2843,13 @@ function sv_mat(M: Of<"Mat">, all: Of<"All">, v: HTerm, rest: HTerm[],
   const { arms, end } = mat_arms(M);
   const sc = sv_var(v);
   const adt = ty_adt(all.A);
-  const arm = sc.$ === "Ctr" && arms.find(([c]) => c === sc.k);
+  const arm = sc.$ === "Ctr" && mat_arm(arms, sc);
   if (arm) {
-    return sv_ev(arm[1], [...ctr_flds(sc as Of<"Ctr">), ...rest], null, cx,
-      k, st);
+    return sv_ev(arm[0], [...arm[1] ? ctr_flds(sc as Of<"Ctr">) : [], ...rest],
+      null, cx, k, st);
   }
   if (sc.$ === "Ctr" || !adt || term_strip(end).$ !== "Efq"
-    || arms.some(([c]) => c === "WCon")) {
+    || arms.some(([c]) => c === "WCon" || lit_bits(c) !== null)) {
     throw SV_BAIL;
   }
   const on = (s: HTerm): HTerm => {
@@ -3017,7 +3216,7 @@ function def_tree(k: Name, fixed: boolean[]) {
       const o = term_open(s);
       tree(o.b, left.slice(1), pv.map((p, j) => j === left[0] ? o.ps[0].i : p));
     } else if (s.$ === "Mat") {
-      tree(s.h, [...Array(FL.book.ctrs[s.k].n).fill(-1), ...left.slice(1)], pv);
+      tree(s.h, [...Array(ctr_n(s.k)).fill(-1), ...left.slice(1)], pv);
       tree(s.m, left, pv);
     } else if (s.$ !== "Efq") {
       bad = 1;
@@ -3139,7 +3338,7 @@ function def_fix(k: Name): boolean {
         ? tele(s.T, mode - 3) : s.T), s.s)
       : s.$ === "App" ? Bend.App(go(s.f), go(s.x), s.s)
       : s.$ === "Ctr" || s.$ === "ADT" ? { ...s, x: s.x.map((x) => go(x)) }
-      : s.$ === "Mat" ? Bend.Mat(s.k, go(s.h, FL.book.ctrs[s.k].n - 1),
+      : s.$ === "Mat" ? Bend.Mat(s.k, go(s.h, ctr_n(s.k) - 1),
         go(s.m), s.s)
       : s.$ === "Rwt" ? Bend.Rwt(Bend.term_cell(s.e), Bend.term_cell(s.p),
         go(s.f), s.s)
@@ -3533,7 +3732,7 @@ function cf_eval(t: any): any | null {
   Object.assign(Bend.CELLS, { log, run: Bend.CELLS.run + 1, dead: cf_free });
   let lazy = 0;
   try {
-    const v = go(Bend.term_higher(t));
+    const v = go(Bend.term_higher(lits_open(t)));
     // the strict reads get fuel and nodes of their own: Base's bit-level
     // words leave many cells the lazy run skipped (U32.pow's partial
     // products), each cheap for the run's native op
@@ -4448,13 +4647,14 @@ function clo_rm(t: HTerm, left: (HTerm | null)[]): HTerm {
     return t;
   }
   const s = Bend.term_force(t);
-  const c = s.$ === "Mat" ? clo_ctr(left[0]) : null;
+  // a match on words stays, applied to the word
+  const c = s.$ === "Mat" && lit_bits(s.k) === null ? clo_ctr(left[0]) : null;
   return s.$ === "Ann" ? Bend.Ann(clo_rm(s.x, left), clo_tele(s.T, left), s.s)
     : s.$ === "Lam" ? left[0] ? clo_rm(s.f(left[0]), left.slice(1))
       : Bend.Lam(s.k, s.i, (x: HTerm) => clo_rm(s.f(x), left.slice(1)), s.s,
         s.q)
     : s.$ === "Mat" && !left[0] ? Bend.Mat(s.k, clo_rm(s.h, [...Array(
-      FL.book.ctrs[s.k].n).fill(null), ...left.slice(1)]), clo_rm(s.m, left),
+      ctr_n(s.k)).fill(null), ...left.slice(1)]), clo_rm(s.m, left),
       s.s)
     : s.$ === "Mat" && c ? c.k === s.k ? clo_rm(s.h, [...c.xs,
       ...left.slice(1)]) : clo_rm(s.m, left)
@@ -4679,10 +4879,10 @@ function drop_try(T: Name, reach: Name[]): [Drop, Bend.Book] | null {
     built = true;
     // the def again without D, elaborated against the type alone
     const def: Bend.Def = { ...tld,
-      v: Bend.term_higher(drop_lt(lt_strip(tld.e), dr)) };
+      v: Bend.term_higher(lits_open(drop_lt(lt_strip(tld.e), dr))) };
     try {
       book.tlds[k] = { ...def, v: null };
-      def.e = Bend.def_check(book, k, def);
+      def.e = lits_rows(Bend.def_check(book, k, def));
       book.tlds[k] = def;
     } catch {
       return null;
@@ -5138,13 +5338,13 @@ function flow_book(roots: Name[]): void {
       return;
     }
     out[d] = { ...tld, T, n: tld.n - (s?.drop.size ?? 0),
-      v: Bend.term_higher(e), e };
+      v: Bend.term_higher(lits_open(e)), e };
     book.tlds[d] = out[d];
   }
   for (const d of Object.keys(out)) {
     const def = { ...out[d] };
     try {
-      def.e = Bend.def_check(book, d, def);
+      def.e = lits_rows(Bend.def_check(book, d, def));
     } catch {
       return;
     }
@@ -6736,11 +6936,11 @@ function unbuilt_book(): void {
         continue;
       }
       const def: Bend.Def = { ...tld,
-        v: Bend.term_higher(lt_unarm(tld.e, dead)) };
+        v: Bend.term_higher(lits_open(lt_unarm(tld.e, dead))) };
       try {
         ok &&= tld.x === 0;
         book.tlds[k] = { ...def, v: null };
-        def.e = Bend.def_check(book, k, def);
+        def.e = lits_rows(Bend.def_check(book, k, def));
         book.tlds[k] = def;
       } catch {
         ok = false;
@@ -6884,10 +7084,10 @@ function inst_book(roots: Name[]): void {
       // the body applied, elaborated again at the instance's type
       const def: Bend.Def = { ...tld, n: tld.n - xs.length, T,
         v: as.reduce((v, a) => Bend.term_apply(v, a),
-          Bend.term_higher(lt_bare(tld.e))) };
+          Bend.term_higher(lits_open(lt_bare(tld.e)))) };
       try {
         tlds[k2] = { ...def, v: null };
-        def.e = Bend.def_check(FL.book, k2, def);
+        def.e = lits_rows(Bend.def_check(FL.book, k2, def));
         tlds[k2] = def;
       } catch {
         delete tlds[k2];
@@ -10984,9 +11184,9 @@ function emit_unfold(sc: Scope, m: Spine, deep = false): HTerm | null {
       return null;
     }
     const { arms, end } = mat_arms(w);
-    const arm = arms.find(([k]) => k === c.k);
-    b = arm?.[1] ?? end;
-    xs = arm ? [...ctr_flds(c), ...xs.slice(1)] : xs;
+    const arm = mat_arm(arms, c);
+    b = arm?.[0] ?? end;
+    xs = arm ? [...arm[1] ? ctr_flds(c) : [], ...xs.slice(1)] : xs;
     hit = true;
   }
   const r = deep && term_spine(b).k !== null && --sc.fuel.n >= 0
@@ -11519,8 +11719,8 @@ function pass_go(t: HTerm, as: HTerm[], p: Of<"Var">, self: [Name, number],
     }
     const { arms, end } = mat_arms(f);
     return !no(bs[0]) ? null : all([...arms.map(([k, h]) =>
-      FL.book.ctrs[k] ? pass_go(h, [...Array.from({ length:
-        FL.book.ctrs[k].n }, () => probe("f")), ...bs.slice(1)], p, self, st,
+      lit_bits(k) !== null || FL.book.ctrs[k] ? pass_go(h, [...Array.from({
+        length: ctr_n(k) }, () => probe("f")), ...bs.slice(1)], p, self, st,
         last, top) : null), term_strip(end).$ === "Efq" ? new Set<string>()
       : pass_go(end, bs, p, self, st, last, top)]);
   }
@@ -12007,9 +12207,9 @@ function mat_eta1(x: Of<"Mat">, adt: Of<"ADT">, lent: boolean,
     const at = (pre: HTerm[]) => (ps: HTerm[]) => Bend.Ctr(k, [...pre, ...ps]);
     const { arms, end } = mat_arms(m);
     return n < 0 ? [[m.$ === "Lam" ? m.f(self) : m, n, at([])]]
-      : n && arms.length && arms.every(([c]) => !cs[c].n) ? [...arms.map(([c,
-        a]): [HTerm, number, (ps: HTerm[]) => HTerm] => [a, n - 1,
-        at([Bend.Ctr(c, [])])]), ...term_strip(end).$ === "Efq" ? []
+      : n && arms.length && arms.every(([c]) => cs[c]?.n === 0)
+        ? [...arms.map(([c, a]): [HTerm, number, (ps: HTerm[]) => HTerm] =>
+          [a, n - 1, at([Bend.Ctr(c, [])])]), ...term_strip(end).$ === "Efq" ? []
         : [[end, n, at([])] as [HTerm, number, (ps: HTerm[]) => HTerm]]]
       : [[h, n, at([])]];
   });
@@ -13063,7 +13263,8 @@ function book_passes(): void {
 
 // A checked body spells a word's literal as its constructor over 32 bits,
 // each bit annotated with its type (some 390 objects a literal; a string
-// holds one per character): the passes walk it as the literal it was.
+// holds one per character), and a match on literals as a match per bit: the
+// passes walk the literal it was, and the match's rows (lits_mat).
 const LITS = new WeakMap<Bend.Book, Bend.Book>();
 
 function lits_book(book: Bend.Book): Bend.Book {
@@ -13082,11 +13283,13 @@ function lits_book(book: Bend.Book): Bend.Book {
       if (v !== null) {
         return Bend.Lit(t.k, v, t.s);
       }
-      let out = t;
-      for (const j in t) {
-        const y = j === "s" || j === "T" ? t[j] : go(t[j]);
-        if (y !== t[j]) {
-          out = out === t ? { ...t } : out;
+      const m = t.$ === "Ann" && t.x.$ === "Mat" && WORDS[t.x.k] === W32
+        && lits_mat(t.x, t.T) || t;
+      let out = m;
+      for (const j in m) {
+        const y = j === "s" || j === "T" ? m[j] : go(m[j]);
+        if (y !== m[j]) {
+          out = out === m ? { ...m } : out;
           out[j] = y;
         }
       }
@@ -13095,7 +13298,7 @@ function lits_book(book: Bend.Book): Bend.Book {
     const tlds = Object.assign(Object.create(null), book.tlds);
     const lits = (d: Bend.Def): Bend.Def => {
       const e = d.e && go(d.e);
-      return e === d.e ? d : { ...d, e, v: Bend.term_higher(e) };
+      return e === d.e ? d : { ...d, e, v: Bend.term_higher(lits_open(e)) };
     };
     for (const k of Object.keys(tlds)) {
       const d = tlds[k];
@@ -13514,7 +13717,7 @@ function host(A: HTerm | null, x: string, out: boolean): string {
 
 // A module (the .bend loader, -o <out>.mjs) exports its own callable defs.
 export function js_lib(book: Bend.Book, mod = false): string {
-  FL = file_new(book, true);
+  FL = file_new(lits_book(book), true);
   const outs = !mod ? null : [...new Set(FL.book.order)].filter((k) => {
     const t = tld_of(k);
     return done_live(t) && !t.b && t.x === 0 && !k.includes(":")
