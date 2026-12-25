@@ -174,8 +174,8 @@ type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 // one that would grow its caller, inlined HOT callees included, past
 // HOT_MAX lines, nor one into or out of a body of over HOT_OWN, nor one of
 // a loop grown past HOT_LOOP, nor one in a worklist segment of a spin grown
-// past it (hot_cap); a node past WIDE pads to its size
-// class. A device
+// past it (hot_cap), nor a copy that costs clang more than a call costs the
+// run (hot_same); a node past WIDE pads to its size class. A device
 // that needs more than one part of 2^PART segments splits into calls of them:
 // Metal is superlinear in one switch, and a call costs with its callee's size.
 // 8 runs fastest; a bigger part compiles slower and gains nothing.
@@ -207,6 +207,14 @@ const HOT_OWN = 2048;
 const HOT_LOOP = 4096;
 
 const HOT_WIDE = 96;
+
+const HOT_FEW = 8;
+
+const HOT_SAME = 4;
+
+const HOT_COPY = 256;
+
+const HOT_LINKS = 8;
 
 const BASE_MAX = 8;
 
@@ -7807,6 +7815,79 @@ function hot_cap(segs: Seg[]): void {
         : n + x.split("\n").length + all(hot_of(x)), 0)));
   segs.filter((s) => !s.native).forEach((s) => s.lines = s.lines.map((x) =>
     all(hot_of(x)) > HOT_LOOP ? x.replace("HOT ", "") : x));
+  hot_same(segs, by, own);
+}
+
+// Copies that cost clang more than a call costs the run. A call of a spin of
+// up to HOT_FEW words is cheap beside a body that big, or the third loop of
+// a row of them; one of many words goes through memory (richards' scheduler:
+// 1.2x the time called). So these stay calls, whole being a spin's lines
+// with every call clang inlines in it, HOT or its one site:
+// - a spin of several sites whose whole passes HOT_MAX, however many words;
+// - one of few words that a body calls again, its calls' wholes together
+//   past HOT_LOOP (kostya/json's ten digit arms took a 539-line loop each);
+// - one of few words that would leave a body over HOT_SAME copies of some
+//   spin, and over HOT_COPY lines of them.
+// And a run of over HOT_LINKS spins of one site, each most of its caller, is
+// HOT: clang inlined it from the inside out, and simplified the whole again
+// at each link (pm's 16 links took 3 of its 4 parts of clang's time).
+function hot_same(segs: Seg[], by: Map<string, Seg>,
+  own: Map<string, number>): void {
+  const call = (x: string): string => /^\s*(?:HOT )?if \((spin_\w+)\(/
+    .exec(x)?.[1] ?? "";
+  const count = (cs: string[]): Map<string, number> => cs.reduce((m, c) =>
+    m.set(c, (m.get(c) ?? 0) + 1), new Map());
+  const sites = count(segs.flatMap((s) => s.lines.map(call)));
+  const few = (c: string) => words_of(by.get(c)!.def) <= HOT_FEW;
+  const cut = (s: Seg, f: (c: string) => boolean): string[] =>
+    s.lines = s.lines.map((x) => by.has(hot_of(x) ?? "") && f(hot_of(x)!)
+      ? x.replace("HOT ", "") : x);
+  const sum = new Map<string, number>();
+  const whole = (c: string): number => memo(sum, c, () => (sum.set(c, 0),
+    (by.get(c)?.lines ?? []).reduce((n, x) => n + x.split("\n").length
+      + (hot_of(x) || sites.get(call(x)) === 1 ? whole(call(x)) : 0), 0)));
+  segs.forEach((s) => {
+    const at = count(s.lines.map((x) => hot_of(x) ?? ""));
+    cut(s, (c) => at.get(c)! > 1 && at.get(c)! * whole(c) > HOT_LOOP
+      && few(c));
+  });
+  sum.clear();
+  segs.forEach((s) => cut(s, (c) => sites.get(c)! > 1 && whole(c) > HOT_MAX));
+  const held = new Map<string, Map<string, number>>();
+  const hold = (s: Seg): Map<string, number> => memo(held, s.fid, () => {
+    const at = new Map<string, number>();
+    held.set(s.fid, at);
+    cut(s, (c) => {
+      const add = new Map(hold(by.get(c)!));
+      add.set(c, (add.get(c) ?? 0) + 1);
+      const over = few(c) && [...add].some(([k, n]) => at.has(k)
+        && n + at.get(k)! > HOT_SAME && (n + at.get(k)!) * own.get(k)!
+        > HOT_COPY);
+      over || add.forEach((n, k) => at.set(k, n + (at.get(k) ?? 0)));
+      return over;
+    });
+    return at;
+  });
+  segs.forEach(hold);
+  sum.clear();
+  const most = new Map<string, string>();
+  segs.forEach((s) => s.lines.forEach((x) => {
+    const [c, n] = [by.get(call(x)), whole(call(x))];
+    c && !hot_of(x) && sites.get(c.fid) === 1 && !wide(c.def)
+      && n > 2 * HOT_COPY && 4 * n > 3 * whole(s.fid)
+      && !(c.spin && /\bf32_(?:unbox|rewrap)\(/.test(c.lines.join("\n")))
+      && most.set(s.fid, c.fid);
+  }));
+  const low = new Set(most.values());
+  for (const top of [...most.keys()].filter((k) => !low.has(k))) {
+    const run = [top];
+    for (let k; (k = most.get(run.at(-1)!)); run.push(k));
+    run.length > HOT_LINKS && run.slice(0, -1).forEach((k) => {
+      const s = by.get(k)!;
+      s.lines = s.lines.map((x) => call(x) === most.get(k)
+        ? x.replace("if (", "HOT if (") : x);
+    });
+  }
 }
 
 // A spin walking Strings by cursor. A String parameter qualifies when the
@@ -8017,7 +8098,11 @@ function over(d: Name, max: number): boolean {
 
 // Whether d takes over HOT_WIDE words: no HOT call copies it.
 function wide(d: Name): boolean {
-  return fun_of(d).lays.flatMap((l) => l.ks).length > HOT_WIDE;
+  return words_of(d) > HOT_WIDE;
+}
+
+function words_of(d: Name): number {
+  return fun_of(d).lays.flatMap((l) => l.ks).length;
 }
 
 // The defs a loop calls, their callees included ("" once built).
