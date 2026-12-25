@@ -199,7 +199,7 @@ Term audio_write_run(Env e, Term* f, IoWork* w) {
   Term    s   = f[1];
   while (term_aux(s) == CID(Con)) {
     Term fb[2];
-    spare_free(e, cls_fit(2), ctr_take(e, s, 2, fb));
+    spare_free(e, cls_fit(2), pk_take_any(e, s, fb));
     if (n < IO_RING * 2) {
       pcm[n] = f32_unbox(fb[0]);
     }
