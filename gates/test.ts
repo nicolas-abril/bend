@@ -13,9 +13,11 @@
 // the compiler refuses to print (a function, a Type, an erased or dependent
 // field) is checked and interpreted only; a foreign def with no twin for a
 // lane drops that lane; any other build failure fails its lanes. Meanwhile,
-// here, one process compares the comptime twins' C, then compiles four
-// state fixtures over and over (state_run).
+// here, one process compares the comptime twins' C, checks the C of the
+// tests with `#c` lines (c_lines_run), then compiles four state fixtures
+// over and over (state_run).
 
+import * as child from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -265,6 +267,49 @@ async function comptime_run(): Promise<Fail[]> {
   return [];
 }
 
+// A test's `#c+ TEXT` and `#c- TEXT` lines: its C holds TEXT, or does not
+// (a compiler choice its output cannot show, as a def's convention).
+async function c_lines_run(): Promise<Fail[]> {
+  const fails: Fail[] = [];
+  for (const dir of fs.readdirSync(TESTS)) {
+    const at = path.join(TESTS, dir);
+    if (!fs.statSync(at).isDirectory()) {
+      continue;
+    }
+    for (const file of fs.readdirSync(at).filter((f) => f.endsWith(".bend"))) {
+      const src = fs.readFileSync(path.join(at, file), "utf8");
+      const lines = [...src.matchAll(/^#c([+-]) (.*\S)\s*$/gm)];
+      if (lines.length === 0) {
+        continue;
+      }
+      const name = dir + "_" + path.basename(file, ".bend");
+      // as `bend t.bend -o t.c` emits it (Base and the prelude as main.ts
+      // loads them)
+      const out = path.join(fs.mkdtempSync("/tmp/bend-c-lines-"), "t.c");
+      const run = child.spawnSync("bun", [path.join(lib.ROOT, "bend2",
+        "main.ts"), path.join(at, file), "-o", out], { encoding: "utf8" });
+      const c = run.status === 0 && fs.existsSync(out)
+        ? fs.readFileSync(out, "utf8") : null;
+      fs.rmSync(path.dirname(out), { recursive: true, force: true });
+      if (c === null) {
+        fails.push({ name, probe: "C", want: "it emits C",
+          got: (run.stdout + run.stderr).trim().split("\n").slice(0, 3)
+            .join(" | ") });
+        continue;
+      }
+      for (const [, sign, text] of lines) {
+        const has = c.includes(text);
+        if (has !== (sign === "+")) {
+          fails.push({ name, probe: "C " + sign + " " + text,
+            want: sign === "+" ? "present" : "absent",
+            got: has ? "present" : "absent" });
+        }
+      }
+    }
+  }
+  return fails;
+}
+
 // After comparing the comptime twins, check the four state fixtures.
 // A process may compile many books (the bun loader, io_run), and none may
 // leave state for the next: #976 kept every book's probes, with the same
@@ -274,7 +319,7 @@ async function comptime_run(): Promise<Fail[]> {
 // at every step: C, C, JS, C, normalization, JS, C, the next fixture (+),
 // C, JS. It builds and runs nothing: the shards run these programs.
 async function state_run(): Promise<Fail[]> {
-  const fails = await comptime_run();
+  const fails = [...await comptime_run(), ...await c_lines_run()];
   const files = ["reg/borrow_loop", "run/harness_cache_compile",
     "run/harness_cache_purity", "run/harness_cache_stats"];
   const books: Bend.Book[][] = [];
