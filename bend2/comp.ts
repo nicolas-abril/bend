@@ -2788,9 +2788,8 @@ function c_header(segs: Seg[], clos: string[]): string {
 export function compile_book(book: Bend.Book): string {
   FL = file_new(main_pure(book), false);
   file_book(["main", ...RUNTIME_ADTS]);
-  const us = c_units();
-  const all = us.flatMap((u) => u.segs);
-  const clos = us.flatMap((u) => [...u.clos]);
+  const all = c_units().flatMap((u) => u.segs);
+  const clos = [...FL.units.values()].flatMap((u) => [...u.clos]);
   const edges = all.flatMap((s) => [...s.refs].map((r) => [s.fid, r]));
   const reach = (from: string[]) => graph_close(new Set(from), edges);
   const live = reach(["main", ...FL.fids].map(seg_fid));
@@ -2804,6 +2803,12 @@ export function compile_book(book: Bend.Book): string {
   const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
     spins.map((s) => s.head + ";").join("\n"),
     ...spins.map((s) => s.lines.join("\n"))].join("\n\n");
+  const reqs = [...FL.effs.values()].map(([m, src]) => c_ids(src, m)).join("");
+  // emitted C names no ids, so only the runtime is scanned
+  const raw = c_ids(runtime_c("\0", "\0", "\0", "\0")).split("\0");
+  // keep nothing memoized: clang may run next while this process waits
+  FL = file_new(book, false);
+  all.length = 0;
   const text = segs.map((seg) => {
     const out = [`  WL_CASE(${seg.fid})`, ...seg_text([...seg_take(seg),
       "WL_OPEN", ...seg.spin ? ["WL_SPIN", ...seg.lines, "WL_SPUN"]
@@ -2811,13 +2816,7 @@ export function compile_book(book: Bend.Book): string {
     return (dev.has(seg.fid) ? out : ["#if !DEVICE", ...out, "#endif"])
       .join("\n");
   }).join("\n\n");
-  const reqs = [...FL.effs.values()].map(([m, src]) => c_ids(src, m)).join("");
-  // emitted C names no ids, so only the runtime is scanned
-  const raw = c_ids(runtime_c("\0", "\0", "\0", "\0")).split("\0");
-  const c = String.raw({ raw }, tabs, img, text, reqs);
-  // keep nothing memoized: clang may run next while this process waits
-  FL = file_new(book, false);
-  return c;
+  return String.raw({ raw }, tabs, img, text, reqs);
 }
 
 // JS
