@@ -13362,6 +13362,9 @@ export function compile_book(book0: Bend.Book): string {
   const all0 = reach(roots);
   ix_most(all.filter((s) => all0.has(s.fid)));
   const live = reach(roots);
+  // all the C reads of a dead segment is its packed literals (pk_lits)
+  all.forEach((s) => live.has(s.fid)
+    || (s.lines = s.lines.flatMap((l) => l.match(/\bPKL_\d+\b/g) ?? [])));
   const wide = [...FL.bangs].some((k) => fun_of(k).live.some(([, , A]) =>
     ty_holds(A, { tags: "ADT Typ Qua Min Eql", not: true })));
   const dev0 = reach([...[...FL.bangs].map(seg_fid), ...wide ? clos : []]);
@@ -13422,6 +13425,17 @@ export function compile_book(book0: Bend.Book): string {
         - Number(unit.get(x) === unit.get(f))));
     }
   }
+  const reqs = [...FL.effs.values()].map(([m, src]) => c_ids(src, m)).join("");
+  // emitted C names no ids, so only the runtime is scanned
+  const raw = c_ids(runtime_c("\0", "\0", "\0", "\0")).split("\0");
+  // keep nothing memoized: clang may run next while this process waits; and
+  // the units (their emitters) and the facts go before the text is built
+  FL = file_new(book0, false);
+  MEMO_OPS.forEach((k) => delete OPERATIONS[k]);
+  MEMO_OPS.length = 0;
+  MEMO_C.length = 0;
+  [us, all, segs0].forEach((xs) => xs.length = 0);
+  unit.clear();
   const text = segs.map((seg) => {
     if (seg.pass) {
       return ["#if !DEVICE", `  WL_CASE(${seg.fid})`, `    ${seg.lines[0]}`,
@@ -13449,17 +13463,9 @@ static Term wl_hop(Env e, THR Wl* w) {
   err_post(e.mem, ERR_FIDS);
   return 0;
 }`);
-  const reqs = [...FL.effs.values()].map(([m, src]) => c_ids(src, m)).join("");
-  // emitted C names no ids, so only the runtime is scanned
-  const raw = c_ids(runtime_c("\0", "\0", "\0", "\0")).split("\0");
   const c = String.raw({ raw }, tabs, !parted ? img
     : [img, "#if DEVICE\n#define WL_HOP", ...hops, "#endif"].join("\n\n"), text,
   reqs);
-  // keep nothing memoized: clang may run next while this process waits
-  FL = file_new(book0, false);
-  MEMO_OPS.forEach((k) => delete OPERATIONS[k]);
-  MEMO_OPS.length = 0;
-  MEMO_C.length = 0;
   return c.replace(/\bFID_\w+/g, one);
 }
 
