@@ -1486,6 +1486,14 @@ function val_hold(sc: Scope, v: Val, k: string): Val {
     v.lay, v.rs);
 }
 
+// A borrowed parameter whose part a tail call hands on to another
+// parameter (fact hand): an owned copy of its def would give that part up
+// there, as the other def's own.
+function val_hand(v: Val, at: string): void {
+  v.rs.forEach((r) => r !== null && r !== at && r[0] !== "+"
+    && fact_add("hand", r));
+}
+
 function val_own(v: Val, at: string | null = null, held = false): string[] {
   v.rs.forEach((r, j) => {
     if (r !== null && at !== null) {
@@ -2040,10 +2048,13 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false,
       // after the call, a second walk. Lent sites keep the def borrowing,
       // so neither the def's convention nor this site's cost depends on
       // the def's other sites. One such parameter a site: a copy per
-      // parameter set would multiply.
+      // parameter set would multiply. Not where the def hands a part of it
+      // on to another def in a tail call (fact hand): the copy would give
+      // that def an owned box, and the own fact it takes there would make
+      // every other site of it keep what it lends.
       if (mine && !mine.some(Boolean) && brw[i] && dead && !twin && !fork
         && lays[i] === BOX && fact("walk", at) && !fact("stop", at)
-        && bd.val.ws.length > 0
+        && !fact("hand", at) && bd.val.ws.length > 0
         && val_owned(bd.val).length === bd.val.ws.length
         && (ty_adt(live[i]?.[2])?.k ?? "Array") !== "Array") {
         mine[i] = true;
@@ -2055,6 +2066,7 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false,
         FL.unit!.lent.add(at);
       } else {
         val_own(bd.val, at, !jump);
+        jump && val_hand(bd.val, at);
       }
       if (dead && !twin && val_owned(bd.val).length === 0) {
         sc.uses.delete(p);
@@ -2068,6 +2080,7 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false,
       val_own(v);
     } else if (!(vs[i] === null && v === b) && !ctr_packed(x)) {
       val_own(v, at);
+      jump && val_hand(v, at);
     }
     return v;
   });
