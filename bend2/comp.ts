@@ -2844,20 +2844,23 @@ export function compile_book(book: Bend.Book): string {
   const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
     spins.map((s) => s.head + ";").join("\n"),
     ...spins.map((s) => s.lines.join("\n"))].join("\n\n");
+  // the C names a fused segment by its copy, piece by piece (no second C)
+  const fid = (c: string) => c.replace(/\bFID_\w+/g, one);
   const text = segs.map((seg) => {
     const out = [`  WL_CASE(${seg.fid})`, ...seg_text([...seg_take(seg),
       "WL_OPEN", ...seg.spin ? ["WL_SPIN", ...seg.lines, "WL_SPUN"]
         : seg.lines], 2), "  }}"];
-    return (dev.has(seg.fid) ? out : ["#if !DEVICE", ...out, "#endif"])
-      .join("\n");
+    return fid((dev.has(seg.fid) ? out : ["#if !DEVICE", ...out, "#endif"])
+      .join("\n"));
   }).join("\n\n");
   const reqs = [...FL.effs.values()].map(([m, src]) => c_ids(src, m)).join("");
   // emitted C names no ids, so only the runtime is scanned
   const raw = c_ids(runtime_c("\0", "\0", "\0", "\0")).split("\0");
-  const c = String.raw({ raw }, tabs, img, text, reqs);
+  const c = String.raw({ raw: raw.map(fid) }, fid(tabs), fid(img), text,
+    fid(reqs));
   // keep nothing memoized: clang may run next while this process waits
   FL = file_new(book, false);
-  return c.replace(/\bFID_\w+/g, one);
+  return c;
 }
 
 // JS
