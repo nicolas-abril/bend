@@ -5,6 +5,8 @@
 # so each site still gets one: in a tail and in an operand (every odd s
 # adds 1 to br's answer). 2,000 steps; IO.now keeps the count out of
 # constant folding.
+# The output is the same where the copies are lost: then the C has br itself
+# as a segment (read where the gate knows #c lines).
 import Base
 
 def br(-A: Type, c: Bool, a: Unit -> A, b: Unit -> A) -> A:
@@ -511,3 +513,4 @@ def main() -> IO(Unit):
     IO.print(U32.show(go(2000n, (0 + z : U32), 1)))
 
 #|300819865
+#c- FID_br
