@@ -715,7 +715,6 @@ Every open fork PR in `opt/integration`, by area. Each is on `main`; PRs folded 
 - [bendlang/bend#2433](https://github.com/bendlang/bend/pull/2433) a word a match has decided is rebuilt as one literal, not as its 32 bits (upstream, open; checker). Eight 10-character keywords whose default returns the string: 1.09 GB of memory to 0.29, 1.31 s to 0.56.
 - [#70](https://github.com/nicolas-abril/bend/pull/70) lazy delta in conversion (checker).
 - [#5](https://github.com/nicolas-abril/bend/pull/5) a `+` binder reads its type's kind off the head (checker).
-- [#4](https://github.com/nicolas-abril/bend/pull/4) a fit compares datatype arguments by their variance, so `List<&2, A>` fits `List<&1, A>` (checker).
 
 ### Gates and tools
 - [#75](https://github.com/nicolas-abril/bend/pull/75) perf cells stop at 3 minutes, and a node without bun leaves the pool.
