@@ -11647,7 +11647,8 @@ function ctr_hole(sc: Scope, c: Spine, b: HTerm, p: Of<"Var">):
   const x = term_strip(b);
   if (FL.js || x.$ !== "Ctr" || c.b || grp_fresh(sc, c) || ret_at(c.k!) >= 0
     || rest_use([b], p) !== 1 || sc.seg.ret !== BOX
-    || fun_of(c.k!).ret !== BOX || sc.seg.lane) {
+    || fun_of(c.k!).ret !== BOX || sc.seg.lane
+    || ctr_flds(x).some(calls_far)) {
     return null;
   }
   // a call that takes what a call of this step gave, a call that may drop
@@ -11832,6 +11833,12 @@ function live_at(k: Name, i: number): number {
   return doms.filter(dom_live).length;
 }
 
+// Whether t has a call that is not flat: only a statement of its own can run
+// it, so what holds one is not built before another call.
+function calls_far(t: HTerm): boolean {
+  return term_any(t, far_call);
+}
+
 // A call whose result goes, once, where a def with a twin passes it through
 // runs after the twin fills the hole a Dst~put frame on top holds (else a
 // new one's) with the def's chain (tail recursion modulo the def's result).
@@ -11842,6 +11849,7 @@ function call_hole(sc: Scope, c: Spine, b: HTerm, p: Of<"Var">):
     && !grp_fresh(sc, c) && ret_at(c.k!) < 0 && !sc.seg.lane
     && sc.seg.ret === BOX && fun_of(c.k!).ret === BOX && !sc.seg.native
     && rest_use([b], p) === 1 && dst_ok(ck.k) && !bare_of(ck.k)
+    && !ck.args.some(calls_far)
     ? pass_of(ck.k) : null;
   const a = at && ck.all[at.i] && term_strip(ck.all[at.i]);
   return a?.$ === "Var" && probe_of(a) === p ? ck : null;
