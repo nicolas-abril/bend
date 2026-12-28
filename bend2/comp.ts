@@ -2941,7 +2941,9 @@ function leaf_defer(segs: Seg[], spins: Seg[], dev: Set<string>): void {
       const seg = seg_new("", h.ret, h.ks.map((kd, n) =>
         val_new([`_lp_${n}`], { ks: [kd], arms: null })));
       seg.fid = lf;
-      seg.lines = ["seq |= 1;", `WL_JMP(${h.fid});`];
+      // WL_OPEN declares a bank of its own, whose words start unset
+      seg.lines = ["seq |= 1;", ...h.params.map((_, n) => `r${n} = _lp_${n};`),
+        `WL_JMP(${h.fid});`];
       segs.push(seg);
       break;
     }
