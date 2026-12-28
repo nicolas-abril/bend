@@ -805,22 +805,46 @@ type Sx = { o: string; xs: Sx[]; key: string };
 const SX_OPS: Record<string, string> = Object.setPrototypeOf({
   "U32.add": "+", "U32.mul": "*", "U32.and": "&", "U32.or": "|",
   "U32.xor": "^", "U32.sub": "-", "U32.shrn": ">>", "U32.shln": "<<",
+  "U32.shr": ">>1", "U32.is_eq": "=", "U32.is_ne": "~",
 }, null);
 
 const MUL_HI = "((u64)(u32)(((u64)(u32)($0) * (u32)($1)) >> 32))";
 
 function sx(o: string, xs: Sx[]): Sx {
-  const ac = "+*&|^".includes(o);
+  const ac = "+*&|^=~".includes(o);
   const ys = !ac ? xs : xs.flatMap((x) => x.o === o ? x.xs : [x])
     .sort((p, q) => p.key < q.key ? -1 : p.key > q.key ? 1 : 0);
   return { o, xs: ys, key: o + "(" + ys.map((y) => y.key).join(",") + ")" };
 }
 
-function sx_of(t: HTerm, env: Map<number, Sx>, fuel: { n: number }): Sx | null {
+// The value of t applied to xs: calls of defs unfold, a match on a Bool is
+// its arm or a choice (?) of both, a Nat literal n is n<n>.
+function sx_of(t: HTerm, env: Map<number, Sx>, fuel: { n: number },
+  xs: (Sx | null)[] = []): Sx | null {
   const s = Bend.term_strip(t);
+  if (--fuel.n < 0) {
+    return null;
+  }
+  if (xs.length > 0) {
+    const [x, ...ys] = xs;
+    if (s.$ === "Lam") {
+      const o = term_open(s);
+      const to = new Map(env);
+      x ? to.set(o.ps[0].i, x) : to.delete(o.ps[0].i);
+      return sx_of(o.b, to, fuel, ys);
+    }
+    const f = s.$ === "Mat" && s.k === "True" ? Bend.term_strip(s.m) : null;
+    if (s.$ !== "Mat" || !x || f?.$ !== "Mat" || f.k !== "False") {
+      return null;
+    }
+    const [a, b] = [s.h, f.h].map((h, i) => x.o === (i ? "True" : "False")
+      ? x : sx_of(h, env, fuel, ys));
+    return !a || !b ? null : x.o === "True" ? a : x.o === "False" ? b
+      : sx("?", [x, a, b]);
+  }
   const u = Bend.u32_from_term(s);
-  if (--fuel.n < 0 || u !== null) {
-    return u === null ? null : sx("#" + u, []);
+  if (u !== null) {
+    return sx("#" + u, []);
   }
   if (s.$ === "Var") {
     return env.get(s.i) ?? null;
@@ -829,18 +853,30 @@ function sx_of(t: HTerm, env: Map<number, Sx>, fuel: { n: number }): Sx | null {
     const o = term_open(s);
     o.ps.forEach((p, j) => {
       const v = sx_of(s.v[j], env, fuel);
-      v && env.set(p.i, v);
+      v ? env.set(p.i, v) : env.delete(p.i);
     });
     return sx_of(o.b, env, fuel);
   }
+  if (s.$ === "Ctr" && (s.k === "True" || s.k === "False")) {
+    return sx(s.k, []);
+  }
+  const [b, n] = nat_peel(s);
+  if (b === null) {
+    return sx("n" + n, []);
+  }
   const m = s.$ === "App" ? term_spine(s) : null;
-  const op = m?.t.$ === "Ref" ? SX_OPS[m.t.k] : undefined;
-  if (!m || op === undefined || m.args.length !== 2) {
+  if (m?.t.$ !== "Ref" || m.t.b) {
     return null;
   }
-  const [b, n] = op.length === 2 ? nat_peel(m.args[1]) : [m.args[1], 0];
-  const xs = [m.args[0], ...b ? [b] : []].map((x) => sx_of(x, env, fuel));
-  return xs.every((x) => x !== null) ? sx(b ? op : op + n, xs as Sx[]) : null;
+  const op = SX_OPS[m.t.k];
+  const ys = m.all.map((x) => sx_of(x, env, fuel));
+  if (op === undefined) {
+    const h = intr_of(m.t.k) ? null : fun_of(m.t.k).h;
+    return h && sx_of(h, new Map(), fuel, ys);
+  }
+  const by = op.length === 2 ? ys.pop()?.o : "";
+  return by === undefined || by !== "" && !/^n\d+$/.test(by) ? null
+    : ys.every((y) => y !== null) ? sx(op + by.slice(1), ys as Sx[]) : null;
 }
 
 // The two spellings: the middle word apart (Hacker's Delight's mulhs, as
@@ -868,18 +904,10 @@ function idiom_of(k: Name): Intr | undefined {
   }
   FL.idioms.set(k, undefined);
   const f = fun_of(k);
-  const ps: number[] = [];
-  let b = f.h;
-  for (let s = b && term_strip(b); s?.$ === "Lam" && ps.length < 2;
-    s = term_strip(b!)) {
-    const o = term_open(s);
-    ps.push(o.ps[0].i);
-    b = o.b;
-  }
-  const w32 = f.n === 2 && f.live.length === 2 && ps.length === 2
+  const w32 = f.h && f.n === 2 && f.live.length === 2
     && [...f.lays, f.ret].every((l) => l.ks.join() === "w32");
-  const got = w32 ? sx_of(b!, new Map([[ps[0], sx("a", [])],
-    [ps[1], sx("b", [])]]), { n: 512 }) : null;
+  const got = w32 ? sx_of(f.h!, new Map(), { n: 512 },
+    [sx("a", []), sx("b", [])]) : null;
   const it = got && MUL_HI_KEYS.has(got.key) ? { C: MUL_HI } : undefined;
   FL.idioms.set(k, it);
   return it;
@@ -4813,19 +4841,6 @@ function drop_scan(t: HTerm, T: Name, f: (m: HTerm) => void): void {
   go(t, true);
 }
 
-// The text of a def's type and of its checked term, once a file.
-const DROP_TEXT = new WeakMap<Bend.Def, [string, string]>();
-
-function drop_text(d: Bend.Def): [string, string] {
-  const json = (x: unknown) => JSON.stringify(x, (j, v) => j === "s"
-    ? undefined : v);
-  return memo(DROP_TEXT, d, () => [json(Bend.term_lower(d.T)), json(d.e)]);
-}
-
-function drop_names(text: string, ks: Name[]): boolean {
-  return ks.some((k) => text.includes(`"k":"${k}"`));
-}
-
 function drop_try(T: Name, reach: Name[]): [Drop, Bend.Book] | null {
   const adt = FL.book.tlds[T];
   if (adt?.$ !== "ADT" || adt.b || adt.n !== 0 || adt.c.length !== 2
@@ -4846,24 +4861,10 @@ function drop_try(T: Name, reach: Name[]): [Drop, Bend.Book] | null {
     zs.push(Bend.Lit(k, 0));
   }
   const dr: Drop = { T, D: D.k, P: P.k, zs };
-  const book = { ...FL.book, tlds: Object.assign(Object.create(null),
-    FL.book.tlds, { [T]: { ...adt, c: [P] } }) };
-  let built = false;
-  for (const k of reach) {
-    const tld = FL.book.tlds[k];
-    if (tld?.$ !== "Def") {
-      continue;
-    }
-    const [tT, te] = drop_text(tld);
-    if (drop_names(tT, [T, D.k]) && (def_foreign(tld) || k === "main")
-      || drop_names(tT, [D.k])) {
-      return null;
-    }
-    if (!tld.e || !drop_names(te, [D.k])) {
-      continue;
-    }
-    let ok = tld.x === 0;
-    drop_scan(Bend.term_higher(tld.e), T, (m) => {
+  const defs = cut_defs(T, [D.k], reach);
+  let ok = defs !== null && defs.length > 0;
+  for (const k of defs ?? []) {
+    ok && drop_scan(Bend.term_higher((tld_of(k) as Bend.Def).e!), T, (m) => {
       const { arms } = mat_arms(m);
       const hd = arms.find(([c]) => c === D.k)?.[1];
       let hp = arms.find(([c]) => c === P.k)?.[1];
@@ -4873,62 +4874,9 @@ function drop_try(T: Name, reach: Name[]): [Drop, Bend.Book] | null {
       }
       ok &&= hd !== undefined && hp !== undefined && drop_same(hd, hp, dr);
     });
-    if (!ok) {
-      return null;
-    }
-    built = true;
-    // the def again without D, elaborated against the type alone
-    const def: Bend.Def = { ...tld,
-      v: Bend.term_higher(lits_open(drop_lt(lt_strip(tld.e), dr))) };
-    try {
-      book.tlds[k] = { ...def, v: null };
-      def.e = lits_rows(Bend.def_check(book, k, def));
-      book.tlds[k] = def;
-    } catch {
-      return null;
-    }
   }
-  return built ? [dr, book] : null;
-}
-
-function lt_strip(t: any): any {
-  if (t === null || typeof t !== "object") {
-    return t;
-  }
-  if (Array.isArray(t)) {
-    return t.map(lt_strip);
-  }
-  if (t.$ === "Ann") {
-    return lt_strip(t.x);
-  }
-  const o: any = {};
-  for (const k in t) {
-    if (k !== "s" && k !== "c") {
-      o[k] = lt_strip(t[k]);
-    }
-  }
-  return o;
-}
-
-// An unannotated term with D{} built as P{0, ..} and D's arms gone.
-function drop_lt(t: any, dr: Drop): any {
-  if (t === null || typeof t !== "object") {
-    return t;
-  }
-  if (Array.isArray(t)) {
-    return t.map((x) => drop_lt(x, dr));
-  }
-  if (t.$ === "Ctr" && t.k === dr.D) {
-    return Bend.Ctr(dr.P, dr.zs);
-  }
-  if (t.$ === "Mat" && t.k === dr.D) {
-    return drop_lt(t.m, dr);
-  }
-  const o: any = {};
-  for (const k in t) {
-    o[k] = drop_lt(t[k], dr);
-  }
-  return o;
+  const book = ok ? cut_book(T, [D.k], defs!, dr) : null;
+  return book && [dr, book];
 }
 
 // The defs main reaches, by the names their checked terms call.
@@ -5523,7 +5471,7 @@ function drop_book(roots: Name[]): void {
   DROPPED.add(FL);
   const reach = drop_reach(roots);
   const book = FL.book;
-  for (const T of Object.keys(FL.book.tlds)) {
+  for (const T in FL.book.tlds) {
     const got = drop_try(T, reach);
     if (got !== null) {
       FL.book = got[1];
@@ -6862,14 +6810,12 @@ function unbuilt_book(): void {
   if (!ks.every((k) => unbuilt_ids(tld_of(k), has))) {
     return;
   }
-  const self = (T: Name) => (tld_of(T) as Bend.ADT).c.some((c) =>
-    ctr_doms(c).some((F) => ty_holds(F, T)));
   let some = false;
   for (const T in FL.book.tlds) {
     const adt = FL.book.tlds[T];
     some ||= adt.$ === "ADT" && !adt.b && !OWNED.includes(T)
       && adt.c.some((c) => has.has(c.k)) && !adt.c.every((c) => has.has(c.k))
-      && self(T);
+      && adt_self(T);
   }
   if (!some) {
     return;
@@ -6907,78 +6853,116 @@ function unbuilt_book(): void {
       return;
     }
   }
-  const names = (text: Set<Name>, ks: Name[]) => ks.some((k) => text.has(k));
-  let texts: Map<Name, [Set<Name>, Set<Name>]> | null = null;
   for (const T in FL.book.tlds) {
     const adt = FL.book.tlds[T];
     if (adt.$ !== "ADT" || adt.b || OWNED.includes(T)) {
       continue;
     }
     const dead = adt.c.filter((c) => !built.has(c.k)).map((c) => c.k);
-    if (dead.length === 0 || dead.length === adt.c.length || !self(T)) {
+    if (dead.length === 0 || dead.length === adt.c.length || !adt_self(T)) {
       continue;
     }
-    texts ??= new Map([...reach].map((k) => [k, [lt_ks(Bend.term_lower(
-      tld_of(k).T)), lt_ks((tld_of(k) as Bend.Def).e ?? null)]]));
-    if ([...texts].some(([k, [tT]]) => names(tT, dead) || (names(tT, [T])
-      && (k === "main" || def_foreign(tld_of(k)))))) {
-      continue;
-    }
-    // over the book's own (a book may inherit its defs: lits_book, io_base)
-    const old = FL.book;
-    const ctrs = Object.create(null);
-    for (const k in old.ctrs) {
-      if (!dead.includes(k)) {
-        ctrs[k] = old.ctrs[k];
-      }
-    }
-    const tlds = Object.create(old.tlds);
-    tlds[T] = { ...adt, c: adt.c.filter((c) => built.has(c.k)) };
-    const book = { ...old, ctrs, tlds };
-    FL.book = book;
-    FL.hold.clear();
-    let ok = !self(T);
-    for (const [k, [, te]] of texts) {
-      const tld = old.tlds[k] as Bend.Def;
-      if (!ok || !tld.e || !names(te, dead)) {
-        continue;
-      }
-      const def: Bend.Def = { ...tld,
-        v: Bend.term_higher(lits_open(lt_unarm(tld.e, dead))) };
-      try {
-        ok &&= tld.x === 0;
-        book.tlds[k] = { ...def, v: null };
-        def.e = lits_rows(Bend.def_check(book, k, def));
-        book.tlds[k] = def;
-      } catch {
-        ok = false;
-      }
-    }
-    if (!ok) {
-      FL.book = old;
-    }
+    const defs = cut_defs(T, dead, [...reach]);
+    FL.book = defs && cut_book(T, dead, defs, null) || FL.book;
     FL.hold.clear();
   }
 }
 
-// An unannotated lowered term without the arms of the constructors ks.
-function lt_unarm(t: any, ks: Name[]): any {
+// Cut
+// ===
+
+// Constructors ks of T go from the book: those nothing builds (unbuilt_book),
+// or a default that acts as another constructor at zeros (drop_book).
+
+const CUT_KS = new WeakMap<Bend.Def, [Set<Name>, Set<Name>]>();
+
+// The defs among reach that name one, or null if a type does, or if main's
+// type or a foreign def's names T (the printer or C would see it).
+function cut_defs(T: Name, ks: Name[], reach: Name[]): Name[] | null {
+  const out: Name[] = [];
+  for (const k of reach) {
+    const tld = tld_of(k);
+    if (tld?.$ !== "Def") {
+      continue;
+    }
+    const [tT, te] = memo(CUT_KS, tld, () => [lt_ks(Bend.term_lower(tld.T)),
+      lt_ks(tld.e ?? null)]);
+    if (ks.some((c) => tT.has(c))
+      || tT.has(T) && (k === "main" || def_foreign(tld))) {
+      return null;
+    }
+    ks.some((c) => te.has(c)) && out.push(k);
+  }
+  return out;
+}
+
+// The book without them: each def of defs written again without their arms
+// (a default built as dr says) and elaborated; null if one is refused, or
+// if T holds itself still, where it was cut to be a record.
+function cut_book(T: Name, ks: Name[], defs: Name[],
+  dr: Drop | null): Bend.Book | null {
+  // over the book's own (a book may inherit its defs: lits_book, io_base)
+  const old = FL.book;
+  const adt = old.tlds[T] as Bend.ADT;
+  const book = { ...old, ctrs: Object.create(null),
+    tlds: Object.create(old.tlds) };
+  for (const k in old.ctrs) {
+    if (!ks.includes(k)) {
+      book.ctrs[k] = old.ctrs[k];
+    }
+  }
+  book.tlds[T] = { ...adt, c: adt.c.filter((c) => !ks.includes(c.k)) };
+  FL.book = book;
+  FL.hold.clear();
+  const ok = !adt_self(T) && defs.every((k) => {
+    const tld = old.tlds[k] as Bend.Def;
+    return tld.x === 0 && def_again(book, k, { ...tld, v:
+      Bend.term_higher(lits_open(lt_unarm(tld.e, ks, dr))) });
+  });
+  FL.book = old;
+  return ok ? book : null;
+}
+
+function adt_self(T: Name): boolean {
+  return (tld_of(T) as Bend.ADT).c.some((c) =>
+    ctr_doms(c).some((F) => ty_holds(F, T)));
+}
+
+// def elaborated as k in book, and whether bend.ts took it
+function def_again(book: Bend.Book, k: Name, def: Bend.Def): boolean {
+  try {
+    book.tlds[k] = { ...def, v: null };
+    def.e = lits_rows(Bend.def_check(book, k, def));
+    book.tlds[k] = def;
+    return true;
+  } catch {
+    delete book.tlds[k];
+    return false;
+  }
+}
+
+// An unannotated lowered term without the arms of the constructors ks, one
+// built as dr's P{0, ..}.
+function lt_unarm(t: any, ks: Name[], dr: Drop | null): any {
   if (t === null || typeof t !== "object") {
     return t;
   }
   if (Array.isArray(t)) {
-    return t.map((x) => lt_unarm(x, ks));
+    return t.map((x) => lt_unarm(x, ks, dr));
   }
   if (t.$ === "Ann") {
-    return lt_unarm(t.x, ks);
+    return lt_unarm(t.x, ks, dr);
+  }
+  if (dr && t.$ === "Ctr" && t.k === dr.D) {
+    return Bend.Ctr(dr.P, dr.zs);
   }
   if (t.$ === "Mat" && ks.includes(t.k)) {
-    return lt_unarm(t.m, ks);
+    return lt_unarm(t.m, ks, dr);
   }
   const o: any = {};
   for (const k in t) {
     if (k !== "s" && k !== "c") {
-      o[k] = lt_unarm(t[k], ks);
+      o[k] = lt_unarm(t[k], ks, dr);
     }
   }
   return o;
@@ -7093,12 +7077,7 @@ function inst_book(roots: Name[]): void {
       const def: Bend.Def = { ...tld, n: tld.n - xs.length, T,
         v: as.reduce((v, a) => Bend.term_apply(v, a),
           Bend.term_higher(lits_open(lt_bare(tld.e)))) };
-      try {
-        tlds[k2] = { ...def, v: null };
-        def.e = lits_rows(Bend.def_check(FL.book, k2, def));
-        tlds[k2] = def;
-      } catch {
-        delete tlds[k2];
+      if (!def_again(FL.book, k2, def)) {
         return null;
       }
       todo.push(k2);
@@ -7638,111 +7617,23 @@ function emit_put(sc: Scope, dst: Val | null, v: Val): void {
 // is then one instruction (crc_call), and r(32n, r(32n, x) ^ y) one over
 // both words; elsewhere a slicing table does the steps.
 
-type CrcV = { o: string; v?: number; xs?: CrcV[] };
-
-const CRC_POLYS = [0xedb88320, 0x82f63b78];
-
-const CRC_OPS = new Set(["U32.xor", "U32.and", "U32.sub", "U32.shrn",
-  "U32.shr", "U32.is_eq", "U32.is_ne"]);
+// The spellings of a step of c by each polynomial.
+const CRC_KEYS = (() => {
+  const n = (k: number) => sx("#" + k, []);
+  const c = sx("c", []);
+  const [half, low] = [sx(">>1", [c]), sx("&", [c, n(1)])];
+  return new Map([0xedb88320, 0x82f63b78].flatMap((p) => {
+    const on = sx("^", [half, n(p)]);
+    return [sx("^", [half, sx("&", [sx("-", [n(0), low]), n(p)])]),
+      sx("?", [sx("=", [low, n(1)]), on, half]),
+      sx("?", [sx("~", [low, n(0)]), on, half]),
+      sx("?", [sx("=", [low, n(0)]), half, on]),
+      sx("?", [sx("~", [low, n(1)]), half, on])].map((x): [string, number] =>
+      [x.key, p]);
+  }));
+})();
 
 const CRC_DEFS = new WeakMap<HTerm, number | null>();
-
-// t applied to xs, as a tree of CRC_OPS over the register r, literals and
-// selections on a Bool (a match on a Bool it cannot pick), or null
-function crc_norm(t: HTerm, xs: HTerm[], r: Of<"Var">, fuel: number):
-  CrcV | null {
-  if (fuel <= 0) {
-    return null;
-  }
-  const s = Bend.term_strip(t);
-  if (s.$ === "Lam") {
-    return xs.length === 0 ? null
-      : crc_norm(s.f(xs[0]), xs.slice(1), r, fuel - 1);
-  }
-  if (s.$ === "Mat") {
-    if (xs.length === 0 || s.k !== "True") {
-      return null;
-    }
-    const f = Bend.term_strip(s.m);
-    if (f.$ !== "Mat" || f.k !== "False"
-      || Bend.term_strip(f.m).$ !== "Efq") {
-      return null;
-    }
-    const c = crc_norm(xs[0], [], r, fuel - 1);
-    const a = crc_norm(s.h, xs.slice(1), r, fuel - 1);
-    const b = crc_norm(f.h, xs.slice(1), r, fuel - 1);
-    return c === null || a === null || b === null ? null
-      : c.o === "True" ? a : c.o === "False" ? b : { o: "sel", xs: [c, a, b] };
-  }
-  if (xs.length > 0) {
-    return null;
-  }
-  if (s.$ === "Var") {
-    return s.i === r.i && s.k === r.k ? { o: "r" } : null;
-  }
-  if (s.$ === "Ctr" && s.x.length === 0 && (s.k === "True" || s.k === "False")) {
-    return { o: s.k };
-  }
-  const u = Bend.u32_from_term(s);
-  if (u !== null) {
-    return { o: "u32", v: u };
-  }
-  const [rest, n] = nat_peel(s);
-  if (rest === null) {
-    return { o: "nat", v: n };
-  }
-  if (s.$ !== "App") {
-    return null;
-  }
-  const m = term_spine(s);
-  if (m.t.$ !== "Ref" || m.t.b) {
-    return null;
-  }
-  if (CRC_OPS.has(m.t.k) && intr_of(m.t.k)) {
-    const as = m.all.map((a) => crc_norm(a, [], r, fuel - 1));
-    return as.some((a) => a === null) ? null : { o: m.t.k, xs: as as CrcV[] };
-  }
-  const h = intr_of(m.t.k) ? null : fun_of(m.t.k).h;
-  return h === null ? null : crc_norm(h, m.all, r, fuel - 1);
-}
-
-// the polynomial v steps the register by, if it is one bit step
-function crc_step(v: CrcV): number | null {
-  const is = (x: CrcV, o: string, ...ys: ((y: CrcV) => boolean)[]) =>
-    x.o === o && x.xs!.length === ys.length && ys.every((p, i) => p(x.xs![i]));
-  const both = (x: CrcV, o: string, p: (y: CrcV) => boolean,
-    q: (y: CrcV) => boolean) => is(x, o, p, q) || is(x, o, q, p);
-  const lit = (n: number) => (x: CrcV) => x.o === "u32" && x.v === n;
-  const reg = (x: CrcV) => x.o === "r";
-  const half = (x: CrcV) => is(x, "U32.shrn", reg,
-    (y) => y.o === "nat" && y.v === 1) || is(x, "U32.shr", reg);
-  const low = (x: CrcV) => both(x, "U32.and", reg, lit(1));
-  const poly = (x: CrcV) => x.o === "u32" && CRC_POLYS.includes(x.v!);
-  const xs = v.xs ?? [];
-  // c >> 1 ^ (0 - (c & 1)) & P
-  for (const [a, b] of v.o === "U32.xor" ? [xs, [...xs].reverse()] : []) {
-    if (!half(a) || b.o !== "U32.and") {
-      continue;
-    }
-    for (const [m, p] of [b.xs!, [...b.xs!].reverse()]) {
-      if (poly(p) && is(m, "U32.sub", lit(0), low)) {
-        return p.v!;
-      }
-    }
-  }
-  // match c & 1 == 1 (or != 0, or == 0 with the arms swapped)
-  if (v.o === "sel") {
-    const [c, a, b] = xs;
-    const [t, f] = both(c, "U32.is_eq", low, lit(1))
-      || both(c, "U32.is_ne", low, lit(0)) ? [a, b]
-      : both(c, "U32.is_eq", low, lit(0)) ? [b, a] : [null, null];
-    const p = t?.xs?.find(poly);
-    if (t && f && p && both(t, "U32.xor", half, poly) && half(f)) {
-      return p.v!;
-    }
-  }
-  return null;
-}
 
 function crc_def(k: Name): number | null {
   const h = fun_of(k).h;
@@ -7783,8 +7674,8 @@ function crc_def(k: Name): number | null {
       || !same(m.all[0], pred.ps[0])) {
       return null;
     }
-    const v = crc_norm(m.all[1], [], r, 64);
-    return v === null ? null : crc_step(v);
+    return CRC_KEYS.get(sx_of(m.all[1], new Map([[r.i, sx("c", [])]]),
+      { n: 64 })?.key ?? "") ?? null;
   })();
   CRC_DEFS.set(h, got);
   return got;
@@ -12797,40 +12688,6 @@ function c_header(segs: Seg[], clos: string[]): string {
     `CONSTV u64 TAB_${i}[] = { ${r} };`)].join("\n\n");
 }
 
-// Continuations alike but for their locals' names and their own id (WL_SEQ
-// names it) are one segment: a return through one target predicts.
-// A segment's code with its locals renumbered, kept across rounds until a
-// round renames an id in its lines.
-function segs_fuse(segs: Seg[], dev: Set<string>,
-  keys = new Map<Seg, string>()): Seg[] {
-  const seen = new Map<string, string>();
-  const dup = new Map<string, string>();
-  const to = (w: string) => dup.get(w) ?? w;
-  for (const s of segs.filter((s) => s.frame !== null)) {
-    dup.set(s.fid, memo(seen, memo(keys, s, () => {
-      const ids = new Map<string, number>();
-      return [...seg_take(s), s.spin, ...s.lines].join("\n")
-        .replace(/\b(_\w*_\d+|FID_\w+)\b/g, (m) => m === s.fid ? ""
-          : m[0] === "F" ? m : "_" + memo(ids, m, () => ids.size));
-    }), () => s.fid));
-    if (dev.has(s.fid)) {
-      dev.add(to(s.fid));
-    }
-  }
-  const out = segs.filter((s) => to(s.fid) === s.fid);
-  for (const s of out) {
-    let moved = false;
-    s.lines = s.lines.map((l) => {
-      const r = l.includes("FID_") ? l.replace(/\bFID_\w+/g, to) : l;
-      moved ||= r !== l;
-      return r;
-    });
-    moved && keys.delete(s);
-    s.refs = new Set([...s.refs].map(to));
-  }
-  return out.length < segs.length ? segs_fuse(out, dev, keys) : out;
-}
-
 // A grow runs what precedes a fork on few threads; where a def that forks
 // lazily reaches its leaf, an outer spin (one only segments call) whose step
 // runs a loop, a grow thread would run the whole leaf while the other
@@ -13385,8 +13242,7 @@ export function compile_book(book0: Bend.Book): string {
   const wide = [...FL.bangs].some((k) => fun_of(k).live.some(([, , A]) =>
     ty_holds(A, { tags: "ADT Typ Qua Min Eql", not: true })));
   const dev0 = reach([...[...FL.bangs].map(seg_fid), ...wide ? clos : []]);
-  const segs0 = segs_fuse(all.filter((s) => !s.native && live.has(s.fid)),
-    dev0);
+  const segs0 = all.filter((s) => !s.native && live.has(s.fid));
   const spins = all.filter((s) => s.native && live.has(s.fid));
   leaf_defer(segs0, spins, dev0);
   lane_check(spins);
