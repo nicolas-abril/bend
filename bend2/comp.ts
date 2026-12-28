@@ -2449,6 +2449,9 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
       const a = kept === undefined ? null : term_strip(ck.xs[kept]);
       if (a && !(a.$ === "Var"
         && sc.uses.get(probe_of(a))?.val.rs[0] === KEPT)) {
+        // the owning loop would enter this copy again where it is shared, a
+        // frame at each: a loop whose turn owns that box has no such copy
+        fact_add("made", arg_key(ck.k, kept!));
         return emit_put(sc, dst, emit_spin(sc, ck));
       }
       const once = FL.sites.get(ck.k) === 1 && !ck.b && !def_foreign(ck.tld)
@@ -2615,6 +2618,7 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
   const pi = fun_of(d).lays.findIndex((l) => (n += l.ks.length) > wi);
   if (rows === null && adt.k !== "Array" && sc.seg.native
     && sc.seg.kept === undefined && u.rs[0] === null && wi >= 0
+    && !fact("made", arg_key(d, pi))
     && fun_of(d).lays[pi] === BOX && seg_pure(sc.seg)
     && mat_ctrs(x, adt).some(([c]) => fact("ctr", c))
     && term_any(fun_of(d).h!, (s, tail) => tail && term_spine(s).k === d)) {
