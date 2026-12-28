@@ -1888,214 +1888,6 @@ function main_pure(book: Bend.Book, whole = false): Bend.Book {
   return b;
 }
 
-// Unbuilt
-// =======
-
-// A constructor that no def main reaches builds (in Bend or in a foreign
-// def's C) is never a value, so a datatype that enters itself only through
-// such constructors (Box{v: T} beside a BoxRec{b: Box<T>} nothing builds)
-// is a plain record, laid out flat. Each such type loses them, and each
-// reached def that matches one is written again without its arm and
-// elaborated by bend.ts' def_check against the type; if one is refused, the
-// type stays. The runtime's types (OWNED), a type a foreign def's or main's
-// type names, and one with a dropped constructor a def's type names, stay.
-// C only.
-
-// The defs the roots reach by the names their checked terms call, the
-// constructors those terms build, and their calls of generic defs
-// (inst_lead), each with the def it is in. One walk a book: the passes ask
-// in turn.
-type Reach = { ks: Name[]; built: Set<Name>; gens: [Name, any][] };
-
-const REACH = new WeakMap<Bend.Book, Map<string, Reach>>();
-
-function book_reach(roots: Name[]): Reach {
-  return memo(memo(REACH, FL.book, () => new Map()), roots.join(), () => {
-    const seen = new Set<Name>();
-    const built = new Set<Name>();
-    const gens: [Name, any][] = [];
-    let at = "";
-    const leads = new Map<Name, number>();
-    const todo = [...roots];
-    const scan = (x: any): void => {
-      if (x === null || typeof x !== "object") {
-        return;
-      }
-      if (Array.isArray(x)) {
-        return x.forEach(scan);
-      }
-      if (x.$ === "Ref") {
-        seen.has(x.k) || todo.push(x.k);
-      } else if (x.$ === "Ctr") {
-        built.add(x.k);
-      } else if (x.$ === "App") {
-        let h = x;
-        for (; h.$ === "App" || h.$ === "Ann"; h = h.$ === "App" ? h.f : h.x);
-        h.$ === "Ref" && memo(leads, h.k, () => inst_lead(h.k)) > 0
-          && gens.push([at, x]);
-      }
-      // a variable's v is its type; a let's v are its values
-      for (const k in x) {
-        if (k !== "s" && k !== "T" && k !== "c"
-          && (k !== "v" || x.$ === "Let")) {
-          scan(x[k]);
-        }
-      }
-    };
-    while (todo.length > 0) {
-      const k = todo.pop()!;
-      if (!seen.has(k)) {
-        seen.add(k);
-        const tld = FL.book.tlds[at = k];
-        scan(tld?.$ === "Def" ? tld.e : null);
-      }
-    }
-    return { ks: [...seen], built, gens };
-  });
-}
-
-// Adds the constructors a foreign def's C builds, or answers false: no C.
-function unbuilt_ids(tld: Bend.TLD | undefined, built: Set<Name>): boolean {
-  if (def_foreign(tld)) {
-    const path = tld.i.find((x) => x.endsWith(".c"));
-    if (path === undefined) {
-      return false;
-    }
-    c_ids(fs.readFileSync(fs.realpathSync(path), "utf8"), tld.m ?? "",
-      (p, q) => p === "CID" && built.add(q));
-  }
-  return true;
-}
-
-function unbuilt_book(): void {
-  // most programs build all or none of each such type: they stop here
-  const { ks, built: made } = book_reach(["main", ...RUNTIME_ADTS]);
-  const has = new Set(made);
-  if (!ks.every((k) => unbuilt_ids(tld_of(k), has))) {
-    return;
-  }
-  const self = (T: Name) => (tld_of(T) as Bend.ADT).c.some((c) =>
-    ctr_doms(c).some((F) => ty_holds(F, T)));
-  let some = false;
-  for (const T in FL.book.tlds) {
-    const adt = FL.book.tlds[T];
-    some ||= adt.$ === "ADT" && !adt.b && !OWNED.includes(T)
-      && adt.c.some((c) => has.has(c.k)) && !adt.c.every((c) => has.has(c.k))
-      && self(T);
-  }
-  if (!some) {
-    return;
-  }
-  const reach = new Set<Name>();
-  const built = new Set<Name>();
-  const todo: Name[] = ["main"];
-  const scan = (x: unknown, seen: Set<unknown>): void => {
-    if (x === null || typeof x !== "object" || seen.has(x)) {
-      return;
-    }
-    seen.add(x);
-    const t = x as { $?: string; k?: Name };
-    if (t.$ === "Ref" && !reach.has(t.k!)) {
-      todo.push(t.k!);
-    } else if (t.$ === "Ctr") {
-      built.add(t.k!);
-    }
-    for (const k of Object.keys(x)) {
-      if (k !== "s") {
-        scan((x as Record<string, unknown>)[k], seen);
-      }
-    }
-  };
-  while (todo.length > 0) {
-    const k = todo.pop()!;
-    const tld = tld_of(k);
-    if (reach.has(k) || tld?.$ !== "Def") {
-      continue;
-    }
-    reach.add(k);
-    scan(Bend.term_lower(tld.T), new Set());
-    scan(tld.e ?? null, new Set());
-    if (!unbuilt_ids(tld, built)) {
-      return;
-    }
-  }
-  const names = (text: Set<Name>, ks: Name[]) => ks.some((k) => text.has(k));
-  let texts: Map<Name, [Set<Name>, Set<Name>]> | null = null;
-  for (const T in FL.book.tlds) {
-    const adt = FL.book.tlds[T];
-    if (adt.$ !== "ADT" || adt.b || OWNED.includes(T)) {
-      continue;
-    }
-    const dead = adt.c.filter((c) => !built.has(c.k)).map((c) => c.k);
-    if (dead.length === 0 || dead.length === adt.c.length || !self(T)) {
-      continue;
-    }
-    texts ??= new Map([...reach].map((k) => [k, [lt_ks(Bend.term_lower(
-      tld_of(k).T)), lt_ks((tld_of(k) as Bend.Def).e ?? null)]]));
-    if ([...texts].some(([k, [tT]]) => names(tT, dead) || (names(tT, [T])
-      && (k === "main" || def_foreign(tld_of(k)))))) {
-      continue;
-    }
-    // over the book's own (a book may inherit its defs: lits_book, io_base)
-    const old = FL.book;
-    const ctrs = Object.create(null);
-    for (const k in old.ctrs) {
-      if (!dead.includes(k)) {
-        ctrs[k] = old.ctrs[k];
-      }
-    }
-    const tlds = Object.create(old.tlds);
-    tlds[T] = { ...adt, c: adt.c.filter((c) => built.has(c.k)) };
-    const book = { ...old, ctrs, tlds };
-    FL.book = book;
-    FL.hold.clear();
-    let ok = !self(T);
-    for (const [k, [, te]] of texts) {
-      const tld = old.tlds[k] as Bend.Def;
-      if (!ok || !tld.e || !names(te, dead)) {
-        continue;
-      }
-      const def: Bend.Def = { ...tld,
-        v: Bend.term_higher(lt_unarm(tld.e, dead)) };
-      try {
-        ok &&= tld.x === 0;
-        book.tlds[k] = { ...def, v: null };
-        def.e = Bend.def_check(book, k, def);
-        book.tlds[k] = def;
-      } catch {
-        ok = false;
-      }
-    }
-    if (!ok) {
-      FL.book = old;
-    }
-    FL.hold.clear();
-  }
-}
-
-// An unannotated lowered term without the arms of the constructors ks.
-function lt_unarm(t: any, ks: Name[]): any {
-  if (t === null || typeof t !== "object") {
-    return t;
-  }
-  if (Array.isArray(t)) {
-    return t.map((x) => lt_unarm(x, ks));
-  }
-  if (t.$ === "Ann") {
-    return lt_unarm(t.x, ks);
-  }
-  if (t.$ === "Mat" && ks.includes(t.k)) {
-    return lt_unarm(t.m, ks);
-  }
-  const o: any = {};
-  for (const k in t) {
-    if (k !== "s" && k !== "c") {
-      o[k] = lt_unarm(t[k], ks);
-    }
-  }
-  return o;
-}
-
 // Inst
 // ====
 
@@ -2120,6 +1912,47 @@ function inst_lead(k: Name): number {
   // only among its own params: an eta-short def's type binds more
   const doms = tele_unbind(tld.T).doms.slice(0, tld.n);
   return Math.max(doms.findIndex(dom_live), 0);
+}
+
+// The calls of generic defs (inst_lead) in the defs the roots reach by the
+// names their checked terms call, each with the def it is in.
+function inst_calls(roots: Name[]): [Name, any][] {
+  const seen = new Set<Name>();
+  const gens: [Name, any][] = [];
+  let at = "";
+  const leads = new Map<Name, number>();
+  const todo = [...roots];
+  const scan = (x: any): void => {
+    if (x === null || typeof x !== "object") {
+      return;
+    }
+    if (Array.isArray(x)) {
+      return x.forEach(scan);
+    }
+    if (x.$ === "Ref") {
+      seen.has(x.k) || todo.push(x.k);
+    } else if (x.$ === "App") {
+      let h = x;
+      for (; h.$ === "App" || h.$ === "Ann"; h = h.$ === "App" ? h.f : h.x);
+      h.$ === "Ref" && memo(leads, h.k, () => inst_lead(h.k)) > 0
+        && gens.push([at, x]);
+    }
+    // a variable's v is its type; a let's v are its values
+    for (const k in x) {
+      if (k !== "s" && k !== "T" && k !== "c" && (k !== "v" || x.$ === "Let")) {
+        scan(x[k]);
+      }
+    }
+  };
+  while (todo.length > 0) {
+    const k = todo.pop()!;
+    if (!seen.has(k)) {
+      seen.add(k);
+      const tld = FL.book.tlds[at = k];
+      scan(tld?.$ === "Def" ? tld.e : null);
+    }
+  }
+  return gens;
 }
 
 function inst_book(roots: Name[]): void {
@@ -2164,7 +1997,7 @@ function inst_book(roots: Name[]): void {
   const leads = new Map<Name, number>();
   const lead = (k: Name) => memo(leads, k, () => inst_lead(k));
   const on = new Set<Name>();
-  for (const [d, t] of book_reach(roots).gens) {
+  for (const [d, t] of inst_calls(roots)) {
     const [h, as] = call(t)!;
     const xs = as.slice(0, lead(h.k));
     if (xs.length === lead(h.k) && xs.every((x) => term_shut(x))
@@ -2292,32 +2125,6 @@ function lt_bare(t: any): any {
     }
   }
   return o;
-}
-
-// The names a lowered term's text (lt_text) spells as a "k": every string
-// field k, at any depth, past the spans. A node met again adds nothing.
-function lt_ks(t: unknown): Set<Name> {
-  const ks = new Set<Name>();
-  const seen = new Set<object>();
-  const go = (x: any): void => {
-    if (x === null || typeof x !== "object" || seen.has(x)) {
-      return;
-    }
-    seen.add(x);
-    if (Array.isArray(x)) {
-      x.forEach(go);
-      return;
-    }
-    for (const j of Object.keys(x)) {
-      if (j === "k" && typeof x[j] === "string") {
-        ks.add(x[j]);
-      } else if (j !== "s") {
-        go(x[j]);
-      }
-    }
-  };
-  go(t);
-  return ks;
 }
 
 function lt_text(t: unknown): string {
@@ -3251,10 +3058,9 @@ function c_header(segs: Seg[], clos: string[]): string {
 
 export function compile_book(book: Bend.Book): string {
   FL = file_new(main_pure(book), false);
-  unbuilt_book();
-  // what checking and unbuilt_book's rechecks left is garbage now, and old:
-  // under a small heap (BUN_JSC_forceRAMSize) it would hold the heap near
-  // its limit, so every young collection of the passes would come early
+  // what checking left is garbage now, and old: under a small heap
+  // (BUN_JSC_forceRAMSize) it would hold the heap near its limit, so every
+  // young collection of the passes would come early
   gc_full();
   inst_book(["main", ...RUNTIME_ADTS]);
   file_book(["main", ...RUNTIME_ADTS]);
