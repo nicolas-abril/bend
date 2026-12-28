@@ -4841,19 +4841,6 @@ function drop_scan(t: HTerm, T: Name, f: (m: HTerm) => void): void {
   go(t, true);
 }
 
-// The text of a def's type and of its checked term, once a file.
-const DROP_TEXT = new WeakMap<Bend.Def, [string, string]>();
-
-function drop_text(d: Bend.Def): [string, string] {
-  const json = (x: unknown) => JSON.stringify(x, (j, v) => j === "s"
-    ? undefined : v);
-  return memo(DROP_TEXT, d, () => [json(Bend.term_lower(d.T)), json(d.e)]);
-}
-
-function drop_names(text: string, ks: Name[]): boolean {
-  return ks.some((k) => text.includes(`"k":"${k}"`));
-}
-
 function drop_try(T: Name, reach: Name[]): [Drop, Bend.Book] | null {
   const adt = FL.book.tlds[T];
   if (adt?.$ !== "ADT" || adt.b || adt.n !== 0 || adt.c.length !== 2
@@ -4874,24 +4861,10 @@ function drop_try(T: Name, reach: Name[]): [Drop, Bend.Book] | null {
     zs.push(Bend.Lit(k, 0));
   }
   const dr: Drop = { T, D: D.k, P: P.k, zs };
-  const book = { ...FL.book, tlds: Object.assign(Object.create(null),
-    FL.book.tlds, { [T]: { ...adt, c: [P] } }) };
-  let built = false;
-  for (const k of reach) {
-    const tld = FL.book.tlds[k];
-    if (tld?.$ !== "Def") {
-      continue;
-    }
-    const [tT, te] = drop_text(tld);
-    if (drop_names(tT, [T, D.k]) && (def_foreign(tld) || k === "main")
-      || drop_names(tT, [D.k])) {
-      return null;
-    }
-    if (!tld.e || !drop_names(te, [D.k])) {
-      continue;
-    }
-    let ok = tld.x === 0;
-    drop_scan(Bend.term_higher(tld.e), T, (m) => {
+  const defs = cut_defs(T, [D.k], reach);
+  let ok = defs !== null && defs.length > 0;
+  for (const k of defs ?? []) {
+    ok && drop_scan(Bend.term_higher((tld_of(k) as Bend.Def).e!), T, (m) => {
       const { arms } = mat_arms(m);
       const hd = arms.find(([c]) => c === D.k)?.[1];
       let hp = arms.find(([c]) => c === P.k)?.[1];
@@ -4901,62 +4874,9 @@ function drop_try(T: Name, reach: Name[]): [Drop, Bend.Book] | null {
       }
       ok &&= hd !== undefined && hp !== undefined && drop_same(hd, hp, dr);
     });
-    if (!ok) {
-      return null;
-    }
-    built = true;
-    // the def again without D, elaborated against the type alone
-    const def: Bend.Def = { ...tld,
-      v: Bend.term_higher(lits_open(drop_lt(lt_strip(tld.e), dr))) };
-    try {
-      book.tlds[k] = { ...def, v: null };
-      def.e = lits_rows(Bend.def_check(book, k, def));
-      book.tlds[k] = def;
-    } catch {
-      return null;
-    }
   }
-  return built ? [dr, book] : null;
-}
-
-function lt_strip(t: any): any {
-  if (t === null || typeof t !== "object") {
-    return t;
-  }
-  if (Array.isArray(t)) {
-    return t.map(lt_strip);
-  }
-  if (t.$ === "Ann") {
-    return lt_strip(t.x);
-  }
-  const o: any = {};
-  for (const k in t) {
-    if (k !== "s" && k !== "c") {
-      o[k] = lt_strip(t[k]);
-    }
-  }
-  return o;
-}
-
-// An unannotated term with D{} built as P{0, ..} and D's arms gone.
-function drop_lt(t: any, dr: Drop): any {
-  if (t === null || typeof t !== "object") {
-    return t;
-  }
-  if (Array.isArray(t)) {
-    return t.map((x) => drop_lt(x, dr));
-  }
-  if (t.$ === "Ctr" && t.k === dr.D) {
-    return Bend.Ctr(dr.P, dr.zs);
-  }
-  if (t.$ === "Mat" && t.k === dr.D) {
-    return drop_lt(t.m, dr);
-  }
-  const o: any = {};
-  for (const k in t) {
-    o[k] = drop_lt(t[k], dr);
-  }
-  return o;
+  const book = ok ? cut_book(T, [D.k], defs!, dr) : null;
+  return book && [dr, book];
 }
 
 // The defs main reaches, by the names their checked terms call.
@@ -5551,7 +5471,7 @@ function drop_book(roots: Name[]): void {
   DROPPED.add(FL);
   const reach = drop_reach(roots);
   const book = FL.book;
-  for (const T of Object.keys(FL.book.tlds)) {
+  for (const T in FL.book.tlds) {
     const got = drop_try(T, reach);
     if (got !== null) {
       FL.book = got[1];
@@ -6890,14 +6810,12 @@ function unbuilt_book(): void {
   if (!ks.every((k) => unbuilt_ids(tld_of(k), has))) {
     return;
   }
-  const self = (T: Name) => (tld_of(T) as Bend.ADT).c.some((c) =>
-    ctr_doms(c).some((F) => ty_holds(F, T)));
   let some = false;
   for (const T in FL.book.tlds) {
     const adt = FL.book.tlds[T];
     some ||= adt.$ === "ADT" && !adt.b && !OWNED.includes(T)
       && adt.c.some((c) => has.has(c.k)) && !adt.c.every((c) => has.has(c.k))
-      && self(T);
+      && adt_self(T);
   }
   if (!some) {
     return;
@@ -6935,78 +6853,116 @@ function unbuilt_book(): void {
       return;
     }
   }
-  const names = (text: Set<Name>, ks: Name[]) => ks.some((k) => text.has(k));
-  let texts: Map<Name, [Set<Name>, Set<Name>]> | null = null;
   for (const T in FL.book.tlds) {
     const adt = FL.book.tlds[T];
     if (adt.$ !== "ADT" || adt.b || OWNED.includes(T)) {
       continue;
     }
     const dead = adt.c.filter((c) => !built.has(c.k)).map((c) => c.k);
-    if (dead.length === 0 || dead.length === adt.c.length || !self(T)) {
+    if (dead.length === 0 || dead.length === adt.c.length || !adt_self(T)) {
       continue;
     }
-    texts ??= new Map([...reach].map((k) => [k, [lt_ks(Bend.term_lower(
-      tld_of(k).T)), lt_ks((tld_of(k) as Bend.Def).e ?? null)]]));
-    if ([...texts].some(([k, [tT]]) => names(tT, dead) || (names(tT, [T])
-      && (k === "main" || def_foreign(tld_of(k)))))) {
-      continue;
-    }
-    // over the book's own (a book may inherit its defs: lits_book, io_base)
-    const old = FL.book;
-    const ctrs = Object.create(null);
-    for (const k in old.ctrs) {
-      if (!dead.includes(k)) {
-        ctrs[k] = old.ctrs[k];
-      }
-    }
-    const tlds = Object.create(old.tlds);
-    tlds[T] = { ...adt, c: adt.c.filter((c) => built.has(c.k)) };
-    const book = { ...old, ctrs, tlds };
-    FL.book = book;
-    FL.hold.clear();
-    let ok = !self(T);
-    for (const [k, [, te]] of texts) {
-      const tld = old.tlds[k] as Bend.Def;
-      if (!ok || !tld.e || !names(te, dead)) {
-        continue;
-      }
-      const def: Bend.Def = { ...tld,
-        v: Bend.term_higher(lits_open(lt_unarm(tld.e, dead))) };
-      try {
-        ok &&= tld.x === 0;
-        book.tlds[k] = { ...def, v: null };
-        def.e = lits_rows(Bend.def_check(book, k, def));
-        book.tlds[k] = def;
-      } catch {
-        ok = false;
-      }
-    }
-    if (!ok) {
-      FL.book = old;
-    }
+    const defs = cut_defs(T, dead, [...reach]);
+    FL.book = defs && cut_book(T, dead, defs, null) || FL.book;
     FL.hold.clear();
   }
 }
 
-// An unannotated lowered term without the arms of the constructors ks.
-function lt_unarm(t: any, ks: Name[]): any {
+// Cut
+// ===
+
+// Constructors ks of T go from the book: those nothing builds (unbuilt_book),
+// or a default that acts as another constructor at zeros (drop_book).
+
+const CUT_KS = new WeakMap<Bend.Def, [Set<Name>, Set<Name>]>();
+
+// The defs among reach that name one, or null if a type does, or if main's
+// type or a foreign def's names T (the printer or C would see it).
+function cut_defs(T: Name, ks: Name[], reach: Name[]): Name[] | null {
+  const out: Name[] = [];
+  for (const k of reach) {
+    const tld = tld_of(k);
+    if (tld?.$ !== "Def") {
+      continue;
+    }
+    const [tT, te] = memo(CUT_KS, tld, () => [lt_ks(Bend.term_lower(tld.T)),
+      lt_ks(tld.e ?? null)]);
+    if (ks.some((c) => tT.has(c))
+      || tT.has(T) && (k === "main" || def_foreign(tld))) {
+      return null;
+    }
+    ks.some((c) => te.has(c)) && out.push(k);
+  }
+  return out;
+}
+
+// The book without them: each def of defs written again without their arms
+// (a default built as dr says) and elaborated; null if one is refused, or
+// if T holds itself still, where it was cut to be a record.
+function cut_book(T: Name, ks: Name[], defs: Name[],
+  dr: Drop | null): Bend.Book | null {
+  // over the book's own (a book may inherit its defs: lits_book, io_base)
+  const old = FL.book;
+  const adt = old.tlds[T] as Bend.ADT;
+  const book = { ...old, ctrs: Object.create(null),
+    tlds: Object.create(old.tlds) };
+  for (const k in old.ctrs) {
+    if (!ks.includes(k)) {
+      book.ctrs[k] = old.ctrs[k];
+    }
+  }
+  book.tlds[T] = { ...adt, c: adt.c.filter((c) => !ks.includes(c.k)) };
+  FL.book = book;
+  FL.hold.clear();
+  const ok = !adt_self(T) && defs.every((k) => {
+    const tld = old.tlds[k] as Bend.Def;
+    return tld.x === 0 && def_again(book, k, { ...tld, v:
+      Bend.term_higher(lits_open(lt_unarm(tld.e, ks, dr))) });
+  });
+  FL.book = old;
+  return ok ? book : null;
+}
+
+function adt_self(T: Name): boolean {
+  return (tld_of(T) as Bend.ADT).c.some((c) =>
+    ctr_doms(c).some((F) => ty_holds(F, T)));
+}
+
+// def elaborated as k in book, and whether bend.ts took it
+function def_again(book: Bend.Book, k: Name, def: Bend.Def): boolean {
+  try {
+    book.tlds[k] = { ...def, v: null };
+    def.e = lits_rows(Bend.def_check(book, k, def));
+    book.tlds[k] = def;
+    return true;
+  } catch {
+    delete book.tlds[k];
+    return false;
+  }
+}
+
+// An unannotated lowered term without the arms of the constructors ks, one
+// built as dr's P{0, ..}.
+function lt_unarm(t: any, ks: Name[], dr: Drop | null): any {
   if (t === null || typeof t !== "object") {
     return t;
   }
   if (Array.isArray(t)) {
-    return t.map((x) => lt_unarm(x, ks));
+    return t.map((x) => lt_unarm(x, ks, dr));
   }
   if (t.$ === "Ann") {
-    return lt_unarm(t.x, ks);
+    return lt_unarm(t.x, ks, dr);
+  }
+  if (dr && t.$ === "Ctr" && t.k === dr.D) {
+    return Bend.Ctr(dr.P, dr.zs);
   }
   if (t.$ === "Mat" && ks.includes(t.k)) {
-    return lt_unarm(t.m, ks);
+    return lt_unarm(t.m, ks, dr);
   }
   const o: any = {};
   for (const k in t) {
     if (k !== "s" && k !== "c") {
-      o[k] = lt_unarm(t[k], ks);
+      o[k] = lt_unarm(t[k], ks, dr);
     }
   }
   return o;
@@ -7121,12 +7077,7 @@ function inst_book(roots: Name[]): void {
       const def: Bend.Def = { ...tld, n: tld.n - xs.length, T,
         v: as.reduce((v, a) => Bend.term_apply(v, a),
           Bend.term_higher(lits_open(lt_bare(tld.e)))) };
-      try {
-        tlds[k2] = { ...def, v: null };
-        def.e = lits_rows(Bend.def_check(FL.book, k2, def));
-        tlds[k2] = def;
-      } catch {
-        delete tlds[k2];
+      if (!def_again(FL.book, k2, def)) {
         return null;
       }
       todo.push(k2);
