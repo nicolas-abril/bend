@@ -3875,9 +3875,12 @@ INLINE void heap_free(Env e, u32 cls, u64 loc) {
     e.mem[loc + i] = RFC_BIT | TAG_CTR << 56 | LOC_MASK;
   }
 #endif
+  // The count goes first: with the pointer first, a program that frees a node
+  // and allocates it at once runs 12% slower (closures/twolevel). Nobody else
+  // can see the order: the row and the node are this lane's until heap_hand.
+  ALC_LEN(e, cls) += 1ull << cls;
   e.mem[loc]       = ALC_AT(e, cls);
   ALC_AT(e, cls)   = loc;
-  ALC_LEN(e, cls) += 1ull << cls;
   if (!DEVICE && ALC_LEN(e, cls) >> 63 == 0) {
     heap_hand(e, cls);
   }
@@ -4125,11 +4128,11 @@ FAR void term_fall(Env e, Term t, u32 d) {
   }
 }
 
-// A pair whose first word holds no box, as a list's nodes are, goes here,
-// and its second word after it; past its count, an array, a buffer or a
+// Owned nodes: a pair whose first word holds no box, as a list's nodes are,
+// is freed here, and its second word after it; an array, a buffer or a
 // closure goes to the walk.
-FAR void term_sunk(Env e, Term t) {
-  while (rfc_last(e, &t)) {
+FAR void term_pairs(Env e, Term t) {
+  do {
     u32 aux = term_aux(t);
     u64 loc = term_loc(t);
     if (term_tag(t) != TAG_CTR) {
@@ -4142,6 +4145,13 @@ FAR void term_sunk(Env e, Term t) {
     }
     t = e.mem[loc + 1];
     heap_free(e, cls_fit(2), loc);
+  } while (rfc_last(e, &t));
+}
+
+// Most calls only lower a count: they go no further, and need no frame.
+FAR void term_sunk(Env e, Term t) {
+  if (rfc_last(e, &t)) {
+    term_tag(t) == TAG_CTR ? term_pairs(e, t) : term_drop(e, t);
   }
 }
 #else
