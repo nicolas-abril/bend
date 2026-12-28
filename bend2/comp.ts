@@ -10664,7 +10664,7 @@ function emit_select(sc: Scope, x: Of<"Mat">, ty: HTerm | null,
   }
   let T = ty;
   args.forEach(() => {
-    T = T && ty_all(T).B(DUMMY);
+    T = (T && ty_all(T)?.B(DUMMY)) ?? null;
   });
   const by = new Map(arms);
   const tab = lv.length >= PICK_TAB && args.length === 1 && T !== null
