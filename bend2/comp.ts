@@ -8244,7 +8244,7 @@ function pk_loop(seg: Seg): string[] {
   const body = arm.flatMap((l, j) => ps.some((x) =>
     l.trim() === `spare_free(e, 1, ${x.sp});`) ? []
     : [ps.reduce((l, x) => l.replace(word(x.t), x.p), l)
-      .replace(/WL_AGAIN\(\w+\);/, kept(j) ? "continue;" : "break;")]);
+      .replace(/WL_AGAIN\(\w+\);/, kept(j) ? "continue;" : "_pk_e = 0; break;")]);
   // a path off the arm's end ends the loop: only a native spin's may (its
   // flag breaks the spin), else none may
   const ends = (b: string[]): boolean => {
@@ -8291,14 +8291,17 @@ function pk_loop(seg: Seg): string[] {
       `  ${x.p} += 1;`, "}"] : [`${x.p} += 1;`];
   const ix = ps.map((_, i) => i);
   const pad = (n: number) => (l: string) => " ".repeat(n) + l;
-  return [...[`DEV u8* _pk_m = pk_bytes(e.mem);`, ...fall ? ["bool _pk_e = 0;"]
-    : [], ...ps.flatMap(at),
+  return [...[`DEV u8* _pk_m = pk_bytes(e.mem);`, "u32 _pk_e = 0;",
+    ...ps.flatMap(at),
     `if (${ix.map((i) => `_pk_q${i} != 0`).join(" && ")}) {`,
-    `  while (${ix.map((i) => `_pk_q${i}[0] < 0x80 && _pk_q${i}[1] != 0xFF`)
-      .join(" && ")}) {`].map(pad(base)), ...ps.flatMap((x, i) =>
+    `  while ((_pk_e = ${ix.map((i) => `_pk_q${i}[0] < 0x80 && _pk_q${i}[1]`
+      + " != 0xFF").join(" && ")}) != 0) {`].map(pad(base)),
+  ...ps.flatMap((x, i) =>
     [`u32 ${x.f} = *_pk_q${i}++;`, ...step(x, i)]).map(pad(base + 4)),
-  ...body, ...fall ? ["_pk_e = 1;", "break;"].map(pad(base + 4)) : [],
-  ...["  }", ...fall ? ["  if (_pk_e) {", "    break;", "  }"] : [], "}"]
+  ...body, ...fall ? ["break;"].map(pad(base + 4)) : [],
+  // on the device a segment returns by a break, which ends this loop alone:
+  // PK_OUT breaks again, so the match below does not return once more
+  ...["  }", "  PK_OUT(_pk_e)", "}"]
     .map(pad(base))];
 }
 
@@ -13969,6 +13972,7 @@ using namespace metal;
 #define WL_SPIN     for (u32 wpoll = 0;;) { if (err_spun(e, &wpoll)) { return 0; }
 #define WL_SPUN     } break;
 #define WL_AGAIN(F) continue
+#define PK_OUT(E)   if (E) { break; }
 
 // A native spin on the device tests the error word between runs of 4096
 // turns: a count and an atomic load in its loop cost a hot one 17%.
@@ -16221,6 +16225,8 @@ ${spins}
 #undef  WL_SPIN
 #undef  WL_SPUN
 #undef  WL_AGAIN
+#undef  PK_OUT
+#define PK_OUT(E)
 #define WL_SPIN
 #define WL_SPUN
 #define WL_AGAIN    WL_JMP
