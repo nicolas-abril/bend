@@ -2833,10 +2833,14 @@ export function compile_book(book: Bend.Book): string {
   const lives = all.filter((s) => !s.native && live.has(s.fid));
   const rep = seg_fuse(lives);
   const one = (fid: string) => rep.get(fid) ?? fid;
-  // a fused segment is the device's if any copy was
-  const dev = new Set([...reach([...[...FL.bangs].map(seg_fid),
-    ...wide ? clos : []])].map(one));
-  const segs = lives.filter((s) => one(s.fid) === s.fid);
+  // a fused segment is the device's if any copy was; the device keeps each
+  // copy's case too, which nothing enters: Metal compiles symreg's switch
+  // 1.10x slower without them
+  const dev0 = reach([...[...FL.bangs].map(seg_fid), ...wide ? clos : []]);
+  const dev = new Set([...dev0].map(one));
+  const segs = lives.filter((s) => one(s.fid) === s.fid || dev0.has(s.fid));
+  segs.filter((s) => one(s.fid) !== s.fid).forEach((s) =>
+    dev.add(s.fid += "_"));
   segs.forEach((s) => s.refs = new Set([...s.refs].map(one)));
   const spins = all.filter((s) => s.native && live.has(s.fid));
   const tabs = c_header(segs, [...new Set(clos.map(one))]);
