@@ -4613,7 +4613,9 @@ static void fk_init(u64* alc, u32 w) {
   if (pool_size < 2) {
     return;
   }
-  fk_cores = (u32)cpu_count();
+  if (w == 0) {
+    fk_cores = (u32)cpu_count();
+  }
   FkEnt* l = pool_mmap(1ull << 32);
   alc[FK_TOP]  = (u64)l;
   alc[FK_LOW]  = (u64)l;
