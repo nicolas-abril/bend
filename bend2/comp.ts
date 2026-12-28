@@ -4478,9 +4478,12 @@ INLINE Term task_deliver(DEV u64* H, Term cont, u32 idx, THR Term* v, u32 n) {
     a32_store_rel(a32_at(H, H_ROOT_DONE), n + 1);
     return 0;
   }
+  // the last delivery to a future leaves its node to the thread that waits
+  // for it, so the count is not read again
   DEV u32* c = a32_at(H, task_tail(cont) + 1);
-  if (a32_sub_rel(c, 1) == 1) {
-    a32_acq(c);
+  FENCE();
+  if (atomic_fetch_sub_explicit(A32(c), 1, ACR) == 1) {
+    FENCE();
     return cont;
   }
   return 0;
