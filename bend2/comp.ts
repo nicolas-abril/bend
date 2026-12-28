@@ -12568,13 +12568,15 @@ function segs_base(segs: Seg[], dev: Set<string>): void {
 // the classes start from that and split until the segments named are of one
 // class too. A segment's code is read once, as a number, so a round
 // compares that and the classes it names. The answer maps each id to its
-// class's first.
+// class's first. A continuation is none of an entry's class: task_send reads
+// off its id how many words of its frame are on the stack.
 function seg_fuse(segs: Seg[]): Map<string, string> {
   const codes = new Map<string, number>();
   const shape = segs.map((s) => {
     const fids: string[] = [];
     const ids = new Map<string, number>();
-    const code = [FL.bangs.has(s.def), s.spin, s.pass, s.ret.ks,
+    const code = [FL.bangs.has(s.def), s.spin, s.pass, s.frame === null,
+      s.ret.ks,
       ...seg_take(s), ...s.lines].join("\n").replace(/\b(_\w*_\d+|FID_\w+)\b/g, (m) =>
       m[0] === "_" ? "_" + memo(ids, m, () => ids.size)
         : m === s.fid ? "FID" : (fids.push(m), "FID_"));
