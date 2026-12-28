@@ -2840,7 +2840,7 @@ export function compile_book(book: Bend.Book): string {
   const dev = new Set([...dev0].map(one));
   const segs = lives.filter((s) => one(s.fid) === s.fid || dev0.has(s.fid));
   segs.filter((s) => one(s.fid) !== s.fid).forEach((s) =>
-    dev.add(s.fid += "_"));
+    dev.add(s.fid = name_id(s.fid, " ")));
   segs.forEach((s) => s.refs = new Set([...s.refs].map(one)));
   const spins = all.filter((s) => s.native && live.has(s.fid));
   const tabs = c_header(segs, [...new Set(clos.map(one))]);
