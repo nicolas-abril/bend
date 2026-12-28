@@ -4122,10 +4122,23 @@ FAR void term_fall(Env e, Term t, u32 d) {
   }
 }
 
+// A pair whose first word holds no box, as a list's nodes are, goes here,
+// and its second word after it; past its count, an array, a buffer or a
+// closure goes to the walk.
 FAR void term_sunk(Env e, Term t) {
-  // past its count, an array, a buffer or a closure goes to the walk
-  if (rfc_last(e, &t)) {
-    term_tag(t) == TAG_CTR ? term_fall(e, t, 0) : term_drop(e, t);
+  while (rfc_last(e, &t)) {
+    u32 aux = term_aux(t);
+    u64 loc = term_loc(t);
+    if (term_tag(t) != TAG_CTR) {
+      term_drop(e, t);
+      return;
+    }
+    if (cid_arity(aux) != 2 || !term_triv(e.mem[loc])) {
+      term_fall(e, t, 0);
+      return;
+    }
+    t = e.mem[loc + 1];
+    heap_free(e, cls_fit(2), loc);
   }
 }
 #else
