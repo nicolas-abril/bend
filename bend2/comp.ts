@@ -2854,8 +2854,8 @@ function c_header(segs: Seg[], clos: string[]): string {
 }
 
 // A grow runs what precedes a fork on few threads; where a def that forks
-// lazily reaches its leaf, an outer spin (one only segments call) whose step
-// runs a loop, a grow thread would run the whole leaf while the other
+// lazily reaches its leaf, an outer spin (one only segments call) that runs
+// a loop, a grow thread would run the whole leaf while the other
 // threads wait for the turn to end. So a grow defers the leaf: the segment
 // returns a task that reruns it in sequence (fk_defer), dealt to the next
 // drain like any task. The rerun repeats what precedes the deferral, so
@@ -2882,14 +2882,13 @@ function leaf_defer(segs: Seg[], spins: Seg[], dev: Set<string>): void {
   const heavy = new Map<string, boolean>();
   const runs = (s: Seg): boolean => heavy.get(s.fid) ?? (heavy.set(s.fid,
     false), heavy.set(s.fid, loops(s) || inner(s).some(runs)).get(s.fid)!);
-  // a leaf: a spin a segment calls, no spin calls, that loops over a
-  // spin that runs; tested only for the spins the pattern below names
+  // a leaf: a spin a segment calls, no spin calls, that runs a loop, its
+  // own or a callee's; tested only for the spins the pattern below names
   const byFid = new Map(spins.map((s) => [s.fid, s]));
   const leaf = new Map<string, boolean>();
   const isLeaf = (f: string) => memo(leaf, f, () => {
     const s = byFid.get(f);
-    return !!s && calls(segs, f) && !calls(spins, f) && loops(s)
-      && inner(s).some(runs);
+    return !!s && calls(segs, f) && !calls(spins, f) && runs(s);
   });
   const pure = (l: string) => [/^(\} else )?if \(.*\) \{$|^\}( else \{)?$/,
     /^(Term|u32|u64) _\w+ = [^;]*;$/].some((r) => r.test(l.trim()))
@@ -2903,7 +2902,11 @@ function leaf_defer(segs: Seg[], spins: Seg[], dev: Set<string>): void {
     for (let i = 0; i < h.lines.length; i += 1) {
       const m = h.lines[i].match(/^(\s*)Term (_o_\d+)\[\d+\];$/);
       const c = h.lines[i + 1]?.match(/^\s*if \((spin_\w+)\(e, (_o_\d+), /);
-      if (!m || !c || c[2] !== m[2] || !isLeaf(c[1])) {
+      // the segment answers past the leaf: a fork or a call there would run
+      // in sequence with it
+      const end = h.lines.slice(i).find((l) => /WL_RETN|WL_JMP|!seq/.test(l));
+      if (!m || !c || c[2] !== m[2] || !isLeaf(c[1])
+        || !end?.includes("WL_RETN")) {
         continue;
       }
       // the grow defers before the calls and reads that lead straight to
