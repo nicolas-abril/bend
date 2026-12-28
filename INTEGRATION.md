@@ -17,6 +17,8 @@ Ratios are integration time over main time (below 1 is faster); summary rows are
 
 comp.ts is 214,515 tokens against main's 65,998, base.bend 35,356 against 35,325 (`ttok -m gpt-3.5-turbo`).
 
+The tables below are of `624fe96d`. Later commits cut compile time: emit is 1.51× main's on average (1.75× in the tables) and clang 1.08× (1.31×); the dated lines under the collection's table have the details. At `beffa161` comp.ts is 224,866 tokens.
+
 ## Benchmark collection
 
 The 356 programs of [bend-benchmarks](https://github.com/nicolas-abril/bend-benchmarks) (`5cc91a37`). Averages leave out two groups, which are still in the tables:
@@ -665,6 +667,7 @@ Every open fork PR in `opt/integration`, by area. Each is on `main`; PRs folded 
 - [#7](https://github.com/nicolas-abril/bend/pull/7) a spin that meets a shared cell borrows the rest instead of taking it apart.
 - [#8](https://github.com/nicolas-abril/bend/pull/8) a value read from an Array is borrowed or moved; a def may answer a borrowed part of its argument; a small sum's unpack into words whose arms only put words is a select per word.
 - [#69](https://github.com/nicolas-abril/bend/pull/69) a def that hands a parameter back borrows it (bendlang/bend#2073).
+- [#109](https://github.com/nicolas-abril/bend/pull/109) a site that lets a box go calls an owned copy (`k~oi`) of a borrowing walker, which frees each cell as it reads it; no copy of a walker that returns where it took its list apart, or that hands a part on in a tail call (replaces #103).
 - [#12](https://github.com/nicolas-abril/bend/pull/12) `term_drop` frees a node whose only box is its last field as it walks.
 - [#16](https://github.com/nicolas-abril/bend/pull/16) a host lane's chain count is kept less KEEP_WORDS, so a free tests its sign.
 - [#23](https://github.com/nicolas-abril/bend/pull/23) datatype nodes: an arm that re-forms its owned node keeps it whole (a lent one is rebuilt); take and wrap inline; recursive drop; flat defs lent a box.
@@ -674,6 +677,7 @@ Every open fork PR in `opt/integration`, by area. Each is on `main`; PRs folded 
 
 ### Representation and matching
 - [#62](https://github.com/nicolas-abril/bend/pull/62) field packing: U32 and tag fields share words, two U32s a raw 64-bit word, where that drops the size class (replaces #26, #56).
+- [#106](https://github.com/nicolas-abril/bend/pull/106) a frame or a closure past 247 words keeps its widest records as nodes, where the build stopped with `an arity over 247`.
 - [#71](https://github.com/nicolas-abril/bend/pull/71) packed lists: a String's chars (and literals) in one block, read in place, shared as slices (ported commit by commit). Since 2026-12-25 a literal's token holds its first char and its tail's token: each suffix kept all its chars, and tacle/mpeg2's emit peaked at 6.6 GB. Only String packs unless `BEND_PACK=all`, and the readers in C now know its layout (`27e5db46`, 3.5% of a small program's clang).
 - [#24](https://github.com/nicolas-abril/bend/pull/24) a match tests a later enumeration first and does not open a node every arm re-forms.
 - [#29](https://github.com/nicolas-abril/bend/pull/29) a default constructor that matches treat as zeros is dropped, and values nobody reads are not built.
@@ -702,6 +706,7 @@ Every open fork PR in `opt/integration`, by area. Each is on `main`; PRs folded 
 ### Compile time and checker
 - [#63](https://github.com/nicolas-abril/bend/pull/63) compile time: Nat ranges proved once, match literals and arm walks memoized, emission memos that drop dead terms (replaces #48, #50).
 - [#107](https://github.com/nicolas-abril/bend/pull/107) clang's time: a program with no fork is compiled without the pool, the rings and the seq tests; the ladders that load a task's and a closure's words stop at the widest of each; what runs once (`main`, the heap's setup, the poll loop) is not optimized.
+- [#111](https://github.com/nicolas-abril/bend/pull/111) the units and the dead segments are freed before the C text is built: bend-assist's decompose worker peaks at 3.37 GB, from 3.48.
 - [#108](https://github.com/nicolas-abril/bend/pull/108) a match on word literals is an arm per literal and one default from `lits_book` on, where its copied defaults say the same. The checker still builds the match per bit, and a def's `v` and the bodies elaborated again are opened to it (`lits_open`).
 - [#83](https://github.com/nicolas-abril/bend/pull/83) a def is a unit once something names it, and a fact re-emits only the units that read it absent.
 - [#96](https://github.com/nicolas-abril/bend/pull/96) `term_any` walks a node's kids in place, with no array per node.
@@ -714,6 +719,7 @@ Every open fork PR in `opt/integration`, by area. Each is on `main`; PRs folded 
 
 ### Gates and tools
 - [#75](https://github.com/nicolas-abril/bend/pull/75) perf cells stop at 3 minutes, and a node without bun leaves the pool.
+- [#110](https://github.com/nicolas-abril/bend/pull/110) a test's `#c+` and `#c-` lines say what its emitted C holds and does not.
 - [bendlang/bend#2360](https://github.com/bendlang/bend/pull/2360) a long hoc script goes up as a staged file (upstream, open).
 
 Not in integration: [#1](https://github.com/nicolas-abril/bend/pull/1) array views (recorded with `-s ours`, no content: left out after a fannkuch placement loss). [#88](https://github.com/nicolas-abril/bend/pull/88) wide Nat words (reverted 2026-12-18: integration keeps main's Nat semantics, every lane stops a Nat past 2^48; past 2^48 #88 with #21 and #66 made the lanes disagree, and gralha-bignum now runs on U32 words with #92). Closed without merging: #10 same-borrow (redone as #69), #27 e-graph (its rules live on as #28 and #29), #35 par-leaf, #51 unswitch, #57 spec-pick (part of #53), #101 memo-free (its change was reverted), #72 `File.read_array`, #79 word-pick (covered by #76).
