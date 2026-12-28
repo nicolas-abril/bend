@@ -7356,8 +7356,10 @@ function emit_alias(sc: Scope, e: string, k: string, kd?: Kind): string {
   return has(FL.locals, e) ? e : emit_hold(sc, [e], k, kd && [kd])[0];
 }
 
-function emit_task(sc: Scope, fid: string, rem: number, words: string[]): string {
-  return node_fill(sc, "t", `task_send(e, ${seg_ref(sc, fid)}, sp, ${rem})`, words);
+function emit_task(sc: Scope, fid: string, rem: number,
+  words: string[]): string {
+  return node_fill(sc, "t", `task_send(e, ${seg_ref(sc, fid)}, sp, ${rem})`,
+    words);
 }
 
 function emit_jump(sc: Scope, args: string[], k: Name, bang = false,
