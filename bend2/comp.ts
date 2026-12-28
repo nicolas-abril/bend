@@ -546,14 +546,137 @@ function dom_live([q]: Dom): boolean {
 
 function intr_of(k: Name): Intr | undefined {
   const tld = tld_of(k);
-  const it = tld?.$ === "Def" && tld.i === undefined && tld.b && OPERATIONS[k];
+  const it = tld?.$ === "Def" && tld.i === undefined
+    && (tld.b && OPERATIONS[k] || !FL.js && idiom_of(k));
   return it && (FL.js ? it.JS : it.C !== undefined) ? it : undefined;
+}
+
+// Idiom
+// =====
+
+// A def of two U32s to a U32 whose body (lets and U32 operations) spells the
+// high word of their product from 16-bit halves is one 64-bit multiply in
+// C; JS runs the def. Sums, products and bit operations match in any order
+// and grouping, as U32 arithmetic is.
+
+type Sx = { o: string; xs: Sx[]; key: string };
+
+const SX_OPS: Record<string, string> = Object.setPrototypeOf({
+  "U32.add": "+", "U32.mul": "*", "U32.and": "&", "U32.or": "|",
+  "U32.xor": "^", "U32.sub": "-", "U32.shrn": ">>", "U32.shln": "<<",
+  "U32.shr": ">>1", "U32.is_eq": "=", "U32.is_ne": "~",
+}, null);
+
+const MUL_HI = "((u64)(u32)(((u64)(u32)($0) * (u32)($1)) >> 32))";
+
+function sx(o: string, xs: Sx[]): Sx {
+  const ac = "+*&|^=~".includes(o);
+  const ys = !ac ? xs : xs.flatMap((x) => x.o === o ? x.xs : [x])
+    .sort((p, q) => p.key < q.key ? -1 : p.key > q.key ? 1 : 0);
+  return { o, xs: ys, key: o + "(" + ys.map((y) => y.key).join(",") + ")" };
+}
+
+// The value of t applied to xs: calls of defs unfold, a match on a Bool is
+// its arm or a choice (?) of both, a Nat literal n is n<n>.
+function sx_of(t: HTerm, env: Map<number, Sx>, fuel: { n: number },
+  xs: (Sx | null)[] = []): Sx | null {
+  const s = Bend.term_strip(t);
+  if (--fuel.n < 0) {
+    return null;
+  }
+  if (xs.length > 0) {
+    const [x, ...ys] = xs;
+    if (s.$ === "Lam") {
+      const o = term_open(s);
+      const to = new Map(env);
+      x ? to.set(o.ps[0].i, x) : to.delete(o.ps[0].i);
+      return sx_of(o.b, to, fuel, ys);
+    }
+    const f = s.$ === "Mat" && s.k === "True" ? Bend.term_strip(s.m) : null;
+    if (s.$ !== "Mat" || !x || f?.$ !== "Mat" || f.k !== "False") {
+      return null;
+    }
+    const [a, b] = [s.h, f.h].map((h, i) => x.o === (i ? "True" : "False")
+      ? x : sx_of(h, env, fuel, ys));
+    return !a || !b ? null : x.o === "True" ? a : x.o === "False" ? b
+      : sx("?", [x, a, b]);
+  }
+  const u = Bend.u32_from_term(s);
+  if (u !== null) {
+    return sx("#" + u, []);
+  }
+  if (s.$ === "Var") {
+    return env.get(s.i) ?? null;
+  }
+  if (s.$ === "Let") {
+    const o = term_open(s);
+    o.ps.forEach((p, j) => {
+      const v = sx_of(s.v[j], env, fuel);
+      v ? env.set(p.i, v) : env.delete(p.i);
+    });
+    return sx_of(o.b, env, fuel);
+  }
+  if (s.$ === "Ctr" && (s.k === "True" || s.k === "False")) {
+    return sx(s.k, []);
+  }
+  const [b, n] = nat_peel(s);
+  if (b === null) {
+    return sx("n" + n, []);
+  }
+  const m = s.$ === "App" ? term_spine(s) : null;
+  if (m?.t.$ !== "Ref" || m.t.b) {
+    return null;
+  }
+  const op = SX_OPS[m.t.k];
+  const ys = m.all.map((x) => sx_of(x, env, fuel));
+  if (op === undefined) {
+    const h = intr_of(m.t.k) ? null : fun_of(m.t.k).h;
+    return h && sx_of(h, new Map(), fuel, ys);
+  }
+  const by = op.length === 2 ? ys.pop()?.o : "";
+  return by === undefined || by !== "" && !/^n\d+$/.test(by) ? null
+    : ys.every((y) => y !== null) ? sx(op + by.slice(1), ys as Sx[]) : null;
+}
+
+// The two spellings: the middle word apart (Hacker's Delight's mulhs, as
+// mulhu), and the middle word chained through one product.
+const MUL_HI_KEYS = (() => {
+  const v = (k: string) => sx(k, []);
+  const c = (n: number) => sx("#" + n, []);
+  const lo = (x: Sx) => sx("&", [x, c(65535)]);
+  const hi = (x: Sx) => sx(">>16", [x]);
+  return new Set([["a", "b"], ["b", "a"]].flatMap(([p, q]) => {
+    const [a0, a1, b0, b1] = [lo(v(p)), hi(v(p)), lo(v(q)), hi(v(q))];
+    const [ll, lh, hl] = [sx("*", [a0, b0]), sx("*", [a0, b1]),
+      sx("*", [a1, b0])];
+    const hh = sx("*", [a1, b1]);
+    const mid = sx("+", [hi(ll), lo(lh), lo(hl)]);
+    const t = sx("+", [hl, hi(ll)]);
+    return [sx("+", [hh, hi(lh), hi(hl), hi(mid)]),
+      sx("+", [hh, hi(t), hi(sx("+", [lh, lo(t)]))])].map((x) => x.key);
+  }));
+})();
+
+function idiom_of(k: Name): Intr | undefined {
+  if (FL.idioms.has(k)) {
+    return FL.idioms.get(k)!;
+  }
+  FL.idioms.set(k, undefined);
+  const f = fun_of(k);
+  const w32 = f.h && f.n === 2 && f.live.length === 2
+    && [...f.lays, f.ret].every((l) => l.ks.join() === "w32");
+  const got = w32 ? sx_of(f.h!, new Map(), { n: 512 },
+    [sx("a", []), sx("b", [])]) : null;
+  const it = got && MUL_HI_KEYS.has(got.key) ? { C: MUL_HI } : undefined;
+  FL.idioms.set(k, it);
+  return it;
 }
 
 function op_bare(t: HTerm): boolean {
   const s = term_strip(t);
-  return s.$ === "Var" || term_const(s) && !(FL.js && s.$ === "Ctr"
-    && (s.k in OPTIMIZED.Array || Bend.u32_from_term(s, "F32")! >= 2 ** 31));
+  return s.$ === "Var" || term_const(s) && !(s.$ === "Ctr"
+    && (s.k in OPTIMIZED.Array || FL.js
+    && Bend.u32_from_term(s, "F32")! >= 2 ** 31));
 }
 
 function tpl_ops(pre: string, names: string, C: string, JS = C) {
@@ -1150,6 +1273,7 @@ function file_new(book: Bend.Book, js: boolean) {
     srcs: new Map<Name, Set<Name> | null>(),
     loops: new Map<Name, Name[]>(),
     flats: new Map<Name, boolean>(),
+    idioms: new Map<Name, Intr | undefined>(),
     funs: new Map<Name, Fun>(),
     nodes: new Map<Name, Lay>(),
     lays: new Map<string, Lay>(),
@@ -1181,6 +1305,7 @@ function file_new(book: Bend.Book, js: boolean) {
     fids: new Set<Name>(),
     effs: new Map<string, [string, string]>(),
     hold: new Map<string, boolean>(),
+    crcs: new Set<number>(),
   };
 }
 
@@ -2066,6 +2191,165 @@ function emit_put(sc: Scope, dst: Val | null, v: Val): void {
   }
 }
 
+// CRC
+// ---
+
+// A def r(n, c) whose zero arm is c and whose successor arm is r(p, step(c)),
+// step being one reflected CRC bit step, c >> 1 xor the polynomial when c's
+// low bit is set, written c >> 1 ^ (0 - (c & 1)) & P or as a Bool match on
+// c's low bit (directly or through defs that unfold to one), is CRC-32 over
+// n / 8 zero bytes: crc_def says which polynomial, the IEEE or Castagnoli
+// one (those the ARM CRC32 instructions take). A call with n = 8, 16 or 32
+// is then one instruction (crc_call), and r(32n, r(32n, x) ^ y) one over
+// both words; elsewhere a slicing table does the steps.
+
+// The spellings of a step of c by each polynomial.
+const CRC_KEYS = (() => {
+  const n = (k: number) => sx("#" + k, []);
+  const c = sx("c", []);
+  const [half, low] = [sx(">>1", [c]), sx("&", [c, n(1)])];
+  return new Map([0xedb88320, 0x82f63b78].flatMap((p) => {
+    const on = sx("^", [half, n(p)]);
+    return [sx("^", [half, sx("&", [sx("-", [n(0), low]), n(p)])]),
+      sx("?", [sx("=", [low, n(1)]), on, half]),
+      sx("?", [sx("~", [low, n(0)]), on, half]),
+      sx("?", [sx("=", [low, n(0)]), half, on]),
+      sx("?", [sx("~", [low, n(1)]), half, on])].map((x): [string, number] =>
+      [x.key, p]);
+  }));
+})();
+
+const CRC_DEFS = new WeakMap<HTerm, number | null>();
+
+function crc_def(k: Name): number | null {
+  const h = fun_of(k).h;
+  const tld = tld_of(k);
+  if (h === null || tld?.$ !== "Def" || tld.n !== 2) {
+    return null;
+  }
+  if (CRC_DEFS.has(h)) {
+    return CRC_DEFS.get(h)!;
+  }
+  const got = ((): number | null => {
+    const z = Bend.term_strip(h);
+    if (z.$ !== "Mat" || z.k !== "Zero") {
+      return null;
+    }
+    const base = Bend.term_strip(z.h), sm = Bend.term_strip(z.m);
+    if (base.$ !== "Lam" || sm.$ !== "Mat" || sm.k !== "Succ"
+      || Bend.term_strip(sm.m).$ !== "Efq") {
+      return null;
+    }
+    const id = term_open(base);
+    const same = (v: HTerm, x: Of<"Var">) => {
+      const w = Bend.term_strip(v);
+      return w.$ === "Var" && w.i === x.i && w.k === x.k;
+    };
+    const ps = Bend.term_strip(sm.h);
+    if (!same(id.b, id.ps[0]) || ps.$ !== "Lam") {
+      return null;
+    }
+    const pred = term_open(ps);
+    const pc = Bend.term_strip(pred.b);
+    if (pc.$ !== "Lam") {
+      return null;
+    }
+    const { ps: [r], b } = term_open(pc);
+    const m = term_spine(Bend.term_strip(b));
+    if (m.t.$ !== "Ref" || m.t.k !== k || m.t.b || m.all.length !== 2
+      || !same(m.all[0], pred.ps[0])) {
+      return null;
+    }
+    return CRC_KEYS.get(sx_of(m.all[1], new Map([[r.i, sx("c", [])]]),
+      { n: 64 })?.key ?? "") ?? null;
+  })();
+  CRC_DEFS.set(h, got);
+  return got;
+}
+
+// a call that is n / 8 bytes of CRC for n = 8, 16 or 32: [poly, n, register]
+function crc_call(m: Spine): [number, number, HTerm] | null {
+  if (m.k === null || m.b || m.all.length !== 2 || m.args.length !== 2) {
+    return null;
+  }
+  const [rest, n] = nat_peel(m.all[0]);
+  if (rest !== null || ![8, 16, 32].includes(n)) {
+    return null;
+  }
+  const p = crc_def(m.k);
+  return p === null ? null : [p, n, m.all[1]];
+}
+
+function crc_name(p: number, n: number | "d"): string {
+  return `crc_${p.toString(16)}_${n}`;
+}
+
+function emit_crc(sc: Scope, m: Spine): Val | null {
+  const c = FL.js ? null : crc_call(m);
+  if (c === null) {
+    return null;
+  }
+  const [p, n, x] = c;
+  FL.crcs.add(p);
+  const own = (vs: Val[]) => vs.map((v) => val_own(val_to(sc, v, W32))[0]);
+  const xm = term_spine(Bend.term_strip(x));
+  if (n === 32 && xm.t.$ === "Ref" && xm.t.k === "U32.xor"
+    && xm.all.length === 2) {
+    // a word in, then 32 more steps: both words in one instruction
+    const ins = xm.all.map((y) => crc_call(term_spine(Bend.term_strip(y))));
+    const i = ins.findIndex((q) => q !== null && q[0] === p && q[1] === 32);
+    if (i >= 0) {
+      const ys = i === 0 ? [ins[0]![2], xm.all[1]] : [xm.all[0], ins[1]![2]];
+      const [a, b] = own(emit_each(sc, ys, [W32, W32]));
+      const [lo, hi] = i === 0 ? [a, b] : [b, a];
+      return val_new([`(u64)${crc_name(p, "d")}(${lo}, ${hi})`], W32);
+    }
+  }
+  const [w] = own([emit_expr(sc, x, null, W32)]);
+  return val_new([`(u64)${crc_name(p, n)}(${w})`], W32);
+}
+
+// the instructions where the target has them, a slicing-by-8 table elsewhere
+function crc_c(ps: number[]): string {
+  const out = ["#if !DEVICE && defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)",
+    "#include <arm_acle.h>", "#define CRC_HW 1", "#else", "#define CRC_HW 0",
+    "#endif"];
+  for (const p of ps) {
+    const t: number[] = [];
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) {
+        c = (c >>> 1) ^ (c & 1 ? p : 0);
+      }
+      t.push(c >>> 0);
+    }
+    for (let i = 256; i < 2048; i++) {
+      const v = t[i - 256];
+      t.push(((v >>> 8) ^ t[v & 255]) >>> 0);
+    }
+    const tb = `CRC_T_${p.toString(16)}`;
+    const ieee = p === 0xedb88320;
+    const hw = (w: string, a: string) => `__crc32${ieee ? "" : "c"}${w}(${a})`;
+    // T(k)[i] is 8(k + 1) steps of i: the table at 256k
+    const at = (k: number, x: string) => `${tb}[${256 * k} + (${x})]`;
+    const w4 = (x: string, k: number) => [`${at(k + 3, `${x} & 255`)}`,
+      at(k + 2, `${x} >> 8 & 255`), at(k + 1, `${x} >> 16 & 255`),
+      at(k, `${x} >> 24`)].join(" ^ ");
+    const fn = (n: number | "d", ps: string, h: string, sw: string) => [
+      `INLINE u32 ${crc_name(p, n)}(${ps}) {`, "#if CRC_HW", `  return ${h};`,
+      "#else", `  return ${sw};`, "#endif", "}"];
+    out.push("#if !CRC_HW", `CONSTV u32 ${tb}[2048] = { ${t.join(", ")} };`,
+      "#endif",
+      ...fn(8, "u32 x", hw("b", "x, 0"), `x >> 8 ^ ${at(0, "x & 255")}`),
+      ...fn(16, "u32 x", hw("h", "x, 0"),
+        `x >> 16 ^ ${at(1, "x & 255")} ^ ${at(0, "x >> 8 & 255")}`),
+      ...fn(32, "u32 x", hw("w", "0, x"), w4("x", 0)),
+      ...fn("d", "u32 x, u32 y", hw("d", "x, (u64)y << 32"),
+        `${w4("x", 4)} ^ ${w4("y", 0)}`));
+  }
+  return out.join("\n");
+}
+
 function emit_spin(sc: Scope, ck: Spine): Val {
   const k = ck.k!;
   const { lays, ret } = fun_of(k);
@@ -2211,6 +2495,10 @@ function emit_fold(sc: Scope, t: HTerm): HTerm | null {
     }
     const m = term_spine(s);
     if (m.t.$ !== "Ref" || !intr_of(m.t.k)) {
+      const c = FL.js ? null : crc_call(m);
+      if (c !== null && !term_const(c[2])) {
+        return s;
+      }
       const b = emit_unfold(sc, m);
       if (b === null) {
         return null;
@@ -2303,6 +2591,10 @@ function emit_expr(sc: Scope, tm: HTerm, ty0: HTerm | null,
         return emit_expr(sc, got, ty, at);
       }
       const m = term_spine(x);
+      const crc = emit_crc(sc, m);
+      if (crc !== null) {
+        return crc;
+      }
       if (flat_call(x)) {
         return emit_spin(sc, m);
       }
@@ -2404,7 +2696,7 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
       }
       sc = { ...sc, rest: [] };
       const ck = term_spine(x);
-      if (ck.k === null) {
+      if (ck.k === null || crc_call(ck) !== null) {
         return emit_put(sc, dst, emit_expr(sc, x, ty, dst?.lay ?? sc.seg.ret));
       }
       const { h, ret } = fun_of(ck.k);
@@ -2802,6 +3094,7 @@ export function compile_book(book: Bend.Book): string {
   const tabs = c_header(segs, clos);
   // a spin may call one defined after it
   const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
+    ...FL.crcs.size > 0 ? [crc_c([...FL.crcs])] : [],
     spins.map((s) => s.head + ";").join("\n"),
     ...spins.map((s) => s.lines.join("\n"))].join("\n\n");
   const text = segs.map((seg) => {
