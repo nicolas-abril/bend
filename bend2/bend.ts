@@ -340,10 +340,11 @@ export type Parse = File & { book: Book; dir: string; pos: number; stk: number[]
 export type Span  = { file: File; beg: number; end: number; };
 
 // Machine
+export type Eqn   = { n: number; p: Eqn | null; t: HTerm | Name; s?: Span; m: number }
 export type LHS   = { t: HTerm; n: number; def: Name; qs: Quant[]; u?: Bool; z?: number };
 export type Frame =
   | { $: "APP"; x: HTerm; s?: Span }                                                                             // _(x)
-  | { $: "MAT"; t: Extract<HTerm, { $: "Mat" }>; e: HTerm; lhs: { t: () => HTerm; n: number } | null; s?: Span } // \{c:h;m}(_)
+  | { $: "MAT"; t: Extract<HTerm, { $: "Mat" }>; e: HTerm; lhs: Eqn | null; s?: Span } // \{c:h;m}(_)
   | { $: "VAR"; l: Extract<HTerm, { $: "Var" }>; a?: Extract<HTerm, { $: "Ann" }> }                              // a share cell being filled
   | { $: "MNA"; b: HTerm; s?: Span }                                                                             // _ <&> b
   | { $: "MNB"; a: HTerm; s?: Span }                                                                             // a <&> _
@@ -785,7 +786,7 @@ export function term_higher(tm: LTerm, env: Env = null): HTerm {
     }
     case "Let": {
       const b = tm;
-      const v = b.v.map((x) => term_higher(x, env));
+      const v = terms_map(b.v, term_higher, env);
       return Let(b.k, b.i, v, (xs: HTerm[]) => {
         let e = env;
         for (let j = 0; j < xs.length; j++) {
@@ -3004,10 +3005,25 @@ export function body_flatten(b: Body, vars: PVar[], fr: () => number): LTerm {
 // a rewrite demands its evidence and steps to its body on {==}, else
 // sticks as a value.
 
+// the equation of the def being run: its ref, then per step the argument a
+// lambda took (m < 0) or the constructor, of m fields, that an arm did
+function eqn_term(l: Eqn): HTerm {
+  const ls: Eqn[] = [];
+  for (; l.p !== null; l = l.p) {
+    ls.push(l);
+  }
+  let f = l.t as HTerm;
+  while (ls.length > 0) {
+    const { t, m, s } = ls.pop()!;
+    f = m < 0 ? term_apply(f, t as HTerm, s) : lhs_ext(f, t as Name, m);
+  }
+  return f;
+}
+
 export function term_wnf(book: Book, term: HTerm): HTerm {
   const frs: Frame[] = [];
   let tm: HTerm = term;
-  let lhs: { t: () => HTerm; n: number } | null = null;
+  let lhs: Eqn | null = null;
   let arm = -1; // the fields an arm's lambdas take before what it passes on
   main: while (true) {
     if (arm >= 0 && tm.$ !== "Lam" && tm.$ !== "Ann") {
@@ -3053,12 +3069,8 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
           break focus;
         } else {
           const fr = frs.pop() as Extract<Frame, { $: "APP" }>;
-          if (lhs !== null && lhs.n === 0) {
-            lhs = null;
-          } else if (lhs !== null) {
-            const pt: () => HTerm = lhs.t;
-            const pn: number = lhs.n;
-            lhs = { t: () => term_apply(pt(), fr.x, fr.s), n: pn - 1 };
+          if (lhs !== null) {
+            lhs = lhs.n === 0 ? null : { n: lhs.n - 1, p: lhs, t: fr.x, s: fr.s, m: -1 };
           }
           if (CELLS.log) {
             cell_take(fr.x, arm === 0 ? null : tm);
@@ -3081,7 +3093,7 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
       }
       case "Efq": {
         if (lhs !== null && lhs.n > 0 && frs.length > 0 && frs[frs.length - 1].$ === "APP") {
-          tm = lhs.t();
+          tm = eqn_term(lhs);
         }
         break focus;
       }
@@ -3111,8 +3123,7 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
         if (run < tld.n || tld.v === null) {
           break focus;
         }
-        const rf: HTerm = tm;
-        lhs = { t: () => rf, n: tld.n };
+        lhs = { n: tld.n, p: null, t: tm, s: undefined, m: -1 };
         tm = tld.v;
         continue main;
       }
@@ -3129,8 +3140,8 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
         switch (fr.$) {
           case "VAR": {
             switch (tm.$) {
-              case "Ctr": tm = Ctr(tm.k, tm.x.map((x) => term_cell(x)), tm.s); break;
-              case "ADT": tm = ADT(tm.k, tm.x.map((x) => term_cell(x)), tm.s, tm.r); break;
+              case "Ctr": tm = Ctr(tm.k, terms_map(tm.x, term_cell, "_"), tm.s); break;
+              case "ADT": tm = ADT(tm.k, terms_map(tm.x, term_cell, "_"), tm.s, tm.r); break;
               case "All": tm = All(tm.q, tm.k, tm.i, term_cell(tm.A), tm.B, tm.s); break;
               case "Mat": tm = Mat(tm.k, term_cell(tm.h), term_cell(tm.m), tm.s); break;
               case "Eql": tm = Eql(term_cell(tm.a), term_cell(tm.b), term_cell(tm.T), tm.s); break;
@@ -3182,12 +3193,8 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
                   }
                   case "Mat": {
                     if (t.k === ctr.k) {
-                      const fl = fr.lhs;
-                      if (fl === null) {
-                        lhs = null;
-                      } else {
-                        lhs = { t: () => lhs_ext(fl.t(), ctr.k, ctr.x.length), n: fl.n - 1 + ctr.x.length };
-                      }
+                      const n = ctr.x.length;
+                      lhs = fr.lhs && { n: fr.lhs.n - 1 + n, p: fr.lhs, t: ctr.k, s: undefined, m: n };
                       for (let j = ctr.x.length - 1; j >= 0; j--) {
                         frs.push({ $: "APP", x: term_cell(ctr.x[j]) });
                       }
@@ -3212,7 +3219,7 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
                 }
               }
             }
-            tm = term_apply(fr.lhs === null ? fr.t : fr.lhs.t(), fr.e, fr.s);
+            tm = term_apply(fr.lhs === null ? fr.t : eqn_term(fr.lhs), fr.e, fr.s);
             continue back;
           }
         }
