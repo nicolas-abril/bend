@@ -552,8 +552,9 @@ function intr_of(k: Name): Intr | undefined {
 
 function op_bare(t: HTerm): boolean {
   const s = term_strip(t);
-  return s.$ === "Var" || term_const(s) && !(FL.js && s.$ === "Ctr"
-    && (s.k in OPTIMIZED.Array || Bend.u32_from_term(s, "F32")! >= 2 ** 31));
+  return s.$ === "Var" || term_const(s) && !(s.$ === "Ctr"
+    && (s.k in OPTIMIZED.Array || FL.js
+    && Bend.u32_from_term(s, "F32")! >= 2 ** 31));
 }
 
 function tpl_ops(pre: string, names: string, C: string, JS = C) {
@@ -717,7 +718,7 @@ function lay_el(A: HTerm | null): Lay {
   const t = ty_wnf(A);
   if (t?.$ !== "ADT") {
     return ty_tag(t, "All Eql Typ Qnt") ? BOX
-      : die("an open Array element type");
+      : die("an open Array element type in " + Bend.name_key(FL.unit!.name));
   }
   const tld = tld_of(t.k);
   return lay_of(tld?.$ === "ADT" && tld.c[0] ? tele_unbind(tld.c[0].T).ret : A);
@@ -1245,23 +1246,25 @@ function flat_of(k: Name): boolean {
 // Io
 // ==
 
-function io_base(book: Bend.Book, t: HTerm): HTerm[] | null {
+function io_base(book: Bend.Book, t: HTerm, mod = false): HTerm | null {
   const io = book.tlds.IO;
   if (io?.$ !== "Def" || !io.b) {
     return null;
   }
-  const [h, xs] = Bend.term_unapply(Bend.term_wnf({ ...book, tlds:
-    Object.assign(Object.create(book.tlds), { IO: { ...io, v: null } }) }, t));
-  return h.$ === "Ref" && h.k === "IO" ? xs : null;
+  book = { ...book, tlds:
+    Object.assign(Object.create(book.tlds), { IO: { ...io, v: null } }) };
+  const ret = mod ? Bend.tele_unbind(book, t).ret : Bend.term_wnf(book, t);
+  return ret.$ === "App"
+    && ret.f.$ === "Ref" && ret.f.k === "IO" ? ret.x : null;
 }
 
 export function io_type(book: Bend.Book): HTerm | null {
   const main = book.tlds.main;
-  const xs = main?.$ === "Def" ? io_base(book, main.T) : null;
-  if (xs && def_foreign(main)) {
+  const type = main?.$ === "Def" ? io_base(book, main.T) : null;
+  if (type && def_foreign(main)) {
     die("main must be a filled def: a foreign main cannot anchor IO");
   }
-  return xs?.length === 1 ? xs[0] : null;
+  return type;
 }
 
 export function io_run(book: Bend.Book, args: string[]): number {
@@ -3056,7 +3059,7 @@ function eff_plain(k: Name, i: number): boolean {
 
 // A segment may fork if one it reaches does; Clo~apply reaches every
 // closure. The device holds what bangs reach (every closure, if a bang may
-// take one). rp pads the host's twelfth slot, freeing rax for the tail call.
+// take one). rp pads slot 12 (rax: tail calls), rq slot 23 (arm64's x9: probe).
 // WL_LOAD is a ladder: clang is O(n^2) on a fallthrough switch.
 
 function c_units(): Unit[] {
@@ -3120,9 +3123,8 @@ function c_header(segs: Seg[], clos: string[]): string {
   const reg = (f: string, k = n) => [...Array(k).keys()].map((i) =>
     f.replaceAll("#", String(i))).join(" ");
   const ws = reg("r#").split(" ");
-  if (n > 6) {
-    ws.splice(6, 0, "rp");
-  }
+  if (n > 6) ws.splice(6, 0, "rp");
+  if (n > 16) ws.splice(17, 0, "rq");
   defs.push(`CONSTV Fid FID_T[] = { ${entries.map((s) => `{ ${[s.params.length,
     s.frame === null ? 0 : s.params.length - s.frame.at.length,
     FL.bangs.has(s.def), !forky.has(s.fid)].map(Number).join(", ")} }`)
@@ -3439,13 +3441,13 @@ function js_def(k: Name, def: Bend.Def): void {
   file_push(sc, "");
 }
 
-// Across a host edge a Nat comes in as a number nat_in checks; text gets
-// U+FFFD for non-scalars.
+// Across a host edge nat_in checks a Nat, a U32 is masked; text gets U+FFFD
+// for non-scalars.
 function host(A: HTerm | null, x: string, out: boolean): string {
   const k = ty_adt(A)?.k;
   return k === "Char" || k === "String" ? `str_${out ? "out" : "in"}(${x})`
-    : k === "Nat" && !out ? `nat_in(${x})`
-    : k === "F32" && !out ? `Math.fround(${x})` : x;
+    : out ? x : k === "Nat" ? `nat_in(${x})`
+    : k === "F32" ? `Math.fround(${x})` : k === "U32" ? `${x} >>> 0` : x;
 }
 
 // A module (the .bend loader, -o <out>.mjs) exports its own callable defs.
@@ -3453,8 +3455,8 @@ export function js_lib(book: Bend.Book, mod = false): string {
   FL = file_new(book, true);
   const outs = !mod ? null : [...new Set(FL.book.order)].filter((k) => {
     const t = tld_of(k);
-    return done_live(t) && !t.b && t.x === 0 && io_base(FL.book, t.T) === null
-      && !k.includes(":");
+    return done_live(t) && !t.b && t.x === 0 && !k.includes(":")
+      && !io_base(FL.book, t.T, true);
   });
   file_book(outs ?? ["main"]);
   for (const [k, def] of done_defs(fun_runs)) {
@@ -6925,16 +6927,12 @@ int main(int argc, char** argv) {
       }
       i += 1;
     } else if (!strcmp(a, "--gpu")) {
-      double n   = strtod(v, &end);
-      u64    mul = !strcmp(end, "GB") ? 1ull << 30
-        : !strcmp(end, "MB") ? 1ull << 20 : 0;
-      mem = (u64)(n * (double)mul);
-      if (!strcmp(v, "off")) {
-        gpu = 0;
-      } else if (!strcmp(v, "on")
-        || (mem >= 16384 && end == v + strspn(v, "0123456789."))) {
-        gpu = 1;
-      } else {
+      double n = strtod(v, &end);
+      n  *= !strcmp(end, "GB") ? 1 << 30 : !strcmp(end, "MB") ? 1 << 20 : 0;
+      mem = n >= 16384 && n < 0x1p64 && end == v + strspn(v, "0123456789.")
+        ? n : 0;
+      gpu = strcmp(v, "off") != 0;
+      if (gpu && strcmp(v, "on") && !mem) {
         err_fail("expected on, off or a size like 4GB after --gpu");
       }
       i += 1;
@@ -7145,10 +7143,11 @@ function cli(argv) {
       process.exit(0);
     } else {
       const re = a === "--threads" ? /^0*[1-9]\d*$/ : a === "--gpu"
-        ? /^(on|off|(\d*(?:\.\d*)?)([GM])B)$/ : undefined;
+        ? /^(on|off|([\d.]*)([GM])B)$/ : undefined;
       const m  = re?.exec(argv[++i]);
       if (!m || m[3]
-        && !(m[2] * 2 ** (m[3] === "G" ? 30 : 20) >= 16384)) {
+        && !((m[2] *= 2 ** (m[3] === "G" ? 30 : 20)) >= 16384
+          && m[2] < 2 ** 64)) {
         io_errs("bend: " + (re === undefined ? "unknown runtime option " + a
           : a === "--gpu" ? "expected on, off or a size like 4GB after --gpu"
           : "expected a thread count of 1 or more after --threads"));
