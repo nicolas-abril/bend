@@ -12762,7 +12762,7 @@ function c_header(segs: Seg[], clos: string[]): string {
   ...[...cids.values()].some(([, , r]) => r) ? ["#define BEND_RAW 1",
     `CONSTV u8 CID_RAW[] = { ${[...cids.values()].map(([, , r]) => r ?? 0)
       .join(", ")} };`, "#define cid_terms(x) (CID_T[x].ar - CID_RAW[x])"]
-    : ["#define BEND_RAW 0"],
+    : ["#define BEND_RAW 0", "#define cid_terms cid_arity"],
   `#define SEAL_CASES ${[...cids.keys()].map((k) => [k, node_bm(k)] as const)
     .filter(([k, m]) => node_seal(k) && m && ~m && popcount(m) <= 8)
     .map(([k, m]) => `case ${cid_mac(k)}: ${[...Array(32).keys()]
@@ -14626,9 +14626,12 @@ INLINE void heap_free(Env e, u32 cls, u64 loc) {
     e.mem[loc + i] = RFC_BIT | TAG_CTR << 56 | LOC_MASK;
   }
 #endif
+  // The count goes first: with the pointer first, a program that frees a node
+  // and allocates it at once runs 12% slower (closures/twolevel). Nobody else
+  // can see the order: the row and the node are this lane's until heap_hand.
+  ALC_LEN(e, cls) += 1ull << cls;
   e.mem[loc]       = ALC_AT(e, cls);
   ALC_AT(e, cls)   = loc;
-  ALC_LEN(e, cls) += 1ull << cls;
   if (!DEVICE && ALC_LEN(e, cls) >> 63 == 0) {
     heap_hand(e, cls);
   }
@@ -15352,11 +15355,7 @@ DROP void term_drop(Env e, Term t) {
     if (!term_triv(t) && term_tag(t) == TAG_CTR) {
       u64 loc = term_loc(t);
       u32 n = cid_arity(term_aux(t)), i = 1;
-#if BEND_RAW
       u32 m = cid_terms(term_aux(t));
-#else
-      u32 m = n;
-#endif
       while (i < m && term_triv(H[loc + i - 1])) ++i;
       if (i == m && n <= ${WIDE} && !err_spun(e, &step)) {
         t = H[loc + m - 1];
@@ -15471,11 +15470,7 @@ FAR void term_fall(Env e, Term t, u32 d) {
       return;
     }
     u64 loc = term_loc(t);
-#if BEND_RAW
     u32 m = cid_terms(aux);
-#else
-    u32 m = n;
-#endif
     u32 at = m - 1 - CID_T[aux].spine;
     Term nx = m ? e.mem[loc + at] : 0;
     for (u32 j = 0; j < m; j += 1) {
@@ -15492,10 +15487,30 @@ FAR void term_fall(Env e, Term t, u32 d) {
   }
 }
 
+// Owned nodes: a pair whose first word holds no box, as a list's nodes are,
+// is freed here, and its second word after it; an array, a buffer or a
+// closure goes to the walk.
+FAR void term_pairs(Env e, Term t) {
+  do {
+    u32 aux = term_aux(t);
+    u64 loc = term_loc(t);
+    if (term_tag(t) != TAG_CTR) {
+      term_drop(e, t);
+      return;
+    }
+    if (cid_terms(aux) != 2 || !term_triv(e.mem[loc])) {
+      term_fall(e, t, 0);
+      return;
+    }
+    t = e.mem[loc + 1];
+    heap_free(e, cls_fit(cid_arity(aux)), loc);
+  } while (rfc_last(e, &t));
+}
+
+// Most calls only lower a count: they go no further, and need no frame.
 FAR void term_sunk(Env e, Term t) {
-  // past its count, an array, a buffer or a closure goes to the walk
   if (rfc_last(e, &t)) {
-    term_tag(t) == TAG_CTR ? term_fall(e, t, 0) : term_drop(e, t);
+    term_tag(t) == TAG_CTR ? term_pairs(e, t) : term_drop(e, t);
   }
 }
 #else
