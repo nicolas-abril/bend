@@ -3,8 +3,10 @@
 # from 160 places with new lambdas each, more than CLO_GROW lets br be
 # copied (4096 / 28 lines). Its copies cost no code their call would not,
 # so each site still gets one: in a tail and in an operand (every odd s
-# adds 1 to br's answer). 20,000 steps; IO.now keeps the count out of
+# adds 1 to br's answer). 2,000 steps; IO.now keeps the count out of
 # constant folding.
+# The output is the same where the copies are lost: then the C has br itself
+# as a segment (read where the gate knows #c lines).
 import Base
 
 def br(-A: Type, c: Bool, a: Unit -> A, b: Unit -> A) -> A:
@@ -508,6 +510,7 @@ def main() -> IO(Unit):
   do IO<Unit>:
     t : Nat <- IO.now()
     +z : U32 = U32.from_nat(Nat.mod(t, 1n))
-    IO.print(U32.show(go(20000n, (0 + z : U32), 1)))
+    IO.print(U32.show(go(2000n, (0 + z : U32), 1)))
 
-#|2064448897
+#|300819865
+#c- FID_br
