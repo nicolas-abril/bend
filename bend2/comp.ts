@@ -12734,40 +12734,6 @@ function c_header(segs: Seg[], clos: string[]): string {
     `CONSTV u64 TAB_${i}[] = { ${r} };`)].join("\n\n");
 }
 
-// Continuations alike but for their locals' names and their own id (WL_SEQ
-// names it) are one segment: a return through one target predicts.
-// A segment's code with its locals renumbered, kept across rounds until a
-// round renames an id in its lines.
-function segs_fuse(segs: Seg[], dev: Set<string>,
-  keys = new Map<Seg, string>()): Seg[] {
-  const seen = new Map<string, string>();
-  const dup = new Map<string, string>();
-  const to = (w: string) => dup.get(w) ?? w;
-  for (const s of segs.filter((s) => s.frame !== null)) {
-    dup.set(s.fid, memo(seen, memo(keys, s, () => {
-      const ids = new Map<string, number>();
-      return [...seg_take(s), s.spin, ...s.lines].join("\n")
-        .replace(/\b(_\w*_\d+|FID_\w+)\b/g, (m) => m === s.fid ? ""
-          : m[0] === "F" ? m : "_" + memo(ids, m, () => ids.size));
-    }), () => s.fid));
-    if (dev.has(s.fid)) {
-      dev.add(to(s.fid));
-    }
-  }
-  const out = segs.filter((s) => to(s.fid) === s.fid);
-  for (const s of out) {
-    let moved = false;
-    s.lines = s.lines.map((l) => {
-      const r = l.includes("FID_") ? l.replace(/\bFID_\w+/g, to) : l;
-      moved ||= r !== l;
-      return r;
-    });
-    moved && keys.delete(s);
-    s.refs = new Set([...s.refs].map(to));
-  }
-  return out.length < segs.length ? segs_fuse(out, dev, keys) : out;
-}
-
 // A grow runs what precedes a fork on few threads; where a def that forks
 // lazily reaches its leaf, an outer spin (one only segments call) whose step
 // runs a loop, a grow thread would run the whole leaf while the other
@@ -13322,8 +13288,7 @@ export function compile_book(book0: Bend.Book): string {
   const wide = [...FL.bangs].some((k) => fun_of(k).live.some(([, , A]) =>
     ty_holds(A, { tags: "ADT Typ Qua Min Eql", not: true })));
   const dev0 = reach([...[...FL.bangs].map(seg_fid), ...wide ? clos : []]);
-  const segs0 = segs_fuse(all.filter((s) => !s.native && live.has(s.fid)),
-    dev0);
+  const segs0 = all.filter((s) => !s.native && live.has(s.fid));
   const spins = all.filter((s) => s.native && live.has(s.fid));
   leaf_defer(segs0, spins, dev0);
   lane_check(spins);
