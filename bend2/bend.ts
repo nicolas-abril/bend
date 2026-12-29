@@ -3409,14 +3409,14 @@ function cell_class(t: Cell): Cell {
 // values lead to, so it comes up only once these were found EQ. The one "or",
 // a kind under a meet, tries its first half in a call with a list of its own,
 // which takes nothing from this one and leaves nothing in it.
-// len counts the parts gone into on the way to an item, 65536 at most, where
+// len counts the parts gone into on the way to an item, 32768 at most, where
 // an endless comparison ends as a stack overflow. A field and a type's
 // argument count, last or not, and so does any other part but the last: an
 // endless chain of those alone (functions that answer functions) has no end.
 type Goal = { mode: "EQ" | "LE" | "ONE"; lhs: HTerm; rhs: HTerm; dep: number; len: number };
 
 function goal(todo: Goal[], mode: Goal["mode"], lhs: HTerm, rhs: HTerm, dep: number, len: number): true {
-  if (len > 65536) {
+  if (len > 32768) {
     throw new RangeError("Maximum call stack size exceeded");
   }
   if (lhs !== rhs) {
