@@ -7239,7 +7239,7 @@ function anf(t: HTerm, ty: HTerm | null = null): HTerm {
   const binds: [Of<"Var">, HTerm][] = [];
   let stay = false;
   const cut = (r: HTerm, T: HTerm | null) => {
-    if (term_spine(r).k === null || stay && flat_call(r)) {
+    if (term_spine(r).k === null || stay && flat_call(r) || proj_q(r)) {
       return r;
     }
     const p = probe("h");
@@ -7418,6 +7418,63 @@ function emit_jump(sc: Scope, args: string[], k: Name, bang = false,
     `WL_AGAIN(${sc.seg.fid});`);
 }
 
+// A def that is a projection, of a variable or of another: read in place
+// (view), it is not worth a name.
+function proj_q(t: HTerm): boolean {
+  const m = term_spine(t);
+  if (!flat_call(t) || m.xs.length !== 1 || m.tld?.$ !== "Def" || !m.tld.e) {
+    return false;
+  }
+  let b = Bend.term_strip(m.tld.e);
+  while (b.$ === "Lam" || b.$ === "Mat"
+    && Bend.term_strip(b.m).$ === "Efq") {
+    b = Bend.term_strip(b.$ === "Lam" ? b.f : b.h);
+  }
+  const x = term_strip(m.xs[0]);
+  return b.$ === "Var" && (x.$ === "Var" || proj_q(x));
+}
+
+// What a getter, or a getter of a getter, reads: its root variable, and the
+// place in it. A call that borrows is lent the place, with no copy of the
+// records between. Only binders and matches of one arm are followed, never a
+// computation or a branch.
+function view(sc: Scope, x: HTerm): [Of<"Var">, Val] | null {
+  if (x.$ === "Var") {
+    const p = probe_of(x), v = sc.uses.get(p)?.val;
+    return v && !v.lay.grp ? [p, v] : null;
+  }
+  const m = term_spine(x);
+  if (!flat_call(x) || m.xs.length !== 1 || m.tld?.$ !== "Def"
+    || !m.tld.e) {
+    return null;
+  }
+  const src = view(sc, term_strip(m.xs[0]));
+  if (!src) {
+    return null;
+  }
+  const args = m.live.map((on) => on ? src[1] : undefined).reverse();
+  const env: (Val | undefined)[] = [];
+  let t = Bend.term_strip(m.tld.e);
+  while (args.length > 0) {
+    const v = args.pop();
+    if (t.$ === "Lam") {
+      env[t.i] = v;
+      t = Bend.term_strip(t.f);
+    } else if (t.$ === "Mat" && v?.lay.arms?.[t.k]
+      && Object.keys(v.lay.arms).length === 1) {
+      const fs = val_arm(v);
+      for (const d of ctr_tail(FL.book.ctrs[t.k]).reverse()) {
+        args.push(dom_live(d) ? fs.pop() : undefined);
+      }
+      t = Bend.term_strip(t.h);
+    } else {
+      return null;
+    }
+  }
+  const v = t.$ === "Var" && env[t.i];
+  return v ? [src[0], v] : null;
+}
+
 function emit_args(sc: Scope, ck: Spine, jump = false, fork = false,
   inl = false, lend: boolean[] | null = null,
   mine: boolean[] | null = null): Val[] {
@@ -7437,6 +7494,9 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false,
   }
   ck.all.forEach((a, q) =>
     fact("arg", arg_key(k, q)) && facts_hot(sc.def, a, true));
+  const fields = xs.map((x, i) => brw[i] && !slot[i]
+    && !FL.grps.has(k) && x.$ === "App" ? view(sc, x) : null);
+  fields.forEach((r, i) => r && (xs[i] = r[0]));
   const vars = xs.filter((x) => x.$ === "Var");
   const g = FL.grps.get(k);
   const at = (i: number) => g?.gs.find((y) => y.i === i)?.lay ?? lays[i];
@@ -7478,10 +7538,10 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false,
       // which is sunk whole, with no walk.
       const a = ty_adt(live[i]?.[2])?.k ?? "Array";
       const d = tld_of(a);
-      if (mine && !mine.some(Boolean) && brw[i] && dead && !twin && !fork
-        && lays[i] === BOX && !slot[i] && !g && !FL.rets.has(k)
-        && fact("walk", at) && !fact("stop", at) && !fact("hand", at)
-        && bd.val.ws.length > 0
+      if (mine && !mine.some(Boolean) && brw[i] && !fields[i] && dead
+        && !twin && !fork && lays[i] === BOX && !slot[i] && !g
+        && !FL.rets.has(k) && fact("walk", at) && !fact("stop", at)
+        && !fact("hand", at) && bd.val.ws.length > 0
         && val_owned(bd.val).length === bd.val.ws.length
         && a !== "Array" && d?.$ === "ADT" && !d.c.some((c) => pk_of(c.k))) {
         mine[i] = true;
@@ -7500,7 +7560,7 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false,
       } else if (!fork) {
         bind_set(sc, p, bd, Math.max(bd.n - 1, 1));
       }
-      b = bd.val;
+      b = fields[i]?.[1] ?? bd.val;
       if (lend?.[i]) {
         bind_keep(sc, bd, "rfc_seal(e, $)");
         return b;
