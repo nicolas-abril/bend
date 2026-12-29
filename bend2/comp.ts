@@ -15296,8 +15296,9 @@ INLINE DEV u32* pk_hi(DEV u64* H, u64 b) {
   return (DEV u32*)&H[b + 1] + 1;
 }
 
+// (of the count's own half: other threads change that)
 INLINE u32 pk_cls(DEV u64* H, u64 b) {
-  return (u32)(H[b + 1] >> 56);
+  return a32_load(pk_hi(H, b)) >> 24;
 }
 
 INLINE u32 pk_refs(DEV u64* H, u64 b) {
@@ -15335,6 +15336,25 @@ INLINE void pk_acq(DEV u64* H, u64 b) {
 #else
   a32_acq(pk_hi(H, b));
 #endif
+}
+
+// Whether b has one reference, and so its holder may write in it: what the
+// others did there comes first (each lets go by a release).
+INLINE bool pk_own(DEV u64* H, u64 b) {
+#if DEVICE
+  if (pk_refs(H, b) != 1) {
+    return 0;
+  }
+  pk_acq(H, b);
+  return 1;
+#else
+  return (a32_load_acq(pk_hi(H, b)) & 0xFFFFFF) == 1;
+#endif
+}
+
+// whether t is an owner alone on its block, not counted
+INLINE bool pk_alone(DEV u64* H, Term t) {
+  return t >> 56 == TAG_PKO && pk_own(H, term_loc(t));
 }
 
 // a new block of class cls, its cells at [cur, end), one reference
@@ -16125,11 +16145,14 @@ FAR Term pk_cons_slow(Env e, u32 CONS, THR Term* ws) {
   if (triv && pk_tag(t)) {
     u64 a = pk_at(H, t), w = term_peek(H, t), b = pk_block(H, t);
     u64 len = pk_base(b, L) + pk_end(H, b, L) - a;
-    if (pk_refs(H, b) == 1 && (!term_rfc(t)
-      || (a32_load(a32_at(H, term_loc(t))) & RFC_CNT) == 1)) {
-      pk_acq(H, b);
+    // the count over it first: who let go of that may have sliced b before
+    bool one = !term_rfc(t);
+    if (!one && (a32_load(a32_at(H, term_loc(t))) & RFC_CNT) == 1) {
+      a32_acq(a32_at(H, term_loc(t)));
+      one = 1;
+    }
+    if (one && pk_own(H, b)) {
       if (term_rfc(t)) {
-        a32_acq(a32_at(H, term_loc(t)));
         heap_free(e, 0, term_loc(t));
       }
       if (w != b) {
@@ -16143,7 +16166,7 @@ FAR Term pk_cons_slow(Env e, u32 CONS, THR Term* ws) {
       term_sink(e, t);
       t = c;
     }
-    if (term_tag(t) == TAG_PKO && !term_rfc(t) && pk_refs(H, term_loc(t)) == 1) {
+    if (pk_alone(H, t)) {
       a = H[term_loc(t)] -= n;
       pk_put(H, a, ws, W, TI, L);
       return t;
@@ -16154,11 +16177,6 @@ FAR Term pk_cons_slow(Env e, u32 CONS, THR Term* ws) {
     H[l + j] = j == TI ? t : ws[j];
   }
   return term_ctr(CONS, l);
-}
-
-// whether t is an owner alone on its block, not counted
-INLINE bool pk_alone(DEV u64* H, Term t) {
-  return t >> 56 == TAG_PKO && pk_refs(H, term_loc(t)) == 1;
 }
 
 INLINE Term pk_cons(Env e, u32 CONS, u32 W, u32 TI, u32 NIL, u32 L,
