@@ -7468,13 +7468,16 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false,
       // parameter (rets), a slot or a group, nor where the def hands a part
       // of it on to another def in a tail call (fact hand): the copy would
       // give that def an owned box, and the own fact it takes there would
-      // make every other site of it keep what it lends.
+      // make every other site of it keep what it lends. Nor a packed list,
+      // which is sunk whole, with no walk.
+      const a = ty_adt(live[i]?.[2])?.k ?? "Array";
+      const d = tld_of(a);
       if (mine && !mine.some(Boolean) && brw[i] && dead && !twin && !fork
         && lays[i] === BOX && !slot[i] && !g && !FL.rets.has(k)
         && fact("walk", at) && !fact("stop", at) && !fact("hand", at)
         && bd.val.ws.length > 0
         && val_owned(bd.val).length === bd.val.ws.length
-        && (ty_adt(live[i]?.[2])?.k ?? "Array") !== "Array") {
+        && a !== "Array" && d?.$ === "ADT" && !d.c.some((c) => pk_of(c.k))) {
         mine[i] = true;
         sc.uses.delete(p);
         const v = val_to(sc, bd.val, lays[i]);
