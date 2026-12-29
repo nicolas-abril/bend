@@ -1,5 +1,5 @@
-# two chains of 60000 constructors compare: what is left of a comparison is not
-# on the stack
+# two chains of 32700 constructors compare: what is left of a comparison is not
+# on the stack, which held 31874 at most, and a path may have 32768 parts
 import Base
 
 def up(n: Nat, x: Nat) -> Nat:
@@ -12,7 +12,7 @@ def du(n: Nat, x: Nat) -> Nat:
     case 0n: x
     case 1n+p: 1n+du(p, x)
 
-def f(+x: Nat) -> {up(60000n, x) == du(60000n, x) : Nat}:
+def f(+x: Nat) -> {up(32700n, x) == du(32700n, x) : Nat}:
   {==}
 
 #|ALL PROOFS CHECK
