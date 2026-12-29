@@ -20,7 +20,7 @@ DEAD = {"perceus/rbtree-ck/main.bend", "perceus/rbtree-ck-unsafe/main.bend"}
 
 def gone(r):
     # integration's run is start-up only (under 2 ms) where main's took over 10x longer: the work was
-    # done at compile time (#66) or memoized away (#68)
+    # done at compile time (#66) or memoized away (#104)
     c = r.get("run1")
     return c is not None and c["int"]["median"] < 0.002 and c["int"]["median"] / c["main"]["median"] < 0.1
 
@@ -206,8 +206,8 @@ def summ(rs, key):
 md.append("\n### Collection: per suite\n")
 md.append("Ratios are integration / main of the medians; geomeans over the suite's programs outside the set-apart ones "
           "(the column `with set-apart` includes them). Wins/losses: ratio below 0.97 / above 1.03.\n")
-md.append("| suite | programs | set apart | run 1T geomean | wins / losses | with set-apart | run 10T geomean (ports) | wins / losses | compile (emit+cc) geomean | emit geomean | cc geomean | RSS 1T geomean |")
-md.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+md.append("| suite | programs | set apart | run 1T geomean | wins / losses | with set-apart | run 10T geomean (ports) | wins / losses | compile (emit+cc) geomean | emit geomean | cc geomean | RSS 1T geomean | emit RSS | cc RSS |")
+md.append("|---|" + "---:|" * 13)
 allk = defaultdict(list)
 
 
@@ -220,9 +220,10 @@ def suite_row(name, rs):
     ge = summ(keep, "emit")[0]
     gcc = summ(keep, "cc")[0]
     grss = geo([r["run1"]["int"]["rss"] / r["run1"]["main"]["rss"] for r in keep if "run1" in r])
-    return "| %s | %d | %d | %s | %d / %d | %s | %s | %s | %s | %s | %s | %s |" % (
+    mem = lambda k: geo([r[k]["int"]["rss"] / r[k]["main"]["rss"] for r in keep if k in r])
+    return "| %s | %d | %d | %s | %d / %d | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
         name, len(rs), len(rs) - len(keep), fr(g1), w1, l1, fr(ga), fr(g10) if n10 else "-", ("%d / %d" % (w10, l10)) if n10 else "-",
-        fr(gc), fr(ge), fr(gcc), fr(grss))
+        fr(gc), fr(ge), fr(gcc), fr(grss), fr(mem("emit")), fr(mem("cc")))
 
 
 for s in SUITES:
@@ -242,7 +243,7 @@ for s in SUITES:
     md.append("<details><summary>%s (%d programs)</summary>\n" % (s, len(rs)))
     has10 = any("run10" in r for r in rs)
     head = "| program | run 1T main | run 1T int | × | runs |" + (" run 10T main | run 10T int | × |" if has10 else "") + \
-           " compile main | compile int | × | RSS main | RSS int | node |"
+           " compile main | compile int | × | emit × | clang × | RSS main | RSS int | node |"
     md.append(head)
     md.append("|" + "---|" + "---:|" * (head.count("|") - 2))
     for r in sorted(rs, key=lambda r: r["p"]):
@@ -256,7 +257,7 @@ for s in SUITES:
         if has10:
             c10 = r.get("run10")
             row += [fpm(c10["main"]), fpm(c10["int"]), "**%s**" % fr(ratio(c10))] if c10 else ["", "", ""]
-        row += [fs(r["comp_main"]), fs(r["comp_int"]), fr(r["comp_ratio"]), fmb(c["main"]["rss"]), fmb(c["int"]["rss"]), r["node"].replace("cluster-", "")]
+        row += [fs(r["comp_main"]), fs(r["comp_int"]), fr(r["comp_ratio"]), fr(ratio(r["emit"])), fr(ratio(r["cc"])), fmb(c["main"]["rss"]), fmb(c["int"]["rss"]), r["node"].replace("cluster-", "")]
         md.append("| " + " | ".join(row) + " |")
     md.append("\n</details>\n")
 

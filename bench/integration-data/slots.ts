@@ -3,15 +3,20 @@
 // exit. Uses the gate library's ssh; a node's first session opens its mux.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import * as lib from "/private/tmp/bend-opt/rem2/int/gates/_lib.ts";
+import * as lib from "/private/tmp/bend-opt/doc-exp/int/gates/_lib.ts";
 
 export { lib };
 
 const DIR = "/tmp/bend-cluster-slots";
 const STALE = 20 * 60 * 1000;
 const held: string[] = [];
+// SLOTS: which slots this run may take (GPU programs: 0,3 only). Left out: 26 and 168 (no bun), 8, 16, 156 (no answer)
+// and every node of STUCK-GPU-NODES.txt.
+const MAY = new Set((process.env.SLOTS ?? "0,3").split(",").map(Number));
+const OUT = new Set([26, 168, 8, 16, 156, 78, ...fs.readFileSync("/Users/macolas/Software/bend-opt-results/consolidate/STUCK-GPU-NODES.txt", "utf8").split("\n").map((l) => parseInt(l)).filter((n) => n > 0)]);
 
 function take(slot: number): boolean {
+  if (!MAY.has(slot)) return false;
   const dir = path.join(DIR, "slot" + String(slot));
   const file = path.join(dir, "lock.json");
   try {
@@ -54,6 +59,7 @@ export function lock(want: number, leave = 1): number[] {
     console.error("no free slot");
     process.exit(2);
   }
+  nodes.splice(0, nodes.length, ...nodes.filter((n) => !OUT.has(n)));
   const t = setInterval(() => {
     for (const d of held) {
       try { fs.writeFileSync(path.join(d, "lock.json"), JSON.stringify({ pid: process.pid, time: Date.now() })); } catch {}

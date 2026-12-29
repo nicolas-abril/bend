@@ -8,8 +8,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { lib, lock, free } from "./slots.ts";
 
-const G = "/private/tmp/bend-opt/rem2";
-const R = "/Users/macolas/Software/bend-opt-results/remeasure2";
+const G = "/private/tmp/bend-opt/doc-exp";
+const R = "/Users/macolas/Software/bend-opt-results/consolidate/doc";
 const S = "/Users/macolas/Software";
 const [outdir, filter] = process.argv.slice(2);
 const raw = path.join(outdir, "raw");
@@ -59,8 +59,8 @@ function pack(name: string): Buffer {
     archive(path.join(S, "bend2-libs"), path.join(d, "d", "bend2-libs"));
     fs.cpSync(path.join(S, "bend2-tar-demo", "bench", "corpus", "silesia"), path.join(d, "corpus"), { recursive: true });
   } else if (name === "tarnew") {
-    // the tar tool and libraries as they are now (origin/main), beside the pinned ones
-    for (const [r, c] of [["bend2-tar-demo", "2e91a8b"], ["bend2-libs", "1b21f76"]]) {
+    // the tar tool and libraries as they are now (origin/main), beside the pinned ones (2026-12-26)
+    for (const [r, c] of [["bend2-tar-demo", "704f489"], ["bend2-libs", "45d040b"]]) {
       fs.mkdirSync(path.join(d, "d", r), { recursive: true });
       const q = child.spawnSync("sh", ["-c", `git -C ${path.join(S, r)} archive ${c} | tar -xf - -C ${path.join(d, "d", r)}`]);
       if (q.status !== 0) throw new Error("archive " + r + ": " + q.stderr);
@@ -110,12 +110,13 @@ const skip = new Set((process.env.SKIP ?? "").split(",").filter((x) => x !== "")
 const nodes: number[] = [];
 const probes: string[] = [];
 await Promise.all(all.map(async (n) => {
-  const g = await lib.ssh(n, "sysctl -n vm.loadavg; ps -Ao pcpu,comm -r | sed -n 2p", undefined, 40_000);
-  const [la, top] = g.out.trim().split("\n");
+  const g = await lib.ssh(n, "sysctl -n vm.loadavg; ps -Ao pcpu,comm -r | sed -n 2p; ioreg -r -d 1 -c AGXAccelerator | grep -oE '\"(Device Utilization %|In use system memory)\"=[0-9]+' | tr '\\n' ' '", undefined, 40_000);
+  const [la, top, gp] = g.out.trim().split("\n");
   const l1 = Number((la ?? "").replace(/[{}]/g, "").trim().split(/\s+/)[0]);
   const cpu = Number((top ?? "").trim().split(/\s+/)[0]);
-  const ok = g.code === 0 && l1 < 2 && cpu < 50 && !skip.has(lib.node_name(n));
-  probes.push(lib.node_name(n) + " " + (ok ? "use" : "skip") + " " + (la ?? "") + " | " + (top ?? g.err.trim().split("\n").pop()));
+  const gu = Number(/Utilization %"=(\d+)/.exec(gp ?? "")?.[1] ?? 0), gm = Number(/system memory"=(\d+)/.exec(gp ?? "")?.[1] ?? 0);
+  const ok = g.code === 0 && gu < 60 && gm < 2e9 && l1 < 2 && cpu < 50 && !skip.has(lib.node_name(n));
+  probes.push(lib.node_name(n) + " " + (ok ? "use" : "skip") + " " + (la ?? "") + " gpu " + gu + "% " + (gm / 1e9).toFixed(1) + " GB | " + (top ?? g.err.trim().split("\n").pop()));
   if (ok) nodes.push(n);
 }));
 fs.appendFileSync(path.join(outdir, "nodes.txt"), new Date().toISOString() + "\n" + probes.sort().join("\n") + "\n");
@@ -128,14 +129,14 @@ let done = 0;
 const t0 = Date.now();
 async function job(j: J, node: number): Promise<void> {
   used.add(node);
-  const B = "$HOME/remeasure2/base-" + SUM;
-  const script = `${lib.BUN_OK} B=${B}; [ -f $B/ok ] || { echo @@NEEDBASE; exit 0; }; W=$HOME/remeasure2/w-${j.id};`
+  const B = "$HOME/bend-doc/base-" + SUM;
+  const script = `${lib.BUN_OK} B=${B}; [ -f $B/ok ] || { echo @@NEEDBASE; exit 0; }; W=$HOME/bend-doc/w-${j.id};`
     + ` rm -rf $W; mkdir -p $W; cd $W; ${j.pack ? "tar -xzf - || exit 3;" : ""} B=$B /usr/bin/python3 -I $B/nodejob.py ${j.args} 2>&1;`
     + ` cd; rm -rf $W`;
   for (let tries = 0; ; tries++) {
     const got = await lib.ssh(node, script, j.pack ? pack(j.pack) : undefined, 90 * 60 * 1000);
     if (got.out.includes("@@NEEDBASE") && tries < 2) {
-      const s = await lib.ssh(node, `rm -rf $HOME/remeasure2/base-*; mkdir -p ${B} && tar -xzf - -C ${B} && touch ${B}/ok && echo OK`, BASE, 10 * 60 * 1000);
+      const s = await lib.ssh(node, `rm -rf $HOME/bend-doc/base-*; mkdir -p ${B} && tar -xzf - -C ${B} && touch ${B}/ok && echo OK`, BASE, 10 * 60 * 1000);
       if (!s.out.includes("OK")) throw new Error("node", { cause: s.err });
       has.add(node);
       continue;
@@ -152,7 +153,7 @@ async function job(j: J, node: number): Promise<void> {
 try {
   await lib.node_pool(nodes, todo.map((j) => (node: number) => job(j, node)));
 } finally {
-  fs.writeFileSync(path.join(outdir, "used-nodes.txt"), [...used].sort((a, b) => a - b).map(lib.node_name).join("\n") + "\n");
+  fs.appendFileSync(path.join(outdir, "used-nodes.txt"), [...used].sort((a, b) => a - b).map(lib.node_name).join("\n") + "\n");
   fs.rmSync(tmp, { recursive: true, force: true });
   free();
 }
