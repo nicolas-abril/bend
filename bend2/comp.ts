@@ -5158,6 +5158,17 @@ function flow_analyse(defs: Name[], es: Map<Name, any>) {
   return { F, param, ret, calls, doms };
 }
 
+// Empties every cache that a layout or a body of the book went into, once a
+// pass has rewritten its defs: a def fused or cored from an old body would
+// call the new defs by their old types.
+function book_facts(): void {
+  FL.made = Object.create(null);
+  for (const m of [FL.lays, FL.nodes, FL.holds, FL.hold, FL.funs, FL.idioms,
+    FL.sames, FL.raws, FL.fuses, FL.fusable]) {
+    m.clear();
+  }
+}
+
 function flow_book(roots: Name[]): void {
   if (FL.js || FLOWED.has(FL)) {
     return;
@@ -5299,9 +5310,7 @@ function flow_book(roots: Name[]): void {
     book.tlds[d] = def;
   }
   FL.book = book;
-  for (const m of [FL.lays, FL.nodes, FL.holds, FL.hold, FL.funs]) {
-    m.clear();
-  }
+  book_facts();
   FL.teles = new WeakMap();
 }
 
@@ -5478,9 +5487,7 @@ function drop_book(roots: Name[]): void {
     }
   }
   if (FL.book !== book) {
-    for (const m of [FL.lays, FL.nodes, FL.holds, FL.hold, FL.funs]) {
-      m.clear();
-    }
+    book_facts();
   }
 }
 
