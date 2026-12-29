@@ -5699,7 +5699,7 @@ function file_new(book: Bend.Book, js: boolean) {
     // every spin's lanes, for lane_check once all are emitted
     lanes: [] as Lane[],
     picks: new Map<Name, boolean>(),
-    outs: new WeakMap<Val, { fl: boolean[]; m?: Spine }>(),
+    outs: new WeakMap<Val, { fl: boolean[]; step?: boolean }>(),
     brts: new WeakMap<HTerm, Set<Of<"Var">>>(),
     crcs: new Set<number>(),
   };
@@ -10499,34 +10499,38 @@ function ty_floats(T: HTerm | null, lay: Lay): boolean[] {
   return fs.length === lay.ks.length ? fs : lay.ks.map(() => false);
 }
 
-// How a match puts its words. A table's read, if its arms are constants
-// (mat_rows), comes before this. Else:
-// - "step": branches the host is told to keep (PICK). The match is of a pick
-//   def's call that picks a loop's next index or state on a predictable test
-//   (pick_step): a select would make each step wait on the last one's read.
-// - "arms": plain branches, for a match that is no pick or holds a box, and
-//   for a pick on a test that a step of the same loop takes too: as a select,
-//   clang made the step's branch a select as well (csv's end of field 1.6x
-//   the cycles, logs' atoi 1.05x).
-// - "select": every other pick (emit_select).
-function pick_form(sc: Scope, x: Of<"Mat">, args: Val[],
-  dst: Val | null): "step" | "arms" | "select" {
-  const m = dst && FL.outs.get(dst)?.m;
-  if (m && pick_step(m)) {
-    return "step";
-  }
+// How a pick def's call puts its words, null for the call as it is.
+// - "step": branches the host is told to keep (PICK), if it picks a loop's
+//   next index or state on a predictable test (pick_step): a select would
+//   make each step wait on the last one's read.
+// - null, if it tests what a step of the same loop tests too: as a select,
+//   clang made the step's branch one as well (csv's end of field 1.6x the
+//   cycles, logs' atoi 1.05x), and plain branches it made a select.
+// - "select": every other one (emit_select).
+function pick_form(sc: Scope, m: Spine): "step" | "select" | null {
+  const ts: HTerm[] = [];
+  const vs: HTerm[] = [];
+  return FL.js || m.k === null || m.b || !pick_def(m.k)
+    || !pick_leaves(fun_of(m.k).h!, m.all, ts, vs) ? null
+    : pick_step(ts, vs) ? "step"
+    : pick_vars(ts).some((v) => step_tests(sc.seg.def).has(v)) ? null
+    : "select";
+}
+
+// A match is a select if it is a pick of words that reads no box.
+function pick_words(sc: Scope, x: Of<"Mat">, args: Val[],
+  dst: Val | null): boolean {
   const vs = [...args, ...[...sc.uses].flatMap(([p, b]) =>
     rest_use([x], p) > 0 ? [b.val] : [])];
-  return FL.js || [dst?.lay ?? sc.seg.ret, ...vs.map((v) => v.lay)]
-    .some((l) => l.ks.includes("box") || l.grp)
-    || m && pick_vars(m).some((v) => step_tests(sc.seg.def).has(v))
-    || !pick_tree(x, { ...PICK_FUEL }) ? "arms" : "select";
+  return !FL.js && ![dst?.lay ?? sc.seg.ret, ...vs.map((v) => v.lay)]
+    .some((l) => l.ks.includes("box") || l.grp) && pick_tree(x, { ...PICK_FUEL });
 }
 
 // A pick def's call on words is its body inlined, its type's leading
 // erased arguments put in.
 function emit_pick(sc: Scope, m: Spine): Val | null {
-  if (FL.js || m.k === null || m.b || !pick_def(m.k)) {
+  const form = pick_form(sc, m);
+  if (m.k === null || form === null) {
     return null;
   }
   let h = fun_of(m.k).h!;
@@ -10553,7 +10557,7 @@ function emit_pick(sc: Scope, m: Spine): Val | null {
   const vs = emit_each(sc, m.args, lays).map((v, i) =>
     pick_hold(sc, val_to(sc, v.lay.grp ? grp_read(sc, v) : v, lays[i])));
   const dst = val_new(emit_hold(sc, ret.ks.map(() => "0"), "k", ret.ks), ret);
-  FL.outs.set(dst, { fl: ty_floats(T, ret), m });
+  FL.outs.set(dst, { fl: ty_floats(T, ret), step: form === "step" });
   nv_res(dst, m.k, vs);
   // its puts fill dst, not the loop's result: no row is told it returns
   // (emit_put, a countdown's zero row for emit_lanes)
@@ -10614,17 +10618,17 @@ function emit_select(sc: Scope, x: Of<"Mat">, ty: HTerm | null,
   // which clang folds to arithmetic (lift's stim, b | l | t | d of picks
   // between a word and 0, ran 1.04x the instructions as branches), and so
   // does an F32 (a float register). The branch puts a local word of the
-  // pick itself (unless a test or an arm reads it), one line as the ternary:
-  // caps count a function's lines, and a temp and its copy per word took HOT
-  // off deflate's match loop on the integration (tar create 1.25x the time).
+  // pick itself, one line as the ternary: caps count a function's lines, and
+  // a temp and its copy per word took HOT off deflate's match loop on the
+  // integration (tar create 1.25x the time). No test or arm reads that word:
+  // each dst is made for the one body put in it, and named by a variable
+  // only after.
   // A word of the result (o[j]) keeps a temp: clang holds a store per branch
   // as blocks until late, and inlined awfy/json's vec_new less (1.21x)
-  const rd = new Set([...lv.map(([c]) => c), ...outs.flatMap((o) => o.ws)]
-    .flatMap((r) => r.match(/\w+/g) ?? []));
   const ws = lay.ks.map((kd, j) => {
     if (!fl[j] && !lits.some((l) => l[j])) {
       const at = dst?.ws[j] ?? "";
-      const own = /^\w+$/.test(at) && !rd.has(at);
+      const own = /^\w+$/.test(at);
       const t = own ? at : name_local(sc, "k");
       file_push(sc, (own ? "" : `${lay_c(kd)} ${t} = 0; `) + outs.map((o, i) =>
         `${i === 0 ? "" : "} else "}${i < outs.length - 1
@@ -10650,24 +10654,11 @@ function emit_select(sc: Scope, x: Of<"Mat">, ty: HTerm | null,
 // the same way for runs of bytes. A condition that compares two loaded
 // values (a merge's keys), or that comes from a call or a match, stays a
 // select: a branch on it mispredicts.
-function pick_step(m: Spine): boolean {
-  const sh = FL.js ? null : pick_shape(m);
-  return sh !== null
-    && (sh.ix === null || sh.vs.some((v) => term_strip(v).$ !== "Var"));
-}
-
-// What a pick def's call m picks among: one index (ix) moved by constants,
-// or (ix null) an enumeration's constructors, each test of the kind
-// pick_test takes; null when neither. A value that is a pick itself is
-// neither: as branches, csv's end-of-field pick over its comma pick ran
-// 1.4x the cycles, with or without the state's own branch.
-function pick_shape(m: Spine): { ix: Of<"Var"> | null; vs: HTerm[] } | null {
-  const ts: HTerm[] = [];
-  const vs: HTerm[] = [];
-  if (m.k === null || m.b || !pick_def(m.k)
-    || !pick_leaves(fun_of(m.k).h!, m.all, ts, vs)) {
-    return null;
-  }
+// The values are one index (ix) or constructors, each test of the kind
+// pick_test takes. A value that is a pick itself is neither: as branches,
+// csv's end-of-field pick over its comma pick ran 1.4x the cycles, with or
+// without the state's own branch.
+function pick_step(ts: HTerm[], vs: HTerm[]): boolean {
   // each value's index ("" for a constructor), null for neither
   const at = vs.map((v): Of<"Var"> | "" | null => {
     const s = term_strip(v);
@@ -10683,13 +10674,12 @@ function pick_shape(m: Spine): { ix: Of<"Var"> | null; vs: HTerm[] } | null {
   });
   const ix = at[0];
   return ix !== null && at.every((p) => p === ix)
-    && ts.every((t) => pick_test(t, ix || null, 8)) ? { ix: ix || null, vs }
-    : null;
+    && ts.every((t) => pick_test(t, ix || null, 8))
+    && (ix === "" || vs.some((v) => term_strip(v).$ !== "Var"));
 }
 
-// The variables a pick def's call tests, through Bool.and/or/not.
-function pick_vars(m: Spine): Of<"Var">[] {
-  const ts: HTerm[] = [];
+// The variables a pick's tests test, through Bool.and/or/not.
+function pick_vars(ts: HTerm[]): Of<"Var">[] {
   const out: Of<"Var">[] = [];
   const go = (t: HTerm, n: number): void => {
     const s = term_strip(t);
@@ -10698,7 +10688,6 @@ function pick_vars(m: Spine): Of<"Var">[] {
       && /^Bool\.(and|or|not)$/.test(g.t.k)
       && g.args.forEach((x) => go(x, n - 1));
   };
-  m.k !== null && pick_leaves(fun_of(m.k).h!, m.all, ts, []);
   ts.forEach((t) => go(t, 8));
   return out;
 }
@@ -10710,14 +10699,19 @@ function step_tests(k: Name): Set<Of<"Var">> {
     const out = new Set<Of<"Var">>();
     term_any(h, (s) => {
       const m = term_spine(s);
-      m.k !== null && pick_step(m) && pick_vars(m).forEach((v) => out.add(v));
+      const ts: HTerm[] = [];
+      const vs: HTerm[] = [];
+      m.k !== null && !m.b && pick_def(m.k)
+        && pick_leaves(fun_of(m.k).h!, m.all, ts, vs) && pick_step(ts, vs)
+        && pick_vars(ts).forEach((v) => out.add(v));
       return false;
     });
     return out;
   });
 }
 
-// The tests and the values of a pick def's body on the arguments xs.
+// The tests and the values of a pick def's body on the arguments xs, each
+// match's in its constructors' order.
 function pick_leaves(b: HTerm, xs: HTerm[], ts: HTerm[], vs: HTerm[]): boolean {
   let s = term_strip(b);
   for (; s.$ === "Lam" && xs.length > 0; xs = xs.slice(1)) {
@@ -10727,10 +10721,11 @@ function pick_leaves(b: HTerm, xs: HTerm[], ts: HTerm[], vs: HTerm[]): boolean {
     return s.$ !== "Mat" && xs.length === 0 && vs.push(s) > 0;
   }
   const { arms, end } = mat_arms(s);
+  const of = new Map(arms);
   ts.push(xs[0]);
-  return arms.every(([, h]) => pick_leaves(h, xs.slice(1), ts, vs))
-    && (arms.length >= enum_cs(arms[0][0]).length
-      || pick_leaves(end, xs, ts, vs));
+  return enum_cs(arms[0][0]).every(({ k }) => of.has(k)
+    ? pick_leaves(of.get(k)!, xs.slice(1), ts, vs)
+    : pick_leaves(end, xs, ts, vs));
 }
 
 // t is a loop invariant, or Bool.and/or/not over comparisons with a
@@ -12028,11 +12023,10 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
       return split.some(([, b], i) => b !== (inn.arms[i]?.[1] ?? inn.end))
         ? split : [arm(is(k), h, [])];
     });
-  const form = pick_form(sc, x, args, dst);
-  if (form === "select") {
+  const step = dst !== null && FL.outs.get(dst)?.step;
+  if (!step && pick_words(sc, x, args, dst)) {
     return emit_select(sc, x, ty, args, dst, lv);
   }
-  const step = form === "step";
   emit_chain(sc, lv.map(([c, h, fs], i) => [step ? `PICK(${c})` : c, () => {
     const [, bits, val] = adt.k === "Nat" ? rows![i] : [0, 64, 1];
     const al = { ...sc, uses: new Map(sc.uses), spares: sc.spares.slice(),
