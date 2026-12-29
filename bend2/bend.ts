@@ -3197,8 +3197,56 @@ function cell_class(t: Cell): Cell {
   return t;
 }
 
-function compare_go(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: number): boolean {
-  if (lhs === rhs) {
+// what a comparison has left to do, on the heap and not in calls, so a chain
+// may be long in any part of a term. Every item must hold: the first one that
+// does not drops the list. The parts of a pair go in last first, so they are
+// taken in the order of a recursive walk, each with all it leads to before the
+// next. ONE puts two share cells in one class: it lies under all that their
+// values lead to, so it comes up only once these were found EQ. The one "or",
+// a kind under a meet, tries its first half in a call with a list of its own,
+// which takes nothing from this one and leaves nothing in it.
+// len counts the parts gone into on the way to an item, 65536 at most, where
+// an endless comparison ends as a stack overflow. A field and a type's
+// argument count, last or not, and so does any other part but the last: an
+// endless chain of those alone (functions that answer functions) has no end.
+type Goal = { mode: "EQ" | "LE" | "ONE"; lhs: HTerm; rhs: HTerm; dep: number; len: number };
+
+function goal(todo: Goal[], mode: Goal["mode"], lhs: HTerm, rhs: HTerm, dep: number, len: number): true {
+  if (len > 65536) {
+    throw new RangeError("Maximum call stack size exceeded");
+  }
+  if (lhs !== rhs) {
+    todo.push({ mode, lhs, rhs, dep, len });
+  }
+  return true;
+}
+
+function goals(todo: Goal[], a: HTerm[], b: HTerm[], dep: number, len: number): boolean {
+  for (let j = a.length - 1; j >= 0 && a.length === b.length; j--) {
+    goal(todo, "EQ", a[j], b[j], dep, len + 1);
+  }
+  return a.length === b.length;
+}
+
+function compare_go(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: number, len: number = 0): boolean {
+  const todo: Goal[] = [];
+  goal(todo, mode, lhs, rhs, dep, len);
+  for (let g = todo.pop(); g !== undefined; g = todo.pop()) {
+    if (!compare_step(book, g, todo)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// one comparison: false, or true once what is left of it is in todo
+function compare_step(book: Book, { mode, lhs, rhs, dep, len }: Goal, todo: Goal[]): boolean {
+  if (mode === "ONE") {
+    const l = cell_class(lhs as Cell);
+    const r = cell_class(rhs as Cell);
+    if (l !== r) {
+      r.c = l;
+    }
     return true;
   }
   // two cells of one class were found EQ, and EQ implies LE
@@ -3215,17 +3263,11 @@ function compare_go(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: 
   // no value moves, since lhs's value may name rhs (Hd(D) <> Tl(D) == D),
   // and rhs holding it would name itself
   if (mode === "EQ" && lhs.$ === "Var" && lhs.i === -2 && rhs.$ === "Var" && rhs.i === -2) {
-    const same = compare_go(mode, book, a, b, dep);
-    const l = cell_class(lhs);
-    const r = cell_class(rhs);
-    if (same && l !== r) {
-      r.c = l;
-    }
-    return same;
+    return goal(todo, "ONE", lhs, rhs, dep, len) && goal(todo, mode, a, b, dep, len + 1);
   }
   if (a.$ === "Lam" || b.$ === "Lam") {
     const x: HTerm = Var("_", dep);
-    return compare_go(mode, book, term_apply(a, x), term_apply(b, x), dep + 1);
+    return goal(todo, mode, term_apply(a, x), term_apply(b, x), dep + 1, len);
   }
   if (a.$ === "Lit" && b.$ === "Ctr") {
     a = lit_step(a);
@@ -3248,14 +3290,14 @@ function compare_go(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: 
       for (let j = 0; j < n; j++) {
         [f, g] = [App(f, Var("_", dep + j)), App(g, Var("_", dep + j))];
       }
-      return n > 0 && compare_go(mode, book, f, g, dep + n);
+      return n > 0 && goal(todo, mode, f, g, dep + n, len);
     }
     case "Typ": {
       if (b.$ !== "Typ") {
         return false;
       }
       if (mode === "EQ") {
-        return compare_go("EQ", book, a.g, b.g, dep);
+        return goal(todo, "EQ", a.g, b.g, dep, len);
       }
       const g = term_wnf(book, a.g);
       const h = term_wnf(book, b.g);
@@ -3263,14 +3305,14 @@ function compare_go(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: 
         return true;
       }
       if (g.$ === "Min") {
-        return compare_go("LE", book, Typ(g.a), b, dep)
-            && compare_go("LE", book, Typ(g.b), b, dep);
+        return goal(todo, "LE", Typ(g.b), b, dep, len)
+            && goal(todo, "LE", Typ(g.a), b, dep, len + 1);
       }
       if (h.$ === "Min") {
-        return compare_go("LE", book, a, Typ(h.a), dep)
-            || compare_go("LE", book, a, Typ(h.b), dep);
+        return compare_go("LE", book, a, Typ(h.a), dep, len + 1)
+            || goal(todo, "LE", a, Typ(h.b), dep, len);
       }
-      return compare_go("LE", book, g, h, dep);
+      return goal(todo, "LE", g, h, dep, len);
     }
     case "Qnt":
     case "Efq":
@@ -3282,60 +3324,61 @@ function compare_go(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: 
     }
     case "Min": {
       return b.$ === "Min"
-          && compare_go("EQ", book, a.a, b.a, dep)
-          && compare_go("EQ", book, a.b, b.b, dep);
+          && goal(todo, "EQ", a.b, b.b, dep, len)
+          && goal(todo, "EQ", a.a, b.a, dep, len + 1);
     }
     case "All": {
-      const x: HTerm = Var(a.k, dep);
+      // the codomains open once the domains are found to fit
       return b.$ === "All" && a.q.$ === b.q.$
-          && compare_go(mode, book, b.A, a.A, dep)
-          && compare_go(mode, book, a.B(x), b.B(x), dep + 1);
+          && goal(todo, mode, Lam(a.k, 0, a.B), Lam(b.k, 0, b.B), dep, len)
+          && goal(todo, mode, b.A, a.A, dep, len + 1);
     }
     // a stuck call is canonical: its head def compares by name, not by eta
     case "App": {
       if (b.$ !== "App") {
         return false;
       }
-      const head = a.f.$ === "Ref" && b.f.$ === "Ref" ? a.f.k === b.f.k
-        : compare_go("EQ", book, a.f, b.f, dep);
-      return head && compare_go("EQ", book, a.x, b.x, dep);
+      if (a.f.$ === "Ref" && b.f.$ === "Ref") {
+        return a.f.k === b.f.k && goal(todo, "EQ", a.x, b.x, dep, len);
+      }
+      return goal(todo, "EQ", a.x, b.x, dep, len) && goal(todo, "EQ", a.f, b.f, dep, len + 1);
     }
     case "ADT": {
-      if (b.$ !== "ADT" || a.k !== b.k || a.x.length !== b.x.length) {
+      if (b.$ !== "ADT" || a.k !== b.k || (mode === "EQ" && a.r.length !== b.r.length)) {
         return false;
       }
-      if (mode === "EQ" && a.r.length !== b.r.length) {
-        return false;
+      for (const c of b.r) {
+        if (!a.r.includes(c)) {
+          return false;
+        }
       }
-      return b.r.every((c) => a.r.includes(c))
-          && a.x.every((x, j) => compare_go("EQ", book, x, b.x[j], dep));
+      return goals(todo, a.x, b.x, dep, len);
     }
     case "Ctr": {
-      return b.$ === "Ctr" && a.k === b.k && a.x.length === b.x.length
-          && a.x.every((x, j) => compare_go("EQ", book, x, b.x[j], dep));
+      return b.$ === "Ctr" && a.k === b.k && goals(todo, a.x, b.x, dep, len);
     }
     case "Lit": {
       return b.$ === "Lit" && a.k === b.k && a.v === b.v;
     }
     case "Mat": {
       return b.$ === "Mat" && a.k === b.k
-          && compare_go("EQ", book, a.h, b.h, dep)
-          && compare_go("EQ", book, a.m, b.m, dep);
+          && goal(todo, "EQ", a.m, b.m, dep, len)
+          && goal(todo, "EQ", a.h, b.h, dep, len + 1);
     }
     case "Eql": {
       return b.$ === "Eql"
-          && compare_go("EQ", book, a.a, b.a, dep)
-          && compare_go("EQ", book, a.b, b.b, dep)
-          && compare_go("EQ", book, a.T, b.T, dep);
+          && goal(todo, "EQ", a.T, b.T, dep, len)
+          && goal(todo, "EQ", a.b, b.b, dep, len + 1)
+          && goal(todo, "EQ", a.a, b.a, dep, len + 1);
     }
     case "Hol": {
       return b.$ === "Hol" && a.k === b.k;
     }
     case "Rwt": {
       return b.$ === "Rwt"
-          && compare_go("EQ", book, a.e, b.e, dep)
-          && compare_go("EQ", book, a.p, b.p, dep)
-          && compare_go("EQ", book, a.f, b.f, dep);
+          && goal(todo, "EQ", a.f, b.f, dep, len)
+          && goal(todo, "EQ", a.p, b.p, dep, len + 1)
+          && goal(todo, "EQ", a.e, b.e, dep, len + 1);
     }
     default: {
       return false;
