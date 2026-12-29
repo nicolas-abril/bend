@@ -13437,14 +13437,20 @@ export function compile_book(book0: Bend.Book): string {
   MEMO_C.length = 0;
   [us, all, segs0].forEach((xs) => xs.length = 0);
   unit.clear();
+  // A drop inline is a copy of a long walk: Metal takes minutes on a segment
+  // of hundreds. It runs faster than a call where a segment has 3 or 4, as
+  // fast at 6, slower from 12 on, so over 4 are calls. A loop's stay inline.
+  const drops = (ls: string[]) =>
+    ls.filter((l) => l.includes("term_sink(")).length <= 4 ? ls
+      : ls.map((l) => l.replaceAll("term_sink(", "seg_sink("));
   const text = segs.map((seg) => {
     if (seg.pass) {
       return ["#if !DEVICE", `  WL_CASE(${seg.fid})`, `    ${seg.lines[0]}`,
         "  }", "#endif"].join("\n");
     }
     const out = [`  WL_CASE(${seg.fid})`, ...seg_text([...seg_take(seg),
-      "WL_OPEN", ...seg.spin ? ["WL_SPIN", ...seg.lines, "WL_SPUN"]
-        : seg.lines], 2), "  }}"].join("\n");
+      "WL_OPEN", ...seg.spin ? ["WL_SPIN", ...drops(seg.lines), "WL_SPUN"]
+        : drops(seg.lines)], 2), "  }}"].join("\n");
     if (parted && dev.has(seg.fid)) {
       const pt = memo(parts, grp.get(seg.fid)!, () => [0, []]);
       pt[0] = Math.max(pt[0], take(seg), seg.ret.ks.length,
@@ -15536,6 +15542,21 @@ INLINE void term_sink(Env e, Term t) {
   }
 }
 
+// term_sink as a call on Metal, for a segment of many drops (compile_book)
+#ifdef __METAL_VERSION__
+FAR void seg_drop(Env e, Term t) {
+  term_sunk(e, t);
+}
+
+INLINE void seg_sink(Env e, Term t) {
+  if (!term_triv(t)) {
+    seg_drop(e, t);
+  }
+}
+#else
+#define seg_sink term_sink
+#endif
+
 // a String's: a packed one alone needs no walk
 FAR void pk_sunk(Env e, Term t) {
   if (pk_tag(t) && !term_rfc(t)) {
@@ -15617,7 +15638,7 @@ FAR Term pk_fork(Env e, Term t, u64 a) {
 INLINE Term pk_move(Env e, Term t, u64 a, u32 NIL, u32 L) {
   DEV u64* H = e.mem;
   if (!pk_more(H, a, L)) {
-    term_sink(e, t);
+    seg_sink(e, t);
     return term_pak(NIL, 0);
   }
   if (term_tag(t) == TAG_PKV) {
@@ -15921,6 +15942,20 @@ __attribute__((always_inline)) INLINE Term pk_cons_in(Env e, u32 CONS,
   return pk_cons2(e, CONS, TI, NIL, L, w0, w1);
 }
 
+// On the device a String's cons is a call: inline, a program with a few
+// hundred of them took Metal minutes to compile. (Its read stays inline: as a
+// call it made that worse.)
+#if DEVICE
+FAR Term pk_cons_str(Env e, u32 CONS, Term w0, Term w1, u64 sp) {
+  return pk_cons_in(e, CONS, 1, CID_SNil, PK_UTF8, w0, w1, sp);
+}
+
+#define PK_CONS0(E, K, TI, N, A, B, S) (pk_cons_in)(E, K, TI, N, 0, A, B, S)
+#define PK_CONS1(E, K, TI, N, A, B, S) pk_cons_str(E, K, A, B, S)
+#define pk_cons2(E, K, TI, N, L, A, B) PK_CONS##L(E, K, TI, N, A, B, 0)
+#define pk_cons_in(E, K, TI, N, L, A, B, S) PK_CONS##L(E, K, TI, N, A, B, S)
+#endif
+
 
 INLINE Term term_word(Env e, Term w) {
   u32 x = 0;
@@ -15930,7 +15965,7 @@ INLINE Term term_word(Env e, Term w) {
     x |= (u32)(e.mem[l] & 1) << i;
     t = e.mem[l + 1];
   }
-  term_sink(e, w);
+  seg_sink(e, w);
   return x;
 }
 
