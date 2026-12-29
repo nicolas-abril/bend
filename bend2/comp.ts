@@ -2007,6 +2007,47 @@ function emit_jump(sc: Scope, args: string[], k: Name, bang = false): void {
     `WL_AGAIN(${sc.seg.fid});`);
 }
 
+// What a getter, or a getter of a getter, reads: its root variable, and the
+// place in it. A call that borrows is lent the place, with no copy of the
+// records between. Only binders and matches of one arm are followed, never a
+// computation or a branch.
+function view(sc: Scope, x: HTerm): [Of<"Var">, Val] | null {
+  if (x.$ === "Var") {
+    const p = probe_of(x), v = sc.uses.get(p)?.val;
+    return v ? [p, v] : null;
+  }
+  const m = term_spine(x);
+  if (!flat_call(x) || m.xs.length !== 1 || m.tld?.$ !== "Def"
+    || !m.tld.e) {
+    return null;
+  }
+  const src = view(sc, term_strip(m.xs[0]));
+  if (!src) {
+    return null;
+  }
+  const args = m.live.map((on) => on ? src[1] : undefined).reverse();
+  const env: (Val | undefined)[] = [];
+  let t = Bend.term_strip(m.tld.e);
+  while (args.length > 0) {
+    const v = args.pop();
+    if (t.$ === "Lam") {
+      env[t.i] = v;
+      t = Bend.term_strip(t.f);
+    } else if (t.$ === "Mat" && v?.lay.arms?.[t.k]
+      && Object.keys(v.lay.arms).length === 1) {
+      const fs = val_arm(v);
+      for (const d of ctr_tail(FL.book.ctrs[t.k]).reverse()) {
+        args.push(dom_live(d) ? fs.pop() : undefined);
+      }
+      t = Bend.term_strip(t.h);
+    } else {
+      return null;
+    }
+  }
+  const v = t.$ === "Var" && env[t.i];
+  return v ? [src[0], v] : null;
+}
+
 function emit_args(sc: Scope, ck: Spine, jump = false, fork = false): Val[] {
   const k = ck.k!;
   const lays = fun_of(k).lays;
@@ -2014,6 +2055,9 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false): Val[] {
   ck.all.forEach((a, q) =>
     fact("arg", arg_key(k, q)) && facts_hot(sc.def, a, true));
   const xs = ck.xs.map(term_strip);
+  const fields = xs.map((x, i) =>
+    brw[i] && x.$ === "App" ? view(sc, x) : null);
+  fields.forEach((r, i) => r && (xs[i] = r[0]));
   const vars = xs.filter((x) => x.$ === "Var");
   const vs = ck.xs.map((a, i) => xs[i].$ === "Var" ? null
     : emit_expr({ ...sc, rest: [...xs.slice(i + 1).filter((x) =>
@@ -2037,7 +2081,7 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false): Val[] {
       } else if (!fork) {
         bind_set(sc, p, bd, Math.max(bd.n - 1, 1));
       }
-      b = bd.val;
+      b = fields[i]?.[1] ?? bd.val;
     }
     const v = val_to(sc, b, lays[i]);
     if (!brw[i]) {
