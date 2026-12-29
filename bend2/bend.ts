@@ -3676,6 +3676,41 @@ export function uses_close(book: Book, ctx: Ctx, us: Uses, i: U32, k: Name, q: Q
   return o === null ? us : pmap_set(us, i, None());
 }
 
+// check-ctr, out of term_check by a tail call and with no call to tele_check:
+// a constructor nested deep in a source keeps one small frame a level
+function term_check_ctr(book: Book, lhs: LHS, tm: Extract<HTerm, { $: "Ctr" }>, qt: Quant, ty: HTerm, ctx: Ctx, d: number): Check {
+  const t_wnf = term_wnf(book, ty);
+  if (t_wnf.$ !== "ADT") {
+    const fam = book_ctr(book, tm.k)?.f ?? null;
+    const dt = [tm.k, tm.k.slice(tm.k.lastIndexOf(":") + 1)].find((k) => book.tlds[k]?.$ === "ADT");
+    const nte = fam === null && dt !== undefined ? "Note: " + dt + " is a datatype: write its arguments as <>" : undefined;
+    throw Err(book, ctx, ty, fam === null ? "non-inferrable term" : Ref(fam, tm.s), tm.s, lhs.def, nte);
+  }
+  const adt = book_adt(book, t_wnf, ctx, lhs.def);
+  const ctr = adt.c.find((c) => c.k === tm.k);
+  if (ctr === undefined) {
+    const own = book_ctr(book, tm.k);
+    if (own === null) {
+      throw Err(book, ctx, "a declared constructor (" + name_key(t_wnf.k) + " declares " + adt.c.map((c) => name_key(c.k)).join(", ") + ")", tm, tm.s, lhs.def);
+    }
+    throw Err(book, ctx, ty, Ref(own.f, tm.s), tm.s, lhs.def);
+  }
+  if (tm.x.length !== ctr.n) {
+    throw Err(book, ctx, name_key(tm.k) + " with " + String(ctr.n) + (ctr.n === 1 ? " field" : " fields"), tm, tm.s, lhs.def);
+  }
+  const tel = tele_fill(book, ctr.T, t_wnf.x, ctx, lhs.def, tm.s);
+  const xs: LTerm[] = [];
+  let us = uses_nil();
+  let all: Extract<HTerm, { $: "All" }> | null = null;
+  for (let j = 0; j < tm.x.length; j++) {
+    all = tele_head(book, all === null ? tel : all.B(tm.x[j - 1]), ctx, lhs.def, tm.s);
+    const x = term_check(book, lhs, tm.x[j], quant_dem(all.q, qt), all.A, ctx, d);
+    xs.push(x.tm);
+    us = uses_add(us, x.us);
+  }
+  return Check(Ctr(tm.k, xs, tm.s), ty, us);
+}
+
 export function term_check(book: Book, lhs: LHS, tm: HTerm, qt: Quant, ty: HTerm, ctx: Ctx, d: number): Check {
   switch (tm.$) {
     case "Var": {
@@ -3747,28 +3782,7 @@ export function term_check(book: Book, lhs: LHS, tm: HTerm, qt: Quant, ty: HTerm
     // ------------------------------------------ check-ctr
     // Γ ⊢ k{x1, .., xn} : T ~ u1 + .. + un
     case "Ctr": {
-      const t_wnf = term_wnf(book, ty);
-      if (t_wnf.$ !== "ADT") {
-        const fam = book_ctr(book, tm.k)?.f ?? null;
-        const dt = [tm.k, tm.k.slice(tm.k.lastIndexOf(":") + 1)].find((k) => book.tlds[k]?.$ === "ADT");
-        const nte = fam === null && dt !== undefined ? "Note: " + dt + " is a datatype: write its arguments as <>" : undefined;
-        throw Err(book, ctx, ty, fam === null ? "non-inferrable term" : Ref(fam, tm.s), tm.s, lhs.def, nte);
-      }
-      const adt = book_adt(book, t_wnf, ctx, lhs.def);
-      const ctr = adt.c.find((c) => c.k === tm.k);
-      if (ctr === undefined) {
-        const own = book_ctr(book, tm.k);
-        if (own === null) {
-          throw Err(book, ctx, "a declared constructor (" + name_key(t_wnf.k) + " declares " + adt.c.map((c) => name_key(c.k)).join(", ") + ")", tm, tm.s, lhs.def);
-        }
-        throw Err(book, ctx, ty, Ref(own.f, tm.s), tm.s, lhs.def);
-      }
-      if (tm.x.length !== ctr.n) {
-        throw Err(book, ctx, name_key(tm.k) + " with " + String(ctr.n) + (ctr.n === 1 ? " field" : " fields"), tm, tm.s, lhs.def);
-      }
-      const tel = tele_fill(book, ctr.T, t_wnf.x, ctx, lhs.def, tm.s);
-      const { xs, us } = tele_check(book, lhs, tel, tm.x, qt, ctx, d, tm.s);
-      return Check(Ctr(tm.k, xs, tm.s), ty, us);
+      return term_check_ctr(book, lhs, tm, qt, ty, ctx, d);
     }
     // T == Base's type k of the literal, no constructor removed
     // where any other T checks the literal's first step, which reports
