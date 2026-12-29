@@ -14762,8 +14762,8 @@ INLINE bool ctr_raw(DEV u64* H, Term t) {
 }
 
 WRAP Term rfc_wrap(Env e, Term t, u32 cnt) {
-  // a String literal's view is static: shared as it is
-  if (term_tag(t) == TAG_PKV && term_loc(t) < HEAP_OFF) {
+  // a static term has no count: it is shared as it is
+  if (term_loc(t) < HEAP_OFF) {
     return t;
   }
   if (term_tag(t) == TAG_PKO || term_tag(t) == TAG_PKV) {
