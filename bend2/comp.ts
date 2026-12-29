@@ -520,6 +520,14 @@ function term_uses(tm: HTerm): Bend.PMap<number> {
   });
 }
 
+// The least uses of p along any path: a match takes its least arm.
+function path_use(tm: HTerm, p: Of<"Var">): number {
+  const t = term_force(tm);
+  const ns = term_kids(t).map((x) => path_use(x, p));
+  return t.$ === "Var" ? Number(t.i === p.i) : t.$ === "Efq" ? Infinity
+    : t.$ === "Mat" ? Math.min(...ns) : ns.reduce((a, b) => a + b, 0);
+}
+
 function rest_use(rest: HTerm[], p: Of<"Var">): number {
   return rest.reduce((n, r) =>
     n + (Bend.pmap_get(term_uses(r), p.i) ?? 0), 0);
@@ -910,7 +918,7 @@ function mat_lits(x: HTerm, k: Name, self: HTerm): Row[] {
 }
 
 function arm_self(arm: HTerm, n: number, self: HTerm,
-  back: (ps: HTerm[]) => HTerm): [HTerm, number] {
+  back: (ps: HTerm[]) => HTerm, box?: (j: number) => boolean): [HTerm, number] {
   const ps: Of<"Var">[] = [];
   const go = (t: HTerm, top: boolean): HTerm => {
     const s = Bend.term_force(t);
@@ -930,8 +938,11 @@ function arm_self(arm: HTerm, n: number, self: HTerm,
       if (b === o.b && vs.every((v, j) => v === s.v[j])) {
         return s;
       }
-      const l = (lam ? Bend.Lam(s.k, s.i, (y: HTerm) => go(s.f(y), false),
-        s.s, s.q) : Bend.Let(s.k, s.i, vs, (ys: HTerm[]) => go(s.f(ys), false),
+      // An erased field's binder is entered with a fresh variable (emit_body),
+      // where back(ps) no longer matches: a field binder answers b.
+      const l = (lam ? Bend.Lam(s.k, s.i, hd && box ? () => b
+        : (y: HTerm) => go(s.f(y), false), s.s, s.q)
+        : Bend.Let(s.k, s.i, vs, (ys: HTerm[]) => go(s.f(ys), false),
         s.s, s.q)) as Of<"Lam"> | Of<"Let">;
       FL.opens.set(l, { ps: o.ps, b });
       return l;
@@ -948,8 +959,9 @@ function arm_self(arm: HTerm, n: number, self: HTerm,
   };
   const out = go(arm, true);
   const b = ps.reduce((t) => term_open(Bend.term_strip(t) as Of<"Lam">).b, out);
-  return ps.length < n || ps.some((p) => rest_use([b], p) > 0)
-    ? [out, n] : [b, 0];
+  const on = ps.map((p) => rest_use([b], p) > 0);
+  return box && (ps.length < n || on.some((u, j) => u && box(j))) ? [arm, -1]
+    : ps.length < n || on.includes(true) ? [out, n] : [b, 0];
 }
 
 function mat_rows(sc: Scope, x: HTerm, ty: HTerm | null, self: HTerm) {
@@ -1438,16 +1450,19 @@ function node_fields(sc: Scope, t: string, r: string | null, k: Name,
   if (lay_packed(node)) {
     return val_arm(val_new(node.ks.map(() => `term_loc(${t})`), node));
   }
-  const taken = r === null && (fact("ctr", k) || fact("stat", k));
+  // Only a hot constructor's node can be counted: a static one is read in
+  // place, its cell no spare.
+  const hot = r === null && fact("ctr", k);
+  const taken = hot || r === null && fact("stat", k);
   const sp = name_local(sc, "sp");
-  const fb = taken ? name_local(sc, "fb") : "";
-  if (taken) {
+  const fb = hot ? name_local(sc, "fb") : "";
+  if (hot) {
     file_push(sc, `Term ${fb}[${n}];`);
   }
-  file_push(sc, `u64 ${sp} = ${taken ? `ctr_take(e, ${t}, ${n}, ${fb})`
+  file_push(sc, `u64 ${sp} = ${hot ? `ctr_take(e, ${t}, ${n}, ${fb})`
     : r === null ? `term_loc(${t})` : `term_peek(e.mem, ${t})`};`);
   const ws = emit_hold(sc, node.ks.map((_, j) =>
-    taken ? `${fb}[${j}]` : `e.mem[${sp} + ${j}]`), "f", node.ks);
+    hot ? `${fb}[${j}]` : `e.mem[${sp} + ${j}]`), "f", node.ks);
   const spare = { cls: cls_fit(n), name: sp, taken };
   if (r === null && tail) {
     sc.spares.push(spare);
@@ -1483,14 +1498,17 @@ function val_hold(sc: Scope, v: Val, k: string): Val {
 }
 
 function val_own(v: Val, at: string | null = null, held = false): string[] {
-  v.rs.forEach((r, j) => {
+  return v.ws.map((w, j) => {
+    const r = v.rs[j];
     if (r !== null && at !== null) {
       FL.unit!.lends.push([at, r]);
+    } else if (r?.[0] === "+") {
+      return `term_keep(e, ${w}, 1)`;
     } else if (r !== null || (at !== null && !held && v.lay.ks[j] === "box")) {
       fact_add("own", r ?? at!);
     }
+    return w;
   });
-  return v.ws;
 }
 
 function val_owned(v: Val): string[] {
@@ -1640,17 +1658,21 @@ function bind_pop(sc: Scope, x: HTerm, at: Lay | null): Val {
   if (at !== BOX && lay_lazy(b.val, lay)) {
     return val_unbox(sc, { ...b.val, rs: [p.k] }, lay);
   }
+  bind_keep(sc, b, "term_keep(e, $, 1)");
+  return b.val;
+}
+
+function bind_keep(sc: Scope, b: Bind, op: string): void {
   const fr = sc.seg.frame;
   const owned = val_owned(b.val);
   file_push(sc, ...owned.map((w) => {
     const s = fr?.pop === 0 ? fr.at[sc.seg.params.indexOf(w)] : undefined;
     const to = s === undefined ? "" : `STK(${s}) = `;
-    return `${to}${w} = term_keep(e, ${w}, 1);`;
+    return `${to}${w} = ${op.replace("$", w)};`;
   }));
   if (owned.length > 0) {
     facts_hot(sc.def, b.A, true);
   }
-  return b.val;
 }
 
 function bind_uses(sc: Scope, p: Of<"Var">, v: Val, rest: HTerm[],
@@ -2007,9 +2029,10 @@ function emit_jump(sc: Scope, args: string[], k: Name, bang = false): void {
     `WL_AGAIN(${sc.seg.fid});`);
 }
 
-function emit_args(sc: Scope, ck: Spine, jump = false, fork = false): Val[] {
+function emit_args(sc: Scope, ck: Spine, jump = false, fork = false,
+  lend: boolean[] | null = null): Val[] {
   const k = ck.k!;
-  const lays = fun_of(k).lays;
+  const { lays, live } = fun_of(k);
   const brw = brw_of(k);
   ck.all.forEach((a, q) =>
     fact("arg", arg_key(k, q)) && facts_hot(sc.def, a, true));
@@ -2018,7 +2041,13 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false): Val[] {
   const vs = ck.xs.map((a, i) => xs[i].$ === "Var" ? null
     : emit_expr({ ...sc, rest: [...xs.slice(i + 1).filter((x) =>
       x.$ !== "Var"), ...vars, ...sc.rest] }, a, null, lays[i]));
-  xs.forEach((x, i) => vs[i] ??= brw[i] ? null : bind_pop(sc, x, lays[i]));
+  // A flat def that does not loop is lent an owned box its caller still
+  // uses: the def keeps it where it owns it.
+  xs.forEach((x, i) => vs[i] ??= brw[i] || lend && (lend[i] = !!live[i]
+    && lays[i] === BOX && (ty_adt(live[i][2])?.k ?? "Array") !== "Array"
+    && loop_of(k).length === 0 && rest_use(sc.rest, probe_of(x)) > 0
+    && val_owned(sc.uses.get(probe_of(x))!.val).length > 0) ? null
+    : bind_pop(sc, x, lays[i]));
   return xs.map((x, i) => {
     const at = arg_key(k, i);
     let b = vs[i];
@@ -2038,10 +2067,14 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false): Val[] {
         bind_set(sc, p, bd, Math.max(bd.n - 1, 1));
       }
       b = bd.val;
+      if (lend?.[i]) {
+        bind_keep(sc, bd, "rfc_seal(e, $)");
+        return b;
+      }
     }
     const v = val_to(sc, b, lays[i]);
     if (!brw[i]) {
-      val_own(v);
+      return { ...v, ws: val_own(v), rs: v.rs.map(() => null) };
     } else if (!(vs[i] === null && v === b) && !ctr_packed(x)) {
       val_own(v, at);
     }
@@ -2070,8 +2103,9 @@ function emit_put(sc: Scope, dst: Val | null, v: Val): void {
 function emit_spin(sc: Scope, ck: Spine): Val {
   const k = ck.k!;
   const { lays, ret } = fun_of(k);
-  const ws = emit_args(sc, ck).flatMap((v) => v.ws);
-  const name = emit_native(sc, k);
+  const lend: boolean[] = [];
+  const ws = emit_args(sc, ck, false, false, lend).flatMap((v) => v.ws);
+  const name = emit_native(sc, k, lend);
   const o = name_local(sc, "o");
   const out = val_new(ret.ks.map((kd, j) =>
     `${kd === "w32" ? "(u32)" : ""}${o}[${j}]`), ret);
@@ -2088,20 +2122,21 @@ function emit_spin(sc: Scope, ck: Spine): Val {
 }
 
 // A foreign def's last parameter, past its live ones, is its continuation k.
-function emit_open(k: Name): [Scope, Val[]] {
+function emit_open(k: Name, lend: boolean[] = []): [Scope, Val[]] {
   const sc = scope_new();
   const { live, lays, ret } = fun_of(k);
   const brw = brw_of(k);
   const vals = lays.map((l, i) => val_new(l.ks.map(() =>
     name_local(sc, live[i]?.[1] ?? "k")), l, l.ks.map(() =>
-    brw[i] ? arg_key(k, i) : null)));
+    lend[i] ? "+" : brw[i] ? arg_key(k, i) : null)));
   return [{ ...sc, seg: seg_new(k, ret, vals), def: k }, vals];
 }
 
-function emit_native(sc: Scope, k: Name): string {
-  const name = name_id("spin_", k);
-  memo(FL.units, "spin " + k, (n) => unit_new(n, () => {
-    const [sl, vals] = emit_open(k);
+function emit_native(sc: Scope, k: Name, lend: boolean[] = []): string {
+  const key = k + lend.map((l, i) => l ? "~" + i : "").join("");
+  const name = name_id("spin_", key);
+  memo(FL.units, "spin " + key, (n) => unit_new(n, () => {
+    const [sl, vals] = emit_open(k, lend);
     const seg = Object.assign(sl.seg, { fid: name, native: true });
     emit_body(sl, fun_of(k).h!, tld_of(k).T, vals,
       val_new(seg.ret.ks.map((_, j) => `o[${j}]`), seg.ret));
@@ -2132,7 +2167,8 @@ function emit_intr(sc: Scope, k: Name, m: Spine, ty: HTerm | null): Val {
   }
   const lays = fun_of(k).lays;
   const as = args.map((v, i) => val_own(val_to(sc, v, lays[i]))[0])
-    .map((w, i) => op_bare(m.args[i]) ? w : emit_alias(sc, w, "a"));
+    .map((w, i) => op_bare(m.args[i]) && !w.startsWith("term_keep") ? w
+      : emit_alias(sc, w, "a"));
   const lay = lay_of(ty);
   return Array.isArray(C)
     ? val_new(C.map((p) => emit_alias(sc, tpl(p, as), "a")), lay)
@@ -2149,7 +2185,10 @@ function emit_clo(sc: Scope, x: HTerm, ty: HTerm | null): Val {
   const name = seg_name("c");
   const clo = seg_clo(sc, seg_fid(name), words);
   const arg = val_new([name_local(sc, "x")], BOX);
-  emit_body(seg_open(sc, name, BOX, null, live, arg, [x]), x, ty, [arg], null);
+  // a lent word is kept as it is captured: the closure owns it
+  const held = live.map(([p, b]): [Of<"Var">, Bind] => [p, { ...b, val: {
+    ...b.val, rs: b.val.rs.map((r) => r === "+" ? null : r) } }]);
+  emit_body(seg_open(sc, name, BOX, null, held, arg, [x]), x, ty, [arg], null);
   return val_new([clo], BOX);
 }
 
@@ -2584,25 +2623,56 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
       }
       return f === 1 ? [v] : val_arm(v).slice(0, f);
     }])
-    : mat_ctrs(x, adt).map(([k, h]) => {
+    : mat_ctrs(x, adt).flatMap(([k, h]): typeof lv => {
       if (k === "" || k === "_") {
-        return [k && mat_ops(is), h, () => [u]];
+        return [[k && mat_ops(is), h, () => [u]]];
       }
       if (adt.k === "Array") {
         const el = lay_el(adt.x[0]);
         const leaf = k === "ALeaf";
-        return [`blk_cls(${sw}) ${leaf ? "==" : "!="} ${lay_arr(el).lgs}`, h,
+        return [[`blk_cls(${sw}) ${leaf ? "==" : "!="} ${lay_arr(el).lgs}`, h,
           () => {
             val_own(u);
             return leaf ? [arr_leaf(sc, sw, el)] : emit_hold(sc,
               [0, 1].map((hi) => `blk_half(e, ${sw}, ${hi})`), "h")
               .map((w) => val_new([w], BOX));
-          }];
+          }]];
       }
-      return lay === BOX ? [is(k), h, (al) => node_fields(al, sw, u.rs[0], k,
-        true)]
-        : [`${sw} == ${Object.keys(lay.arms!).indexOf(k)}`, h,
-          () => val_arm(u, k)];
+      if (lay !== BOX) {
+        return [[`${sw} == ${Object.keys(lay.arms!).indexOf(k)}`, h,
+          () => val_arm(u, k)]];
+      }
+      // An arm that re-forms its node on every path, its box fields used
+      // for nothing else, keeps the node whole; a borrowed node is rebuilt,
+      // as handing it on whole would have its parameter owned, and each
+      // caller keep what it lent (kb's substitute: 1.75x instructions).
+      const ctr = FL.book.ctrs[k], ds = ctr ? ctr_tail(ctr) : [];
+      const lays = lay_node(k).arms![k];
+      const arm = (cond: string, a: HTerm, skip: HTerm[]): typeof lv[0] => {
+        const m = skip.length;
+        const [c, g] = !ctr ? [a, -1] : arm_self(a, ctr.n - m, self, (ps) =>
+          Bend.Ctr(k, [...skip, ...ps]), (j) => dom_live(ds[m + j]) && lays[
+          ds.slice(0, m + j).filter(dom_live).length].ks.includes("box"));
+        const [b, f] = path_use(c, self) > 0 && u.rs[0] === null ? [c, g]
+          : [a, -1];
+        return [cond, b, (al) => {
+          const fs = node_fields(al, sw, f < 0 ? u.rs[0] : u.rs[0] ?? "s", k,
+            true).slice(f ? m : lays.length);
+          if (f >= 0) {
+            bind_uses(al, self, u, [b], adt);
+          }
+          return fs;
+        }];
+      };
+      const e0 = ds[0] && dom_live(ds[0]) && lays[0].ks.length === 1
+        && term_strip(h).$ === "Mat" ? Object.keys(lays[0].arms ?? {}) : [];
+      const inn = mat_arms(h);
+      const split = e0.length < 2 ? [] : [...inn.arms.map(([c, a]) => arm(
+        `${is(k)} && (u32)e.mem[term_peek(e.mem, ${sw})] == ${e0.indexOf(c)}`,
+        a, [Bend.Ctr(c, [])])), ...inn.arms.length < e0.length
+        ? [arm(is(k), inn.end, [])] : []];
+      return split.some(([, b], i) => b !== (inn.arms[i]?.[1] ?? inn.end))
+        ? split : [arm(is(k), h, [])];
     });
   emit_chain(sc, lv.map(([c, h, fs]) => [c, () => {
     const al = { ...sc, uses: new Map(sc.uses), spares: sc.spares.slice() };
@@ -3244,6 +3314,13 @@ using namespace metal;
 #endif
 #endif
 #define FAR static __attribute__((noinline))
+// A counted node's take is inline on the host. Its wrap is a call: inline, it
+// makes a small spin too long for clang to inline in its caller (deltablue).
+#if DEVICE
+#define NEAR(Q) Q
+#else
+#define NEAR(Q) INLINE
+#endif
 
 // The device inlines a spin once per caller, so a long one is a call there.
 // The host lets clang decide, but for a long F32 loop (emit_native).
@@ -3726,12 +3803,14 @@ INLINE void bank_push(DEV u64* H, u32 c, u64 head) {
 // Lanes keep a free chain and word count per class. Host chains reaching
 // KEEP_WORDS replace COLD and bank old COLD; blocks >= CAP_WORDS >=
 // KEEP_WORDS go straight to the bank. A miss takes COLD, the bank or fresh
-// memory. Devices bank at dev_cut.
+// memory. Devices bank at dev_cut. A host count starts at ALC_NONE, less
+// KEEP_WORDS, so a free tests its sign.
 
 #define ALC_AT(e, i)   (e).alc[(i) * LANE_STEP]
 #define ALC_LEN(e, c)  ALC_AT(e, NCLS_ALL + (c))
 #define ALC_COLD(e, c) ALC_AT(e, 2 * NCLS_ALL + (c))
 #define KEEP(c)        (KEEP_WORDS >> (c) ? KEEP_WORDS >> (c) : 1)
+#define ALC_NONE       (DEVICE ? 0 : 0 - (u64)KEEP_WORDS)
 
 INLINE u32 cls_fit(u32 words) {
   return words > 1 ? 32 - clz(words - 1) : 0;
@@ -3744,7 +3823,8 @@ OUTLINE void heap_hand(Env e, u32 cls) {
     bank_push(e.mem, cls, cold);
   }
   ALC_COLD(e, cls) = large ? 0 : ALC_AT(e, cls);
-  ALC_AT(e, cls)   = ALC_LEN(e, cls) = 0;
+  ALC_AT(e, cls)   = 0;
+  ALC_LEN(e, cls)  = ALC_NONE;
 }
 
 OUTLINE u64 heap_alloc_miss(Env e, u32 cls) {
@@ -3772,7 +3852,7 @@ OUTLINE u64 heap_alloc_miss(Env e, u32 cls) {
     }
   }
   ALC_AT(e, cls)  = H[got];
-  ALC_LEN(e, cls) = (u64)(n - 1) << cls;
+  ALC_LEN(e, cls) = ALC_NONE + ((u64)(n - 1) << cls);
   return got;
 }
 
@@ -3795,10 +3875,16 @@ INLINE void heap_free(Env e, u32 cls, u64 loc) {
     e.mem[loc + i] = RFC_BIT | TAG_CTR << 56 | LOC_MASK;
   }
 #endif
-  e.mem[loc]       = ALC_AT(e, cls);
+  // The head, the node, the count, in this order: with the node first, a
+  // program that frees a node and allocates it at once runs 20% slower
+  // (closures/twolevel), and with the count first k-nucleotide runs 5% slower.
+  // Nobody else can see it: the row and the node are this lane's until
+  // heap_hand (dev_cut on the device) banks the chain.
+  u64 next = ALC_AT(e, cls);
   ALC_AT(e, cls)   = loc;
+  e.mem[loc]       = next;
   ALC_LEN(e, cls) += 1ull << cls;
-  if (!DEVICE && ALC_LEN(e, cls) >= KEEP_WORDS) {
+  if (!DEVICE && ALC_LEN(e, cls) >> 63 == 0) {
     heap_hand(e, cls);
   }
 }
@@ -3854,10 +3940,15 @@ OUTLINE Term rfc_wrap(Env e, Term t, u32 cnt) {
   return (t & ~LOC_MASK) | RFC_BIT | r;
 }
 
+// a static term has no count: it is shared as it is
+OUTLINE Term rfc_shut(Env e, Term t) {
+  return term_loc(t) < HEAP_OFF ? t : rfc_wrap(e, t, 1);
+}
+
 INLINE Term rfc_seal(Env e, Term t) {
   u64 g = term_tag(t);
   return !term_rfc(t) && (g == TAG_CTR
-    || BLK_SHR && (g == TAG_ARR || g == TAG_BUF)) ? rfc_wrap(e, t, 1) : t;
+    || BLK_SHR && (g == TAG_ARR || g == TAG_BUF)) ? rfc_shut(e, t) : t;
 }
 
 INLINE void rfc_bump(Env e, u64 r, u32 k) {
@@ -4003,14 +4094,86 @@ FAR void term_drop(Env e, Term t) {
   }
 }
 
+// The host frees a constructor node at once: its spine field loops and the
+// others recurse, to a depth; the rest is term_drop's walk.
+#if !DEVICE
+INLINE bool rfc_last(Env e, Term* t) {
+  if (term_rfc(*t)) {
+    u64  r = term_loc(*t);
+    u32* p = a32_at(e.mem, r);
+    if ((a32_sub_rel(p, 1) & RFC_CNT) != 1) {
+      return 0;
+    }
+    a32_acq(p);
+    *t = (*t & ~(RFC_BIT | LOC_MASK)) | (e.mem[r] >> 24);
+    heap_free(e, 0, r);
+  }
+  return !term_triv(*t);
+}
+
+FAR void term_fall(Env e, Term t, u32 d) {
+  for (;;) {
+    u32 aux = term_aux(t);
+    u32 n = term_tag(t) == TAG_CTR && d < 64 ? cid_arity(aux) : 255;
+    if (n > ${WIDE}) {
+      term_drop(e, t);
+      return;
+    }
+    u64 loc = term_loc(t);
+    u32 at = n - 1 - CID_T[aux].spine;
+    Term nx = n ? e.mem[loc + at] : 0;
+    for (u32 j = 0; j < n; j += 1) {
+      Term c = e.mem[loc + j];
+      if (j != at && rfc_last(e, &c)) {
+        term_fall(e, c, d + 1);
+      }
+    }
+    heap_free(e, cls_fit(n), loc);
+    if (!rfc_last(e, &nx)) {
+      return;
+    }
+    t = nx;
+  }
+}
+
+// Owned nodes: a pair whose first word holds no box, as a list's nodes are,
+// is freed here, and its second word after it; an array, a buffer or a
+// closure goes to the walk.
+FAR void term_pairs(Env e, Term t) {
+  do {
+    u32 aux = term_aux(t);
+    u64 loc = term_loc(t);
+    if (term_tag(t) != TAG_CTR) {
+      term_drop(e, t);
+      return;
+    }
+    if (cid_arity(aux) != 2 || !term_triv(e.mem[loc])) {
+      term_fall(e, t, 0);
+      return;
+    }
+    t = e.mem[loc + 1];
+    heap_free(e, cls_fit(2), loc);
+  } while (rfc_last(e, &t));
+}
+
+// Most calls only lower a count: they go no further, and need no frame.
+FAR void term_sunk(Env e, Term t) {
+  if (rfc_last(e, &t)) {
+    term_tag(t) == TAG_CTR ? term_pairs(e, t) : term_drop(e, t);
+  }
+}
+#else
+#define term_sunk term_drop
+#endif
+
 INLINE void term_sink(Env e, Term t) {
   if (!term_triv(t)) {
-    term_drop(e, t);
+    term_sunk(e, t);
   }
 }
 
 // Inlined, M1 Metal runs wrong (#1954).
-FAR u64 span_fade(Env e, Term t, u64 src, u32 n) {
+NEAR(FAR) u64 span_fade(Env e, Term t, u64 src, u32 n) {
   DEV u32* c = a32_at(e.mem, term_loc(t));
   if ((a32_load(c) & RFC_CNT) == 1) {
     a32_acq(c);
@@ -4093,14 +4256,27 @@ INLINE Term blk_keep(Env e, u64 at) {
   return v;
 }
 
-INLINE void blk_fill(Env e, u64 dst, u64 src, u64 n, bool keep) {
-  COPY(e.mem + dst, e.mem + src, n);
-  for (u64 j = 0, k; keep && j != n; j += k) {
+// out of line on the host: the wrap that term_keep inlines there would
+// widen every copy's frame for cells it rarely keeps
+#if DEVICE
+INLINE
+#else
+FAR
+#endif
+void blk_keeps(Env e, u64 dst, u64 src, u64 n) {
+  for (u64 j = 0, k; j != n; j += k) {
     Term w = e.mem[dst + j];
     for (k = 1; j + k != n && e.mem[dst + j + k] == w; k += 1) {}
     if ((e.mem[dst + j] = term_keep(e, w, k)) != w) {
       e.mem[src + j] = e.mem[dst + j];
     }
+  }
+}
+
+INLINE void blk_fill(Env e, u64 dst, u64 src, u64 n, bool keep) {
+  COPY(e.mem + dst, e.mem + src, n);
+  if (keep) {
+    blk_keeps(e, dst, src, n);
   }
 }
 
@@ -4693,6 +4869,14 @@ static void* pool_mmap(u64 bytes) {
   return p;
 }
 
+// A thread's allocator counts start at ALC_NONE: each thread sets its own row
+// when it starts, so a run touches the rows of the threads it has.
+static void alc_open(u64* alc) {
+  for (u32 c = 0; c < NCLS_ALL; c += 1) {
+    alc[NCLS_ALL + c] = ALC_NONE;
+  }
+}
+
 static Term* pool_stack(void) {
   u64   len = 1ull << 31;
   u64   alt = 4 * SIGSTKSZ;
@@ -4759,6 +4943,7 @@ static u32 pool_rows(Env e, DEV Term* stk) {
 
 static void* pool_work(void* arg) {
   Term* stk  = pool_stack();
+  alc_open(ALC[(uintptr_t)arg]);
   u32   seen = 0;
   for (;;) {
     POOL_WAIT(a32_load(&pool_row) >> 24 == seen, pool_wake)
@@ -5285,6 +5470,7 @@ static bool corpus_grow(u64* H, u64 need) {
 static u64* corpus_setup(bool gpu, long threads, u64 bytes) {
   io_gpu     = gpu;
   KEEP_WORDS = gpu ? CHUNK : CAP_WORDS;
+  alc_open(ALC[0]);
   u64 size   = (!gpu ? 1ull << 33 : bytes != 0 ? bytes : gpu_span())
     & ~16383ull;
   CORPUS     = gpu ? gpu_map(size) : corpus_map(size);
