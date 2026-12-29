@@ -14144,9 +14144,9 @@ typedef u32 __attribute__((may_alias)) u32a;
 #define TAG_BUF 4ull
 #define TAG_TSK 5ull
 #define TAG_ARR 6ull
-#define TAG_PKV 7ull
-#define TAG_PKO 8ull
-#define TAG_PKS 9ull
+#define TAG_PKO 30ull
+#define TAG_PKS 31ull
+#define TAG_PKV 32ull
 
 #define TERM_HOLE (~0ull)
 #define LOC_MASK  ((1ull << 40) - 1)
@@ -14158,6 +14158,8 @@ enum { ERR_RING = 1, ERR_TAGS, ERR_HEAP, ERR_FIDS, ERR_NATS, ERR_RFCS,
   ERR_DEEP, ERR_ARRS, ERR_CNTS };
 
 #define LINE      16
+// The packed tags are TAG_PKO, TAG_PKS and 32 of TAG_PKV + class.
+#define PK_TAGS  34ull
 #define PAGE_BITS 7
 #define PAGE_LEN  (1ull << PAGE_BITS)
 #define CUBE_T    128
@@ -14591,6 +14593,7 @@ OUTLINE u64 heap_alloc_miss(Env e, u32 cls) {
   u32 n = got ? KEEP(cls) : cls < NCLS ? QUANTUM >> cls : 1;
   if (!got) {
     u32 pages = (n << cls) >> PAGE_BITS;
+    // a block of over a page lies at a multiple of its size (pk_lent)
     u64 m = !DEVICE && cls >= NCLS ? (1ull << cls) - 1 : 0;
     u32 p = m ? a32_load(a32_at(H, H_BUMP)) : a32_add(a32_at(H, H_BUMP), pages), q;
     do {
@@ -14682,7 +14685,7 @@ INLINE bool term_triv(Term t) {
   return term_tag(t) <= TAG_PAK || t == TERM_HOLE || term_loc(t) < HEAP_OFF;
 }
 
-OUTLINE Term pk_copy(Env e, u32 cons, u64 a, u64 n, u64 r);
+OUTLINE Term pk_hold(Env e, Term t, u64 r);
 
 // A raw word is its holder's alone, and so is all it reaches through raw
 // words: before it is first shared, each raw box field below it gets a cell
@@ -14705,13 +14708,12 @@ INLINE u64 seal_size(Term t) {
 
 // a packed list word: counted as it is
 INLINE bool seal_pk(u64 g) {
-  return g >= TAG_PKV && g <= TAG_PKS;
+  return g - TAG_PKO < PK_TAGS;
 }
 
-// the list a packed list word is sealed as: a view's a copy of its own
+// the list a packed list word is sealed as: a view's an owner (pk_hold)
 INLINE Term seal_list(Env e, Term f) {
-  return term_tag(f) != TAG_PKV ? f
-    : pk_copy(e, term_aux(f), term_loc(f), 0, 0);
+  return term_tag(f) < TAG_PKV ? f : pk_hold(e, f, 0);
 }
 
 // t's first word at or past j that a seal wraps (seal_size, if none)
@@ -14869,13 +14871,12 @@ INLINE bool ctr_raw(DEV u64* H, Term t) {
 }
 
 WRAP Term rfc_wrap(Env e, Term t, u32 cnt) {
-  // a String literal's view is static: shared as it is; another borrows, so
-  // what it shares is a copy
-  if (term_tag(t) == TAG_PKV) {
+  // a String literal's view is static: shared as it is; another borrows
+  if (term_tag(t) - TAG_PKV < 32) {
     if (term_loc(t) < HEAP_OFF) {
       return t;
     }
-    t = pk_copy(e, term_aux(t), term_loc(t), 0, 0);
+    t = pk_hold(e, t, 0);
   }
   if (term_tag(t) == TAG_CLO || term_tag(t) == TAG_TSK) {
     err_post(e.mem, ERR_RFCS);
@@ -14892,7 +14893,7 @@ WRAP Term rfc_wrap(Env e, Term t, u32 cnt) {
 
 INLINE Term rfc_seal(Env e, Term t) {
   u64 g = term_tag(t);
-  return !term_rfc(t) && (g == TAG_CTR || (g >= TAG_PKV && g <= TAG_PKS)
+  return !term_rfc(t) && (g == TAG_CTR || g - TAG_PKO < PK_TAGS
     || BLK_SHR && (g == TAG_ARR || g == TAG_BUF)) ? rfc_wrap(e, t, 1) : t;
 }
 
@@ -14912,7 +14913,7 @@ INLINE Term term_keep(Env e, Term t, u32 k) {
     return t;
   }
   // a borrowed view holds nothing: its copy is held k times, not 1 + k
-  return rfc_wrap(e, t, (term_tag(t) != TAG_PKV) + k);
+  return rfc_wrap(e, t, (term_tag(t) < TAG_PKV) + k);
 }
 
 // A redirect cell holds its target's loc over a 24-bit count, which only
@@ -14946,7 +14947,8 @@ INLINE u64 term_peek(DEV u64* H, Term t) {
 //   reference) it also takes nodes in front, in place.
 // - PKS: a slice, a cell {cursor, block} holding a reference: what a holder
 //   of a shared list gets once it reads on.
-// - PKV: a borrowed view, the cursor itself: a borrowed read's tail, which
+// - PKV + c: a borrowed view, the cursor itself, in a block of class c (0: a
+//   literal's, or not known): a borrowed read's tail, which
 //   holds nothing, as a borrowed node's tail holds nothing.
 // An owner or a slice shared is counted by an rfc cell, as a node is: its
 // cursor then stands still until one holder is left.
@@ -14967,8 +14969,7 @@ INLINE u64 term_peek(DEV u64* H, Term t) {
 DROP void term_drop(Env e, Term t);
 
 INLINE bool pk_tag(Term t) {
-  u64 g = term_tag(t);
-  return g >= TAG_PKV && g <= TAG_PKS;
+  return term_tag(t) - TAG_PKO < PK_TAGS;
 }
 
 INLINE DEV u8* pk_bytes(DEV u64* H) {
@@ -15132,7 +15133,7 @@ INLINE u64 pk_block(DEV u64* H, Term t) {
 
 // the address of a packed term's next cell; the empty list's is an end mark
 INLINE u64 pk_at(DEV u64* H, Term t) {
-  return term_tag(t) >= TAG_PKO ? H[term_peek(H, t)] : term_loc(t);
+  return term_tag(t) - TAG_PKO < 2 ? H[term_peek(H, t)] : term_loc(t);
 }
 
 INLINE DEV u8* pk_ptr(DEV u64* H, Term t) {
@@ -15182,9 +15183,22 @@ INLINE bool pk_more(DEV u64* H, u64 a, u32 L) {
   return L == PK_UTF8 ? pk_bytes(H)[a] != 0xFF : H[a] != TERM_HOLE;
 }
 
+// the tag of a view of t: its block's class goes along, which finds the block
+// from a cursor in it if it lies at a multiple of its size (all do but the
+// device's of over a page)
+INLINE u64 pk_lent(DEV u64* H, Term t) {
+  if (term_tag(t) >= TAG_PKV) {
+    return term_tag(t);
+  }
+  u64 b = pk_block(H, t);
+  u32 c = pk_cls(H, b);
+  return b & ((1ull << c) - 1) ? TAG_PKV : TAG_PKV + c;
+}
+
 // what is left of a borrowed list, its cursor now at a
 INLINE Term pk_left(DEV u64* H, Term t, u64 a, u32 NIL, u32 L) {
-  return pk_more(H, a, L) ? term_make(TAG_PKV, term_aux(t), a) : term_pak(NIL, 0);
+  return pk_more(H, a, L) ? term_make(pk_lent(H, t), term_aux(t), a)
+    : term_pak(NIL, 0);
 }
 
 INLINE Term pk_rest(DEV u64* H, Term t, DEV u8* q) {
@@ -15243,7 +15257,7 @@ OUTLINE Term pk_copy(Env e, u32 cons, u64 a, u64 n, u64 r) {
 // a dropped packed list (an rfc cell over it already undone): its reference
 // let go; a view holds none
 INLINE void pk_drop(Env e, Term t) {
-  if (term_tag(t) != TAG_PKV) {
+  if (term_tag(t) < TAG_PKV) {
     u64 b = pk_block(e.mem, t);
     if (term_tag(t) == TAG_PKS) {
       heap_free(e, 1, term_loc(t));
@@ -15613,6 +15627,41 @@ INLINE u64 ctr_take_r(Env e, Term t, u32 n, u32 m, THR Term* out) {
   return term_rfc(t) ? span_fade(e, t, src, m) : src;
 }
 
+// a slice of block b from a; a copy where b's count is near its end
+INLINE Term pk_slice(Env e, u32 cons, u64 a, u64 b) {
+  DEV u64* H = e.mem;
+  a32_store(a32_at(H, b + 1), 1);
+  if ((a32_add(pk_hi(H, b), 1) & 0xFFFFFF) > 0xFF0000) {
+    a32_sub_rel(pk_hi(H, b), 1);
+    return pk_copy(e, cons, a, 0, 0);
+  }
+  u64 s = heap_alloc(e, 1);
+  H[s] = a;
+  H[s + 1] = b;
+  return term_make(TAG_PKS, cons, s);
+}
+
+// A shared list's rest of up to this many units is copied where it is kept or
+// a node goes in front of it: it stays in one block, and frees a long one.
+#define PK_FEW 64
+
+// an owner of what a view (no literal's) reads, as a kept node's tail is one:
+// a slice, at no cost of its length; a copy, with room for r in front, of a
+// short rest (which would keep a long block) and where the block is unknown
+OUTLINE Term pk_hold(Env e, Term t, u64 r) {
+  PK_SHAPE(term_aux(t))
+  u64 a = term_loc(t), c = term_tag(t) - TAG_PKV, n = 0;
+  (void)W;
+  if (c) {
+    u64 b = (L == PK_UTF8 ? a >> 3 : a) & ~((1ull << c) - 1);
+    n = pk_base(b, L) + pk_cap(c, L) - a;
+    if (n > PK_FEW) {
+      return pk_slice(e, term_aux(t), a, b);
+    }
+  }
+  return pk_copy(e, term_aux(t), a, n, r);
+}
+
 // one holder's part of a counted list, its cursor at a: the last one's term
 // goes on in place, any other gets a slice
 FAR Term pk_fork(Env e, Term t, u64 a) {
@@ -15625,13 +15674,9 @@ FAR Term pk_fork(Env e, Term t, u64 a) {
     H[w] = a;
     return (t & ~(RFC_BIT | LOC_MASK)) | w;
   }
-  u64 s = heap_alloc(e, 1);
-  H[s] = a;
-  H[s + 1] = b;
-  a32_store(a32_at(H, b + 1), 1);
-  a32_add(pk_hi(H, b), 1);
+  Term r = pk_slice(e, term_aux(t), a, b);
   term_drop(e, t);
-  return term_make(TAG_PKS, term_aux(t), s);
+  return r;
 }
 
 // what is left of an owned list, its cursor now at a: at the end it goes
@@ -15641,8 +15686,8 @@ INLINE Term pk_move(Env e, Term t, u64 a, u32 NIL, u32 L) {
     seg_sink(e, t);
     return term_pak(NIL, 0);
   }
-  if (term_tag(t) == TAG_PKV) {
-    return term_make(TAG_PKV, term_aux(t), a);
+  if (term_tag(t) >= TAG_PKV) {
+    return term_make(term_tag(t), term_aux(t), a);
   }
   if (term_rfc(t)) {
     return pk_fork(e, t, a);
@@ -15674,7 +15719,7 @@ INLINE Term pk_sync(Env e, Term t, DEV u8* q) {
     return t;
   }
   t = pk_move(e, t, a, CID(SNil), PK_UTF8);
-  if (term_tag(t) >= TAG_PKO) {
+  if (term_tag(t) - TAG_PKO < 2) {
     u64 b = pk_block(H, t);
     u32 c = pk_cls(H, b);
     // (its last byte is the end mark: n, without it, is under 1/8)
@@ -15789,10 +15834,6 @@ INLINE void pk_put(DEV u64* H, u64 a, THR Term* ws, u32 W, u32 TI, u32 L) {
   }
 }
 
-// A shared tail of up to this many units is copied when a node goes in front
-// of it, so that the list stays in one block; onto a longer one goes a node.
-#define PK_FEW 64
-
 // a list node (its words ws, the tail at TI): onto an owner or a slice alone
 // on its block, a cell in front of it, in place (the block grown when full);
 // onto a literal or a short shared list, a copy; onto the empty list, a new
@@ -15816,8 +15857,8 @@ FAR Term pk_cons_slow(Env e, u32 CONS, THR Term* ws) {
     pk_put(H, pk_base(b, L) + cap - n, ws, W, TI, L);
     return term_make(TAG_PKO, CONS, b);
   }
-  if (term_tag(t) == TAG_PKV) {
-    t = pk_copy(e, CONS, term_loc(t), 0, 4 * n);
+  if (term_tag(t) - TAG_PKV < 32) {
+    t = pk_hold(e, t, 4 * n);
   }
   if (triv && pk_tag(t)) {
     u64 a = pk_at(H, t), w = term_peek(H, t), b = pk_block(H, t);
