@@ -177,10 +177,9 @@ type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 // HOT_MAX lines, nor one into or out of a body of over HOT_OWN, nor one of
 // a loop grown past HOT_LOOP, nor one in a worklist segment of a spin grown
 // past it (hot_cap), nor a copy that costs clang more than a call costs the
-// run (hot_same); a node past WIDE pads to its size class. A device
-// that needs more than one part of 2^PART segments splits into calls of them:
-// Metal is superlinear in one switch, and a call costs with its callee's size.
-// 8 runs fastest; a bigger part compiles slower and gains nothing.
+// run (hot_same); a node past WIDE pads to its size class. A part
+// of the device's switch (dev_parts) is filled up to 2 << PART segments, for
+// Metal is superlinear in one switch.
 // A literal count entering an innermost cycle of several defs is hidden from
 // clang if it times the cycle's terms passes HIDE_BIG (emit_spin).
 
@@ -4632,7 +4631,7 @@ function clo_make(c: CloDef, k: Name, ks: number[], xs: Bend.LTerm[],
     const T = caps<HTerm>((b, q, A, B) => Bend.All(q, b.k, 0, A, B),
       (env) => clo_tele(T0, left(env)));
     const e = Bend.term_lower(Bend.Ann(caps<HTerm>((b, _q, _A, B) =>
-      Bend.Lam(b.k, 0, B), (env) => clo_rm(h, left(env))), T));
+      Bend.Lam(b.k, 0, B), (env) => clo_rm(h, left(env), T0)), T));
     // a constant the copy's own calls of k all pass again, so the copy calls
     // only itself: not a count the recursion steps (binom's n 27, which
     // would unroll), nor a copy and k calling each other (coins' neg false:
@@ -4671,25 +4670,42 @@ function clo_tele(T: HTerm, left: (HTerm | null)[]): HTerm {
 
 // A def's body, its parameters that left holds a value for bound to it: a
 // match on a known constructor keeps that constructor's arm, its fields
-// known in turn.
-function clo_rm(t: HTerm, left: (HTerm | null)[]): HTerm {
+// known in turn. A match on any other value (a variable among those fields)
+// is applied to it, its arms bound to the values past it; that and any
+// other term applied here keeps its type T, which the emitter reads there.
+function clo_rm(t: HTerm, left: (HTerm | null)[], T: HTerm | null = null):
+  HTerm {
   if (!left.some((x) => x)) {
     return t;
   }
   const s = Bend.term_force(t);
+  const [v, ...vs] = left;
   // a match on words stays, applied to the word
-  const c = s.$ === "Mat" && lit_bits(s.k) === null ? clo_ctr(left[0]) : null;
-  return s.$ === "Ann" ? Bend.Ann(clo_rm(s.x, left), clo_tele(s.T, left), s.s)
-    : s.$ === "Lam" ? left[0] ? clo_rm(s.f(left[0]), left.slice(1))
-      : Bend.Lam(s.k, s.i, (x: HTerm) => clo_rm(s.f(x), left.slice(1)), s.s,
-        s.q)
-    : s.$ === "Mat" && !left[0] ? Bend.Mat(s.k, clo_rm(s.h, [...Array(
-      ctr_n(s.k)).fill(null), ...left.slice(1)]), clo_rm(s.m, left),
-      s.s)
-    : s.$ === "Mat" && c ? c.k === s.k ? clo_rm(s.h, [...c.xs,
-      ...left.slice(1)]) : clo_rm(s.m, left)
-    : s.$ === "Efq" ? s : left[0] ? clo_rm(Bend.App(s, left[0]), left.slice(1))
-    : clo_fail();
+  const c = s.$ === "Mat" && lit_bits(s.k) === null ? clo_ctr(v) : null;
+  // the type past the next parameter, x
+  const past = (x: HTerm) => T && Bend.tele_open(FL.book, T)?.B(x) || null;
+  if (s.$ === "Ann") {
+    return Bend.Ann(clo_rm(s.x, left, s.T), clo_tele(s.T, left), s.s);
+  }
+  if (s.$ === "Lam") {
+    return v ? clo_rm(s.f(v), vs, past(v)) : Bend.Lam(s.k, s.i, (x: HTerm) =>
+      clo_rm(s.f(x), vs, past(x)), s.s, s.q);
+  }
+  if (s.$ === "Efq") {
+    return s;
+  }
+  if (s.$ === "Mat" && c) {
+    return c.k === s.k ? clo_rm(s.h, [...c.xs, ...vs]) : clo_rm(s.m, left, T);
+  }
+  if (s.$ === "Mat" && !v) {
+    return Bend.Mat(s.k, clo_rm(s.h, [...Array(ctr_n(s.k)).fill(null),
+      ...vs]), clo_rm(s.m, left, T), s.s);
+  }
+  if (!v || !T) {
+    return clo_fail();
+  }
+  return s.$ === "Mat" ? Bend.App(clo_rm(Bend.Ann(s, T), [null, ...vs]), v)
+    : clo_rm(Bend.App(Bend.Ann(s, T), v), vs, past(v));
 }
 
 function clo_fail(): never {
@@ -7454,13 +7470,16 @@ function emit_args(sc: Scope, ck: Spine, jump = false, fork = false,
       // parameter (rets), a slot or a group, nor where the def hands a part
       // of it on to another def in a tail call (fact hand): the copy would
       // give that def an owned box, and the own fact it takes there would
-      // make every other site of it keep what it lends.
+      // make every other site of it keep what it lends. Nor a packed list,
+      // which is sunk whole, with no walk.
+      const a = ty_adt(live[i]?.[2])?.k ?? "Array";
+      const d = tld_of(a);
       if (mine && !mine.some(Boolean) && brw[i] && dead && !twin && !fork
         && lays[i] === BOX && !slot[i] && !g && !FL.rets.has(k)
         && fact("walk", at) && !fact("stop", at) && !fact("hand", at)
         && bd.val.ws.length > 0
         && val_owned(bd.val).length === bd.val.ws.length
-        && (ty_adt(live[i]?.[2])?.k ?? "Array") !== "Array") {
+        && a !== "Array" && d?.$ === "ADT" && !d.c.some((c) => pk_of(c.k))) {
         mine[i] = true;
         sc.uses.delete(p);
         const v = val_to(sc, bd.val, lays[i]);
@@ -11158,6 +11177,117 @@ function def_calls(d: Name): Set<Name> {
   });
 }
 
+// Where a def's body binds what it takes: a binder's place among the def's
+// parameters, a Nat's predecessor in the Nat's place; and the first Nat it
+// matches, with the arm of its successor. A match with fields ends it.
+function def_places(d: Name) {
+  const at = new Map<number, number>();
+  let nat: [number, HTerm] | null = null;
+  const go = (t: HTerm, i: number): void => {
+    const s = term_strip(t);
+    if (s.$ === "Lam") {
+      const o = term_open(s);
+      at.set(o.ps[0].i, i);
+      return go(o.b, i + 1);
+    }
+    const { Zero, Succ } = Object.fromEntries(mat_arms(s).arms);
+    const p = Succ && term_strip(Succ);
+    Zero && go(Zero, i + 1);
+    if (p?.$ === "Lam") {
+      nat ??= [i, term_open(p).b];
+      go(p, i);
+    }
+  };
+  go(fun_of(d).h ?? DUMMY, 0);
+  return { at, nat: nat as [number, HTerm] | null };
+}
+
+// The defs that take as many turns in one lane as in the next: each turn
+// calls the def on its Nat's predecessor, whatever it matches, and the Nat it
+// starts from is a constant or was handed down as it came from the bang.
+function even_defs(ks: Name[]): Set<Name> {
+  const pl = new Map(ks.map((k) => [k, def_places(k)]));
+  const sites: [Name, Name, HTerm[]][] = [];
+  ks.forEach((c) => term_any(fun_of(c).h ?? DUMMY, (y) => {
+    const m = y.$ === "App" ? term_spine(y) : null;
+    m?.t.$ === "Ref" && !m.t.b && sites.push([c, m.t.k, m.all]);
+    return false;
+  }));
+  // place i of def k may differ from lane to lane
+  const odd = new Set<string>();
+  const from = (c: Name, x: HTerm): number | undefined => {
+    const v = term_strip(x);
+    return v.$ === "Var" ? pl.get(c)!.at.get(v.i) : undefined;
+  };
+  for (let n = -1; n < odd.size;) {
+    n = odd.size;
+    sites.forEach(([c, k, xs]) => xs.forEach((x, i) => {
+      const j = from(c, x);
+      term_const(x) || j !== undefined && !odd.has(c + " " + j)
+        || odd.add(k + " " + i);
+    }));
+  }
+  const turns = (k: Name, i: number, tm: HTerm): boolean => {
+    const t = term_force(tm);
+    const m = t.$ === "App" ? term_spine(t) : null;
+    return t.$ === "Efq" || m?.t.$ === "Ref" && m.t.k === k
+      && from(k, m.all[i] ?? DUMMY) === i || (t.$ === "Mat"
+      ? term_kids(t).every((x) => turns(k, i, x))
+      : term_kids(t).some((x) => turns(k, i, x)));
+  };
+  return new Set(ks.filter((k) => {
+    const nat = pl.get(k)!.nat;
+    return nat && !odd.has(k + " " + nat[0]) && turns(k, ...nat);
+  }));
+}
+
+// The device's parts. Lanes in one switch that call a recursive def a
+// different number of times drift apart and stay so, each turn running every
+// case some lane is at; they leave a part together. So a def called from out
+// of its cycle has a part of its own, unless its turns are the same in every
+// lane (even_defs); any other goes with its first caller. A part takes up to
+// 2 << PART segments, for Metal is superlinear in one switch, but a def of
+// twice that goes whole.
+function dev_parts(own: Seg[][]): Map<string, number> {
+  const ks = new Set(FL.bangs);
+  const by = new Map<Name, Name>();
+  ks.forEach((k) => def_calls(k).forEach((c) => {
+    ks.add(c);
+    def_scc(c).has(k) || memo(by, [...def_scc(c)][0], () => k);
+  }));
+  const even = even_defs([...ks]);
+  const homes = new Map<Name, Name>();
+  const home = (d: Name): Name => memo(homes, d, () => {
+    const k = tld_name(d);
+    const all = [...def_scc(k)];
+    const cut = def_cyc(k) && !all.every((x) => even.has(x));
+    // a copy calls only copies: a cycle of its own, that the def enters
+    if (d !== k) {
+      return cut ? all[0] + "~grp" : home(k);
+    }
+    const up = by.get(all[0]);
+    return up === undefined ? "" : cut ? all[0] : home(up);
+  });
+  // in this order a def's first caller is placed before it
+  ks.forEach(home);
+  const out = new Map<string, number>();
+  const now = new Map<Name, [number, number]>();
+  let g = 0;
+  own.forEach((ds) => {
+    const at = memo(now, home(ds[0].def), () => [g++, 0]);
+    const whole = ds.length <= 4 << PART;
+    ds.forEach((s, i) => {
+      if (at[1] > 0 && (whole ? i === 0 && at[1] + ds.length : at[1] + 1)
+        > 2 << PART) {
+        [at[0], at[1]] = [g++, 0];
+      }
+      at[1]++;
+      out.set(s.fid, at[0]);
+    });
+  });
+  return out;
+}
+
 function emit_refold(sc: Scope, x: HTerm): HTerm {
   const got = emit_fold(sc, x);
   if (got === null || got === x) {
@@ -13447,38 +13577,13 @@ export function compile_book(book0: Bend.Book): string {
     ...FL.crcs.size > 0 ? [crc_c([...FL.crcs])] : [],
     spins.map((s) => s.head + ";").join("\n"),
     ...spins.map((s) => s.lines.join("\n"))].join("\n\n");
-  // a part moves the registers its segments take or pass on; a device of
-  // two parts or less keeps one switch (split, queens' 11 ran 13% slower)
-  const parted = segs.filter((s) => dev.has(s.fid)).length > 2 << PART;
+  // a part moves the registers its segments take or pass on
   const fids = new Map(segs.map((s) => [s.fid, s]));
   const take = (s?: Seg) => s ? s.params.length - (s.frame?.at.length ?? 0) : 2;
   const parts = new Map<number, [number, string[]]>();
-  // a part takes 2^PART segments in the order control reaches them from the
-  // bangs: a segment, then what it calls, then its own continuations; a def
-  // of 4 parts or less goes whole
-  const grp = new Map<string, number>();
-  const unit = new Map(us.flatMap((u) => u.segs.map((s) => [s.fid, u.segs])));
-  const todo = [...FL.bangs].map(seg_fid).concat(segs.map((s) => s.fid))
-    .reverse();
-  let g = 0, n = 0;
-  while (parted && todo.length > 0) {
-    const f = todo.pop()!;
-    const s = fids.get(f);
-    if (grp.has(f) || !dev.has(f) || !s) {
-      continue;
-    }
-    const rest = unit.get(f)!.filter((d) => dev.has(d.fid) && !grp.has(d.fid));
-    const ds = rest.length > 4 << PART ? [s] : rest;
-    if (n > 0 && n + ds.length > 1 << PART) {
-      [g, n] = [g + 1, 0];
-    }
-    ds.forEach((d) => grp.set(d.fid, g));
-    n += ds.length;
-    for (const d of [...ds].reverse()) {
-      todo.push(...[...d.refs].sort((x, y) => Number(unit.get(y) === unit.get(f))
-        - Number(unit.get(x) === unit.get(f))));
-    }
-  }
+  const grp = dev_parts(us.map((u) => u.segs.filter((s) =>
+    dev.has(s.fid) && fids.has(s.fid))).filter((ss) => ss.length > 0));
+  const parted = new Set(grp.values()).size > 1;
   const reqs = [...FL.effs.values()].map(([m, src]) => c_ids(src, m)).join("");
   // emitted C names no ids, so only the runtime is scanned
   const raw = c_ids(runtime_c("\0", "\0", "\0", "\0")).split("\0");
@@ -13489,7 +13594,6 @@ export function compile_book(book0: Bend.Book): string {
   MEMO_OPS.length = 0;
   MEMO_C.length = 0;
   [us, all, segs0].forEach((xs) => xs.length = 0);
-  unit.clear();
   const text = segs.map((seg) => {
     if (seg.pass) {
       return ["#if !DEVICE", `  WL_CASE(${seg.fid})`, `    ${seg.lines[0]}`,
@@ -14924,11 +15028,12 @@ INLINE bool ctr_raw(DEV u64* H, Term t) {
 }
 
 WRAP Term rfc_wrap(Env e, Term t, u32 cnt) {
-  // a String literal's view is static: shared as it is; another borrows
+  // a static term has no count: it is shared as it is
+  if (term_loc(t) < HEAP_OFF) {
+    return t;
+  }
+  // a borrowed view: what it shares is a copy
   if (term_tag(t) - TAG_PKV < 32) {
-    if (term_loc(t) < HEAP_OFF) {
-      return t;
-    }
     t = pk_hold(e, t, 0);
   }
   if (term_tag(t) == TAG_CLO || term_tag(t) == TAG_TSK) {
@@ -16447,8 +16552,8 @@ OUTLINE Term fk_defer(Env e, DEV Term* sp, u32 fid, Term* w) {
 // =====
 
 // A part is a switch of its own; a lane leaves it for an id out of it, its
-// state stowed in a Wl. Its stop flag is restrict: a spin would load it again
-// each turn, for the heap's stores between (histogram 4%).
+// state stowed in a Wl. Its stop flag is its own, handed back as it leaves: a
+// loop would load the lane's through memory each turn (queens 13%).
 #if DEVICE
 typedef struct { DEV Term* sp; u32 seq, rn, fid; Term r[WL_REGS]; } Wl;
 #define WL_IN(F) ((F) >= FID_EXIT ? WL_RESW : fid_resw(F) ? fid_resw(F) \
@@ -16457,8 +16562,11 @@ typedef struct { DEV Term* sp; u32 seq, rn, fid; Term r[WL_REGS]; } Wl;
   (W).rn = rn; (W).fid = fid;
 #define WL_DRAW(W, N) sp = (W).sp; seq = (W).seq; rn = (W).rn; \
   fid = (W).fid; WL_GET((W).r, N)
-#define WL_PART(P, N) FAR Term wl_part_##P(DEV u64* em, DEV u64* ea, \
-  THR u32* __restrict es, THR Wl* w) { Env e = { em, ea, es }; WL_BANK \
+#define WL_PART(P, N) INLINE Term wl_body_##P(Env e, THR Wl* w); \
+FAR Term wl_part_##P(DEV u64* em, DEV u64* ea, THR u32* es, THR Wl* w) { \
+  u32 stop = *es; Env e = { em, ea, &stop }; Term r = wl_body_##P(e, w); \
+  if (stop) { *es = 1; } return r; } \
+INLINE Term wl_body_##P(Env e, THR Wl* w) { WL_BANK \
   DEV Term* sp; u32 seq, rn, fid, wpoll = 0; WL_DRAW(*w, N) WL_SPIN \
   switch (fid) {
 #define WL_TRAP(N) default: WL_STOW(*w, N) return 1; }}}
