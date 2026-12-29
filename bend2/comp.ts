@@ -2228,7 +2228,7 @@ function ty_floats(T: HTerm | null, lay: Lay): boolean[] {
 }
 
 // How a pick def's call puts its words, null for the call as it is.
-// - [a, n]: an int's a >> n (pick_asr).
+// - [op, args]: an int's operation (pick_int).
 // - "step": branches the host is told to keep (PICK), if it picks a loop's
 //   next index or state on a predictable test (pick_step): a select would
 //   make each step wait on the last one's read.
@@ -2236,27 +2236,31 @@ function ty_floats(T: HTerm | null, lay: Lay): boolean[] {
 //   clang made the step's branch one as well (csv's end of field 1.6x the
 //   cycles, logs' atoi 1.05x), and plain branches it made a select.
 // - "select": every other one (emit_select).
-function pick_form(sc: Scope, m: Spine): HTerm[] | "step" | "select" | null {
+function pick_form(sc: Scope, m: Spine): [string, HTerm[]] | "step" | "select" | null {
   const ts: HTerm[] = [];
   const vs: HTerm[] = [];
   return FL.js || m.k === null || m.b || !pick_def(m.k)
     || !pick_leaves(fun_of(m.k).h!, m.all, ts, vs) ? null
-    : pick_asr(ts, vs) ?? (pick_step(ts, vs) ? "step"
+    : pick_int(ts, vs) ?? (pick_step(ts, vs) ? "step"
     : pick_vars(ts).some((v) => step_tests(sc.seg.def).has(v)) ? null
     : "select");
 }
 
-// An int's a >> n on a U32, for every n: ~(~a >> n) if a's top bit is set,
-// else a >> n. With the bit clear, a >> n fills with 0s, as the int's shift
-// does. With it set, ~a's is clear, so ~a >> n fills with 0s and its
-// complement with 1s. From n = 32 on U32.shrn is 0, so the pick is 0 or all
-// 1s: the int's shift by 31, where U32_ASR stops n (C has no shift by 32).
-// The top bit is a & 2^31 != 0 or a >= 2^31, read through the user's own
-// defs and lets: only operations are matched. clang makes the pick one asr
-// or not by the shape of the code around: 0.79 to 1.27x the instructions in
-// tacle's ports.
-function pick_asr(ts: HTerm[], vs: HTerm[]): HTerm[] | null {
-  const op = (t: HTerm | null, k: string): HTerm[] | null => {
+// An int's operation on U32s, written as a pick on a sign: only operations
+// are matched, through the user's own defs and lets. clang makes one one
+// instruction or not by the shape of the code around, and a select of the
+// two arms costs both (tacle/fft 1.17x the cycles, cosf 1.24x).
+// - U32_ASR: a >> n for every n, as ~(~a >> n) if a's top bit is set (a &
+//   2^31 != 0 or a >= 2^31), else a >> n. With the bit clear, a >> n fills
+//   with 0s, as the int's shift does. With it set, ~a's is clear, so ~a >> n
+//   fills with 0s and its complement with 1s. From n = 32 on U32.shrn is 0,
+//   so the pick is 0 or all 1s: the int's shift by 31, where U32_ASR stops n
+//   (C has no shift by 32).
+// - f32_to_int: C's (int)x for every x, as 0 - F32.to_u32(-x) if x < 0, else
+//   F32.to_u32(x). F32.to_u32 is 0 from 2^32 on and for a NaN, so the pick
+//   is 0 there and from -2^32 down; between, it is x cut toward 0, mod 2^32.
+function pick_int(ts: HTerm[], vs: HTerm[]): [string, HTerm[]] | null {
+  const op = (t: HTerm | null | undefined, k: string): HTerm[] | null => {
     const m = t && term_spine(term_strip(t));
     return m && m.t.$ === "Ref" && m.t.k === k ? m.args : null;
   };
@@ -2276,17 +2280,26 @@ function pick_asr(ts: HTerm[], vs: HTerm[]): HTerm[] | null {
     return null;
   }
   const t = open(ts[0], 4);
-  const lit = (x: HTerm, v: number) => term_const(x)
-    && Bend.u32_from_term(term_strip(x)) === v;
+  const lit = (x: HTerm, v: number, k?: "F32") => term_const(x)
+    && Bend.u32_from_term(term_strip(x), k) === v;
+  const [pos, neg] = vs; // Bool's False, then its True
   const ne = op(t, "U32.is_ne");
   const top = ne && lit(ne[1], 0) ? op(ne[0], "U32.and")
     : op(t, "U32.is_ge");
-  const [pos, neg] = vs; // Bool's False, then its True
   const y = op(pos, "U32.shrn");
-  const x = op(op(neg, "U32.not")?.[0] ?? null, "U32.shrn");
-  const a = x && op(x[0], "U32.not");
-  return top && lit(top[1], 2 ** 31) && y && a && term_same(top[0], y[0])
-    && term_same(a[0], y[0]) && term_same(x[1], y[1]) ? y : null;
+  const x = op(op(neg, "U32.not")?.[0], "U32.shrn");
+  const a = op(x?.[0], "U32.not");
+  if (top && lit(top[1], 2 ** 31) && y && x && a && term_same(top[0], y[0])
+    && term_same(a[0], y[0]) && term_same(x[1], y[1])) {
+    return ["U32_ASR", y];
+  }
+  const lt = op(t, "F32.is_lt");
+  const f = op(pos, "F32.to_u32");
+  const s = op(neg, "U32.sub");
+  const g = op(op(s?.[1], "F32.to_u32")?.[0], "F32.neg");
+  return lt && lit(lt[1], 0, "F32") && f && s && lit(s[0], 0) && g
+    && term_same(lt[0], f[0]) && term_same(g[0], f[0]) ? ["f32_to_int", f]
+    : null;
 }
 
 // A match is a select if it is a pick of words that reads no box.
@@ -2307,10 +2320,10 @@ function emit_pick(sc: Scope, m: Spine): Val | null {
   }
   if (Array.isArray(form)) {
     sc.uses.forEach((bd, p) => bind_set(sc, p, bd,
-      bd.n - rest_use(m.args, p) + rest_use(form, p)));
-    const [a, n] = emit_each(sc, form, fun_of("U32.shrn").lays).map((v) =>
-      pick_hold(sc, v).ws[0]);
-    return val_new([`U32_ASR(${a}, ${n})`], W32);
+      bd.n - rest_use(m.args, p) + rest_use(form[1], p)));
+    const as = emit_each(sc, form[1], fun_of(form[1].length > 1 ? "U32.shrn"
+      : "F32.to_u32").lays).map((v) => pick_hold(sc, v).ws[0]);
+    return val_new([`${form[0]}(${as.join(", ")})`], W32);
   }
   let h = fun_of(m.k).h!;
   let T = m.tld!.T;
@@ -4097,6 +4110,11 @@ INLINE u64 f32_rewrap(f32 x) {
 INLINE u64 f32_to_u32(u64 a) {
   f32 v = f32_unbox(a);
   return v >= 0.0f && v < 4294967296.0f ? (u32)v : 0;
+}
+
+INLINE u64 f32_to_int(u64 a) {
+  f32 v = f32_unbox(a);
+  return v > -4294967296.0f && v < 4294967296.0f ? (u32)(long)v : 0;
 }
 
 INLINE u64 nat_chk(Env e, u64 n) {
