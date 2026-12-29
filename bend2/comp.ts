@@ -552,8 +552,9 @@ function intr_of(k: Name): Intr | undefined {
 
 function op_bare(t: HTerm): boolean {
   const s = term_strip(t);
-  return s.$ === "Var" || term_const(s) && !(FL.js && s.$ === "Ctr"
-    && (s.k in OPTIMIZED.Array || Bend.u32_from_term(s, "F32")! >= 2 ** 31));
+  return s.$ === "Var" || term_const(s) && !(s.$ === "Ctr"
+    && (s.k in OPTIMIZED.Array || FL.js
+    && Bend.u32_from_term(s, "F32")! >= 2 ** 31));
 }
 
 function tpl_ops(pre: string, names: string, C: string, JS = C) {
@@ -2698,7 +2699,7 @@ function effect_src(k: Name, tld: Bend.Def & { i: string[] }): void {
 
 // A segment may fork if one it reaches does; Clo~apply reaches every
 // closure. The device holds what bangs reach (every closure, if a bang may
-// take one). rp pads the host's twelfth slot, freeing rax for the tail call.
+// take one). rp pads slot 12 (rax: tail calls), rq slot 23 (arm64's x9: probe).
 // WL_LOAD is a ladder: clang is O(n^2) on a fallthrough switch.
 
 function c_units(): Unit[] {
@@ -2761,9 +2762,8 @@ function c_header(segs: Seg[], clos: string[]): string {
   const reg = (f: string, k = n) => [...Array(k).keys()].map((i) =>
     f.replaceAll("#", String(i))).join(" ");
   const ws = reg("r#").split(" ");
-  if (n > 6) {
-    ws.splice(6, 0, "rp");
-  }
+  if (n > 6) ws.splice(6, 0, "rp");
+  if (n > 16) ws.splice(17, 0, "rq");
   defs.push(`CONSTV Fid FID_T[] = { ${entries.map((s) => `{ ${[s.params.length,
     s.frame === null ? 0 : s.params.length - s.frame.at.length,
     FL.bangs.has(s.def), !forky.has(s.fid)].map(Number).join(", ")} }`)
@@ -2786,70 +2786,7 @@ function c_header(segs: Seg[], clos: string[]): string {
     `CONSTV u64 TAB_${i}[] = { ${r} };`)].join("\n\n");
 }
 
-// A checked body spells a word's literal as its constructor over 32 bits,
-// each bit annotated with its type (some 390 objects a literal; a string
-// holds one per character): the passes walk it as the literal it was.
-const LITS = new WeakMap<Bend.Book, Bend.Book>();
-
-function lits_book(book: Bend.Book): Bend.Book {
-  return memo(LITS, book, () => {
-    const go = (t: any): any => {
-      if (!t || typeof t !== "object" || t.$ === "Lit" || t.$ === "Var"
-        || t.$ === "Ref") {
-        return t;
-      }
-      if (Array.isArray(t)) {
-        const out = t.map(go);
-        return out.every((x, i) => x === t[i]) ? t : out;
-      }
-      const v = t.$ === "Ctr" && (t.k === "U32" || t.k === "F32")
-        ? Bend.u32_from_term(t, t.k) : null;
-      if (v !== null) {
-        return Bend.Lit(t.k, v, t.s);
-      }
-      let out = t;
-      for (const j in t) {
-        const y = j === "s" || j === "T" ? t[j] : go(t[j]);
-        if (y !== t[j]) {
-          out = out === t ? { ...t } : out;
-          out[j] = y;
-        }
-      }
-      return out;
-    };
-    const tlds = Object.assign(Object.create(null), book.tlds);
-    const lits = (d: Bend.Def): Bend.Def => {
-      const e = d.e && go(d.e);
-      return e === d.e ? d : { ...d, e, v: Bend.term_higher(e) };
-    };
-    for (const k of Object.keys(tlds)) {
-      const d = tlds[k];
-      if (d.$ !== "Def" || !("e" in d)) {
-        continue;
-      }
-      if (!d.b) {
-        tlds[k] = lits(d);
-        continue;
-      }
-      // a program reads few of base's defs: each turns when first read
-      const o = tlds[k] = Object.defineProperties({},
-        Object.getOwnPropertyDescriptors(d)) as Bend.Def;
-      for (const f of ["e", "v"] as const) {
-        Object.defineProperty(o, f, { enumerable: true, configurable: true,
-          get: () => {
-            const { e, v } = lits(d);
-            Object.defineProperties(o, { e: { value: e, writable: true },
-              v: { value: v, writable: true } });
-            return o[f];
-          } });
-      }
-    }
-    return { ...book, tlds };
-  });
-}
-
-export function compile_book(book0: Bend.Book): string {
-  const book = lits_book(book0);
+export function compile_book(book: Bend.Book): string {
   FL = file_new(main_pure(book), false);
   file_book(["main", ...RUNTIME_ADTS]);
   const us = c_units();
@@ -2880,7 +2817,7 @@ export function compile_book(book0: Bend.Book): string {
   const raw = c_ids(runtime_c("\0", "\0", "\0", "\0")).split("\0");
   const c = String.raw({ raw }, tabs, img, text, reqs);
   // keep nothing memoized: clang may run next while this process waits
-  FL = file_new(book0, false);
+  FL = file_new(book, false);
   return c;
 }
 
