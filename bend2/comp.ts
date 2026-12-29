@@ -93,9 +93,13 @@ type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 // CLO_APPLY and IO~emit are runtime segments (~ keeps files from declaring
 // them). FOLD_FUEL caps what unfolds add to a segment; a SPIN_FAR-char spin
 // is a device call (DFAR), and a host call too if it loops on F32 math (SLP
-// misjudges it); a node past WIDE pads to its size class.
+// misjudges it); a node past WIDE pads to its size class. A part of the
+// device's switch (dev_parts) is filled up to 2 << PART segments, for Metal
+// is superlinear in one switch.
 
 const CLO_APPLY = "Clo~apply";
+
+const PART = 3;
 
 const FOLD_FUEL = 8192;
 
@@ -1176,6 +1180,8 @@ function file_new(book: Bend.Book, js: boolean) {
     folds: new Map<HTerm, HTerm | null>(),
     spines: new Map<HTerm, Spine>(),
     ground: new Map<HTerm, boolean>(),
+    calls: new Map<Name, Set<Name>>(),
+    scc: new Map<Name, Set<Name>>(),
     steps: new Map<string, HTerm>(),
     ty_opens: new Map<string, boolean>(),
     holds: new Map<string, Lay>(),
@@ -2777,6 +2783,11 @@ function c_header(segs: Seg[], clos: string[]): string {
   `#define WL_LAST(X) switch (war) { ${reg("case #: r# = (X); break;")} }`,
   `#define WL_SAVE(V) ${reg("(V)[#] = r#;", resw)}`,
   `#define WL_TAKE(V) ${reg("r# = (V)[#];", resw)}`,
+  `#define WL_PUT(V, N) do { ${reg("if ((N) <= #) break; (V)[#] = r#;")
+    } } while (0);`,
+  `#define WL_GET(V, N) do { ${reg("if ((N) <= #) break; r# = (V)[#];")
+    } } while (0);`,
+  `#define WL_REGS ${n}`,
   `#define WL_SIG Env e, DEV Term* sp, u32 seq, u32 rn, Term ${ws.join(
     ", Term ")}`, `#define WL_ALL e, sp, seq, rn, ${ws.join(", ")}`,
   `#define WL_TABLE ${entries.map((s) => `WL_X(${s.fid})`).join(" ")
@@ -2784,6 +2795,177 @@ function c_header(segs: Seg[], clos: string[]): string {
   `#define BLK_SHR ${Number(fact("type", "Array"))}`);
   return [defs.join("\n"), ...[...FL.tabs].map(([r, i]) =>
     `CONSTV u64 TAB_${i}[] = { ${r} };`)].join("\n\n");
+}
+
+function def_calls(d: Name): Set<Name> {
+  return memo(FL.calls, d, () => {
+    const out = new Set<Name>();
+    term_any(fun_of(d).h ?? DUMMY, (y) =>
+      (y.$ === "Ref" && out.add(y.k), false));
+    return out;
+  });
+}
+
+// Whether def d calls its way back to itself.
+function def_cyc(d: Name): boolean {
+  return def_scc(d).size > 1 || def_calls(d).has(d);
+}
+
+// The defs that call their way to d and back (d's strongly connected
+// component of the call graph), one Set shared by all of them: linear in
+// the book, where a reach set per def grows with its square.
+function def_scc(d: Name): Set<Name> {
+  return memo(FL.scc, d, () => {
+    // Tarjan, iterative, so a long call chain cannot overflow the stack
+    const index = new Map<Name, number>(), low = new Map<Name, number>();
+    const stack: Name[] = [], on = new Set<Name>();
+    const work: [Name, Iterator<Name>][] = [];
+    const open = (x: Name): void => {
+      index.set(x, index.size);
+      low.set(x, index.get(x)!);
+      stack.push(x);
+      on.add(x);
+      work.push([x, def_calls(x).values()]);
+    };
+    open(d);
+    while (work.length > 0) {
+      const [x, it] = work[work.length - 1];
+      const n = it.next();
+      if (!n.done) {
+        // a def an earlier search placed is in a component closed then
+        if (!FL.scc.has(n.value)) {
+          if (!index.has(n.value)) {
+            open(n.value);
+          } else if (on.has(n.value)) {
+            low.set(x, Math.min(low.get(x)!, index.get(n.value)!));
+          }
+        }
+        continue;
+      }
+      work.pop();
+      if (work.length > 0) {
+        const p = work[work.length - 1][0];
+        low.set(p, Math.min(low.get(p)!, low.get(x)!));
+      }
+      if (low.get(x) === index.get(x)) {
+        const all = new Set<Name>();
+        let y: Name;
+        do {
+          y = stack.pop()!;
+          on.delete(y);
+          all.add(y);
+        } while (y !== x);
+        all.forEach((z) => FL.scc.set(z, all));
+      }
+    }
+    return FL.scc.get(d)!;
+  });
+}
+
+// Where a def's body binds what it takes: a binder's place among the def's
+// parameters, a Nat's predecessor in the Nat's place; and the first Nat it
+// matches, with the arm of its successor. A match with fields ends it.
+function def_places(d: Name) {
+  const at = new Map<number, number>();
+  let nat: [number, HTerm] | null = null;
+  const go = (t: HTerm, i: number): void => {
+    const s = term_strip(t);
+    if (s.$ === "Lam") {
+      const o = term_open(s);
+      at.set(o.ps[0].i, i);
+      return go(o.b, i + 1);
+    }
+    const { Zero, Succ } = Object.fromEntries(mat_arms(s).arms);
+    const p = Succ && term_strip(Succ);
+    Zero && go(Zero, i + 1);
+    if (p?.$ === "Lam") {
+      nat ??= [i, term_open(p).b];
+      go(p, i);
+    }
+  };
+  go(fun_of(d).h ?? DUMMY, 0);
+  return { at, nat: nat as [number, HTerm] | null };
+}
+
+// The defs that take as many turns in one lane as in the next: each turn
+// calls the def on its Nat's predecessor, whatever it matches, and the Nat it
+// starts from is a constant or was handed down as it came from the bang.
+function even_defs(ks: Name[]): Set<Name> {
+  const pl = new Map(ks.map((k) => [k, def_places(k)]));
+  const sites: [Name, Name, HTerm[]][] = [];
+  ks.forEach((c) => term_any(fun_of(c).h ?? DUMMY, (y) => {
+    const m = y.$ === "App" ? term_spine(y) : null;
+    m?.t.$ === "Ref" && !m.t.b && sites.push([c, m.t.k, m.all]);
+    return false;
+  }));
+  // place i of def k may differ from lane to lane
+  const odd = new Set<string>();
+  const from = (c: Name, x: HTerm): number | undefined => {
+    const v = term_strip(x);
+    return v.$ === "Var" ? pl.get(c)!.at.get(v.i) : undefined;
+  };
+  for (let n = -1; n < odd.size;) {
+    n = odd.size;
+    sites.forEach(([c, k, xs]) => xs.forEach((x, i) => {
+      const j = from(c, x);
+      term_const(x) || j !== undefined && !odd.has(c + " " + j)
+        || odd.add(k + " " + i);
+    }));
+  }
+  const turns = (k: Name, i: number, tm: HTerm): boolean => {
+    const t = term_force(tm);
+    const m = t.$ === "App" ? term_spine(t) : null;
+    return t.$ === "Efq" || m?.t.$ === "Ref" && m.t.k === k
+      && from(k, m.all[i] ?? DUMMY) === i || (t.$ === "Mat"
+      ? term_kids(t).every((x) => turns(k, i, x))
+      : term_kids(t).some((x) => turns(k, i, x)));
+  };
+  return new Set(ks.filter((k) => {
+    const nat = pl.get(k)!.nat;
+    return nat && !odd.has(k + " " + nat[0]) && turns(k, ...nat);
+  }));
+}
+
+// The device's parts. Lanes in one switch that call a recursive def a
+// different number of times drift apart and stay so, each turn running every
+// case some lane is at; they leave a part together. So a def called from out
+// of its cycle has a part of its own, unless its turns are the same in every
+// lane (even_defs); any other goes with its first caller. A part takes up to
+// 2 << PART segments, for Metal is superlinear in one switch, but a def of
+// twice that goes whole.
+function dev_parts(own: Seg[][]): Map<string, number> {
+  const ks = new Set(FL.bangs);
+  const by = new Map<Name, Name>();
+  ks.forEach((k) => def_calls(k).forEach((c) => {
+    ks.add(c);
+    def_scc(c).has(k) || memo(by, [...def_scc(c)][0], () => k);
+  }));
+  const even = even_defs([...ks]);
+  const homes = new Map<Name, Name>();
+  const home = (d: Name): Name => memo(homes, d, () => {
+    const all = [...def_scc(d)];
+    const up = by.get(all[0]);
+    return up === undefined ? ""
+      : def_cyc(d) && !all.every((k) => even.has(k)) ? all[0] : home(up);
+  });
+  // in this order a def's first caller is placed before it
+  ks.forEach(home);
+  const out = new Map<string, number>();
+  const now = new Map<Name, [number, number]>();
+  let g = 0;
+  own.forEach((ds) => {
+    const at = memo(now, home(ds[0].def), () => [g++, 0]);
+    const whole = ds.length <= 4 << PART;
+    ds.forEach((s, i) => {
+      const n = !whole ? 1 : i === 0 ? ds.length : 0;
+      if (at[1] > 0 && n > 0 && at[1] + n > 2 << PART) {
+        [at[0], at[1]] = [g++, 0];
+      }
+      at[1]++;
+      out.set(s.fid, at[0]);
+    });
+  });
+  return out;
 }
 
 export function compile_book(book: Bend.Book): string {
@@ -2805,17 +2987,44 @@ export function compile_book(book: Bend.Book): string {
   const img = [`CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
     spins.map((s) => s.head + ";").join("\n"),
     ...spins.map((s) => s.lines.join("\n"))].join("\n\n");
+  // a part moves the registers its segments take or pass on
+  const fids = new Map(segs.map((s) => [s.fid, s]));
+  const take = (s?: Seg) => s ? s.params.length - (s.frame?.at.length ?? 0) : 2;
+  const parts = new Map<number, [number, string[]]>();
+  const grp = dev_parts(us.map((u) => u.segs.filter((s) =>
+    dev.has(s.fid) && fids.has(s.fid))).filter((ss) => ss.length > 0));
+  const parted = new Set(grp.values()).size > 1;
   const text = segs.map((seg) => {
     const out = [`  WL_CASE(${seg.fid})`, ...seg_text([...seg_take(seg),
       "WL_OPEN", ...seg.spin ? ["WL_SPIN", ...seg.lines, "WL_SPUN"]
-        : seg.lines], 2), "  }}"];
-    return (dev.has(seg.fid) ? out : ["#if !DEVICE", ...out, "#endif"])
-      .join("\n");
+        : seg.lines], 2), "  }}"].join("\n");
+    if (parted && dev.has(seg.fid)) {
+      const pt = memo(parts, grp.get(seg.fid)!,
+        (): [number, string[]] => [0, []]);
+      pt[0] = Math.max(pt[0], take(seg), seg.ret.ks.length,
+        ...[...seg.refs].map((r) => take(fids.get(r))));
+      pt[1].push(out);
+    }
+    return dev.has(seg.fid) && !parted ? out : `#if !DEVICE\n${out}\n#endif`;
   }).join("\n\n");
+  const grps = segs.map((s) => grp.get(s.fid) ?? 65535).join(", ");
+  const cases = [...parts.keys()].map((p) =>
+    `\n  case ${p}: return wl_part_${p}(e.mem, e.alc, e.stop, w);`).join("");
+  const hops = [...parts].map(([p, [n, cs]]) => [`WL_PART(${p}, ${n})`, ...cs,
+    `WL_TRAP(${n})`].join("\n")).concat(`CONSTV u16 WL_GRP[] = { ${grps} };
+
+static Term wl_hop(Env e, THR Wl* w) {
+  switch (w->fid < ${segs.length} ? WL_GRP[w->fid] : 65535) {${cases}
+  }
+  err_post(e.mem, ERR_FIDS);
+  return 0;
+}`);
   const reqs = [...FL.effs.values()].map(([m, src]) => c_ids(src, m)).join("");
   // emitted C names no ids, so only the runtime is scanned
   const raw = c_ids(runtime_c("\0", "\0", "\0", "\0")).split("\0");
-  const c = String.raw({ raw }, tabs, img, text, reqs);
+  const c = String.raw({ raw }, tabs, !parted ? img
+    : [img, "#if DEVICE\n#define WL_HOP", ...hops, "#endif"].join("\n\n"), text,
+  reqs);
   // keep nothing memoized: clang may run next while this process waits
   FL = file_new(book, false);
   return c;
@@ -4309,6 +4518,27 @@ static u32 root_take(DEV u64* H, THR Term* v) {
 // Spins
 // =====
 
+// A part is a switch of its own; a lane leaves it for an id out of it, its
+// state stowed in a Wl. Its stop flag is its own, handed back as it leaves: a
+// loop would load the lane's through memory each turn (queens 13%).
+#if DEVICE
+typedef struct { DEV Term* sp; u32 seq, rn, fid; Term r[WL_REGS]; } Wl;
+#define WL_IN(F) ((F) >= FID_EXIT ? WL_RESW : fid_resw(F) ? fid_resw(F) \
+  : fid_arity(F))
+#define WL_STOW(W, N) WL_PUT((W).r, N) (W).sp = sp; (W).seq = seq; \
+  (W).rn = rn; (W).fid = fid;
+#define WL_DRAW(W, N) sp = (W).sp; seq = (W).seq; rn = (W).rn; \
+  fid = (W).fid; WL_GET((W).r, N)
+#define WL_PART(P, N) INLINE Term wl_body_##P(Env e, THR Wl* w); \
+FAR Term wl_part_##P(DEV u64* em, DEV u64* ea, THR u32* es, THR Wl* w) { \
+  u32 stop = *es; Env e = { em, ea, &stop }; Term r = wl_body_##P(e, w); \
+  if (stop) { *es = 1; } return r; } \
+INLINE Term wl_body_##P(Env e, THR Wl* w) { WL_BANK \
+  DEV Term* sp; u32 seq, rn, fid, wpoll = 0; WL_DRAW(*w, N) WL_SPIN \
+  switch (fid) {
+#define WL_TRAP(N) default: WL_STOW(*w, N) return 1; }}}
+#endif
+
 ${spins}
 
 // Work
@@ -4422,8 +4652,22 @@ ${segs}
 
 #if DEVICE
   default: {
+#ifdef WL_HOP
+    Wl w;
+    WL_STOW(w, WL_IN(fid))
+    Term wr;
+    do {
+      wr = wl_hop(e, &w);
+    } while (wr == 1 && w.fid < FID(IO~emit));
+    if (wr != 1) {
+      return wr;
+    }
+    WL_DRAW(w, WL_IN(fid))
+    break;
+#else
     err_post(e.mem, ERR_FIDS);
     return 0;
+#endif
   }
   }
   }
