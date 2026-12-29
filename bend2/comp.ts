@@ -4840,13 +4840,11 @@ DROP void term_drop(Env e, Term t) {
         heap_free(e, 0, r);
       }
     }
-    if (!term_triv(t) && pk_tag(t)) {
-      pk_drop(e, t);
-      t = 0;
-    }
     if (!term_triv(t)) {
       u64 tag = term_tag(t);
-      if (tag == TAG_BUF) {
+      if (tag != TAG_CTR && pk_tag(t)) {
+        pk_drop(e, t);
+      } else if (tag == TAG_BUF) {
         heap_free(e, blk_span(t), term_loc(t));
       } else {
         u32 aux = term_aux(t);
