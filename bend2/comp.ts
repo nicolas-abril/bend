@@ -16179,11 +16179,22 @@ FAR Term pk_cons_slow(Env e, u32 CONS, THR Term* ws) {
   return term_ctr(CONS, l);
 }
 
+// pk_alone for a cons inline, where any other tail is pk_cons_slow's. On the
+// device only a block never sliced: no other ever held it, so no fence (one
+// in this code, run or not, costs the lexer benchmark 1.17x).
+INLINE bool pk_mine(DEV u64* H, Term t) {
+#if DEVICE
+  return t >> 56 == TAG_PKO && !a32_load(a32_at(H, term_loc(t) + 1));
+#else
+  return pk_alone(H, t);
+#endif
+}
+
 INLINE Term pk_cons(Env e, u32 CONS, u32 W, u32 TI, u32 NIL, u32 L,
   THR Term* ws) {
   DEV u64* H = e.mem;
   Term t = ws[TI];
-  if (pk_alone(H, t) && H[term_loc(t)] - pk_base(term_loc(t), L) >= W) {
+  if (pk_mine(H, t) && H[term_loc(t)] - pk_base(term_loc(t), L) >= W) {
     bool triv = true;
     for (u32 j = 0; j <= W; j += 1) {
       triv = triv && (j == TI || term_triv(ws[j]));
@@ -16216,7 +16227,7 @@ __attribute__((always_inline)) INLINE Term pk_cons2(Env e, u32 CONS,
   u32 TI, u32 NIL, u32 L, Term w0, Term w1) {
   DEV u64* H = e.mem;
   Term t = TI ? w1 : w0, f = TI ? w0 : w1;
-  if (pk_alone(H, t)) {
+  if (pk_mine(H, t)) {
     u64 a = H[term_loc(t)], n = L == PK_UTF8 && f > 0x7F ? 2 : 1;
     if (a >= pk_base(term_loc(t), L) + n
       && (L == PK_UTF8 ? f < 0x800 : term_triv(f))) {
