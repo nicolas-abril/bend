@@ -38,6 +38,8 @@ type Seg = {
   head?: string;
   // a lazy fork's noted-frame return: drops the note, then its continuation
   pass?: string;
+  // a lazy fork's s segment: only the host splits, so the device leaves it out
+  host?: boolean;
 };
 
 type Spine = {
@@ -2442,6 +2444,7 @@ function fork_lazy(k1: [Scope, Seg["frame"], [Of<"Var">, Bind][], Val, HTerm[]],
   const wname = seg_name("w");
   const fut = val_new([name_local(sc0, "fk")], W64);
   const ss = seg_open(sc0, sname, sc0.seg.ret, frame, held, fut, rest);
+  ss.seg.host = true;
   const cargs = emit_args({ ...ss, rest: [after] }, c)
     .flatMap((v) => v.ws);
   spare_flush(ss);
@@ -2959,12 +2962,14 @@ export function compile_book(book: Bend.Book): string {
   const us = c_units();
   const all = us.flatMap((u) => u.segs);
   const clos = us.flatMap((u) => [...u.clos]);
-  const edges = all.flatMap((s) => [...s.refs].map((r) => [s.fid, r]));
-  const reach = (from: string[]) => graph_close(new Set(from), edges);
+  const reach = (from: string[], not = new Set<string>()) =>
+    graph_close(new Set(from), all.flatMap((s) => [...s.refs]
+      .filter((r) => !not.has(r)).map((r) => [s.fid, r])));
   const live = reach(["main", ...FL.fids].map(seg_fid));
   const wide = [...FL.bangs].some((k) => fun_of(k).live.some(([, , A]) =>
     ty_holds(A, { tags: "ADT Typ Qua Min Eql", not: true })));
-  const dev = reach([...[...FL.bangs].map(seg_fid), ...wide ? clos : []]);
+  const dev = reach([...[...FL.bangs].map(seg_fid), ...wide ? clos : []],
+    new Set(all.filter((s) => s.host).map((s) => s.fid)));
   const segs = all.filter((s) => !s.native && live.has(s.fid));
   const spins = all.filter((s) => s.native && live.has(s.fid));
   leaf_defer(segs, spins, dev);
