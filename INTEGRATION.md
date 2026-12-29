@@ -668,7 +668,7 @@ Every open fork PR in `opt/integration`, by area. Each is on `main`; PRs folded 
 - [#69](https://github.com/nicolas-abril/bend/pull/69) a def that hands a parameter back borrows it (bendlang/bend#2073).
 - [#109](https://github.com/nicolas-abril/bend/pull/109) a site that lets a box go calls an owned copy (`k~oi`) of a borrowing walker, which frees each cell as it reads it; no copy of a walker that returns where it took its list apart, or that hands a part on in a tail call (replaces #103).
 - [#12](https://github.com/nicolas-abril/bend/pull/12) `term_drop` frees a node whose only box is its last field as it walks.
-- [#23](https://github.com/nicolas-abril/bend/pull/23) datatype nodes: an arm that re-forms its owned node keeps it whole (a lent one is rebuilt); take and wrap inline; recursive drop; flat defs lent a box; a list is freed in one loop, and a free tests the sign of its chain count (from #16).
+- [#23](https://github.com/nicolas-abril/bend/pull/23) datatype nodes: an arm that re-forms its owned node keeps it whole (a lent one is rebuilt); take inline, wrap a call (inline, it kept deltablue's small spin out of its caller); recursive drop; flat defs lent a box; a list is freed in one loop, and a free tests the sign of its chain count (from #16).
 - [#67](https://github.com/nicolas-abril/bend/pull/67) frozen nodes and in-place field updates (replaces #55, #58).
 - [#78](https://github.com/nicolas-abril/bend/pull/78) seal a value when it is first shared, not when it is built.
 - [#77](https://github.com/nicolas-abril/bend/pull/77) `Array.clone` of a flat array copies with memcpy.
