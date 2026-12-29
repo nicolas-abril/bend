@@ -11121,8 +11121,8 @@ function dev_parts(own: Seg[][]): Map<string, number> {
     const at = memo(now, home(ds[0].def), () => [g++, 0]);
     const whole = ds.length <= 4 << PART;
     ds.forEach((s, i) => {
-      if (at[1] > 0 && (whole ? i === 0 && at[1] + ds.length : at[1] + 1)
-        > 2 << PART) {
+      const n = !whole ? 1 : i === 0 ? ds.length : 0;
+      if (at[1] > 0 && n > 0 && at[1] + n > 2 << PART) {
         [at[0], at[1]] = [g++, 0];
       }
       at[1]++;
