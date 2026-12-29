@@ -15701,8 +15701,7 @@ FAR void term_pairs(Env e, Term t) {
 // Most calls only lower a count: they go no further, and need no frame.
 FAR void term_sunk(Env e, Term t) {
   if (rfc_last(e, &t)) {
-    term_tag(t) == TAG_CTR ? term_pairs(e, t)
-      : pk_tag(t) ? pk_drop(e, t) : term_drop(e, t);
+    term_tag(t) == TAG_CTR ? term_pairs(e, t) : term_drop(e, t);
   }
 }
 #else
