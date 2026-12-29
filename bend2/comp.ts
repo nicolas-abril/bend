@@ -3296,21 +3296,24 @@ export function compile_book(book: Bend.Book): string {
   const tabs = [lits, c_header(segs, clos)].join("\n");
   segs.forEach((s) => s.lines = pk_lines(s));
   pk_hot([...spins, ...segs]);
+  // A drop inline is faster in a hot loop (histogram 17%, terrain 7%), but
+  // is a copy of a long walk, up to 80 ms of Metal's compile time. So a
+  // program whose device code has over 32 calls them all (2.6 s at most).
+  const ours = [...spins, ...segs].filter((s) => dev.has(s.fid));
+  const sink = /\bterm_sink\(/g;
+  if (ours.flatMap((s) => s.lines.join().match(sink) ?? []).length > 32) {
+    ours.forEach((s) => s.lines = s.lines.map((l) =>
+      l.replace(sink, "seg_sink(")));
+  }
   // a spin may call one defined after it
   const img = [...FL.plain ? [PK_PLAIN] : [],
     `CONSTV u64 STAT_IMG[] = { ${FL.img.join(", ") || 0} };`,
     spins.map((s) => s.head + ";").join("\n"),
     ...spins.map((s) => s.lines.join("\n"))].join("\n\n");
-  // A drop inline is a copy of a long walk: Metal takes minutes on a segment
-  // of hundreds. It runs faster than a call where a segment has 3 or 4, as
-  // fast at 6, slower from 12 on, so over 4 are calls. A loop's stay inline.
-  const drops = (ls: string[]) =>
-    ls.filter((l) => l.includes("term_sink(")).length <= 4 ? ls
-      : ls.map((l) => l.replaceAll("term_sink(", "seg_sink("));
   const text = segs.map((seg) => {
     const out = [`  WL_CASE(${seg.fid})`, ...seg_text([...seg_take(seg),
-      "WL_OPEN", ...seg.spin ? ["WL_SPIN", ...drops(seg.lines), "WL_SPUN"]
-        : drops(seg.lines)], 2), "  }}"];
+      "WL_OPEN", ...seg.spin ? ["WL_SPIN", ...seg.lines, "WL_SPUN"]
+        : seg.lines], 2), "  }}"];
     return (dev.has(seg.fid) ? out : ["#if !DEVICE", ...out, "#endif"])
       .join("\n");
   }).join("\n\n");
@@ -4885,7 +4888,7 @@ INLINE void term_sink(Env e, Term t) {
   }
 }
 
-// term_sink as a call on Metal, for a segment of many drops (compile_book)
+// term_sink as a call on Metal, for a program of many drops (compile_book)
 #ifdef __METAL_VERSION__
 FAR void seg_drop(Env e, Term t) {
   term_drop(e, t);
