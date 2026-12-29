@@ -44,6 +44,8 @@ type Seg = {
   native: boolean;
   head?: string;
   kept?: number;
+  // the parameters a loop's copy owns for good (emit_match)
+  own?: number[];
   // an owned copy's parameters its def borrows (emit_args' mine)
   mine?: boolean[];
   als: Map<string, string>;
@@ -7863,7 +7865,7 @@ function crc_c(ps: number[]): string {
 // copies, has run by then).
 const ONE_SRC = new WeakMap<Name[], boolean>();
 
-function emit_spin(sc: Scope, ck: Spine): Val {
+function emit_spin(sc: Scope, ck: Spine, own: number[] = []): Val {
   const k = ck.k!;
   const { h, lays, ret } = fun_of(k);
   const ivs = ix_inl(sc, k) ? ck.xs.map((x) => iv(sc, x)) : null;
@@ -7894,7 +7896,8 @@ function emit_spin(sc: Scope, ck: Spine): Val {
     tld_of(k).T, def_vals(k, vs.map((v) => v.ws)).map((v, i) =>
       ({ ...v, iv: ivs[i] })), out));
   } else {
-    const name = emit_native(sc, k, undefined, lend!, false, undefined, mine!);
+    const name = emit_native(sc, k, undefined, lend!, false, undefined, mine!,
+      own);
     out.ws.forEach((w) => FL.locals.set(w, "o"));
     file_push(sc, `Term ${o}[${out.ws.length}];`);
     const ks = lays.flatMap((l) => l.ks);
@@ -8621,10 +8624,10 @@ function def_vals(k: Name, ws: string[][], lend: boolean[] = [],
 function emit_native(sc: Scope, k: Name, to?: Name,
   lend: boolean[] = [], kept = false,
   sp?: { cls: number; k?: Name; map?: number[] },
-  mine: boolean[] = []): string {
+  mine: boolean[] = [], own: number[] = []): string {
   const base = k + lend.map((l, i) => l ? "~" + i : "").join("")
     + mine.map((m, i) => m ? "~o" + i : "").join("")
-    + (kept ? "~kept" : "");
+    + own.map((i) => "~own" + i).join("") + (kept ? "~kept" : "");
   const at = sp ? `@${sp.cls}.${sp.k}.${sp.map?.join(".")}` : "";
   const key = base + at;
   const name = name_id(to ? "lane_" : "spin_", at ? base + "_s"
@@ -8638,7 +8641,7 @@ function emit_native(sc: Scope, k: Name, to?: Name,
       nv_params(k, vals);
       const seg = Object.assign(sl.seg, { fid: name, native: true, lane: to,
         kept: kept ? lend.indexOf(true) : undefined, puts: new Map(),
-        mine: mine.some(Boolean) ? mine : undefined });
+        mine: mine.some(Boolean) ? mine : undefined, own });
       const pw = vals.flatMap((v) => v.ws);
       if (sp) {
         sl.spares.push({ cls: sp.cls, name: "r_sp", taken: !sp.map, k: sp.k,
@@ -11585,10 +11588,12 @@ function emit_body(sc: Scope, tm: HTerm, ty0: HTerm | null, args: Val[],
       const a = kept === undefined ? null : term_strip(c0.xs[kept]);
       if (a && !(a.$ === "Var"
         && sc.uses.get(probe_of(a))?.val.rs[0] === "+")) {
+        // a turn that builds its box goes on in a copy that owns it for good:
         // the owning loop would enter this copy again where it is shared, a
-        // frame at each: a loop whose turn owns that box has no such copy
-        fact_add("made", arg_key(c0.k, kept!));
-        return emit_put(sc, dst, emit_spin(sc, grp_route(sc, c0)));
+        // frame at each. Others may hold a box from elsewhere: no copies then
+        a.$ !== "Ctr" && fact_add("made", arg_key(c0.k, kept!));
+        return emit_put(sc, dst, emit_spin(sc, grp_route(sc, c0),
+          [...sc.seg.own ?? [], kept!].sort()));
       }
       const once = FL.sites.get(c0.k) === 1 && !c0.b && !def_foreign(c0.tld)
         && (ret !== BOX || sc.seg.ret === BOX);
@@ -12184,7 +12189,7 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
   const pi = fun_of(d).lays.findIndex((l) => (n += l.ks.length) > wi);
   if (rows === null && adt.k !== "Array" && sc.seg.native && !sc.seg.lane
     && sc.seg.kept === undefined && u.rs[0] === null && wi >= 0
-    && !fact("made", arg_key(d, pi))
+    && !fact("made", arg_key(d, pi)) && !sc.seg.own?.includes(pi)
     && fun_of(d).lays[pi] === BOX && seg_pure(sc.seg)
     && mat_ctrs(x, adt).some(([c]) => fact("ctr", c))
     // a packed list's shared take already reads in place, a slice on
@@ -12195,7 +12200,7 @@ function emit_match(sc: Scope, x: Of<"Mat"> | Of<"Efq">,
     block(sc, `if (term_shr(e, ${sw})) {`, () => file_push(sc,
       `Term ok = ${emit_native(sc, d, undefined, fun_of(d).lays.map((_, i) =>
         i === pi), true, undefined, sc.seg.mine?.map((m, i) => m && i !== pi)
-        ?? [])}(${["e", "o", ...xs].join(", ")});`,
+        ?? [], sc.seg.own)}(${["e", "o", ...xs].join(", ")});`,
       `term_sink(e, ${sw});`, "return ok;"));
   }
   const tab = rows === null && lay === BOX ? null
