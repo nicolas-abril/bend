@@ -15732,11 +15732,12 @@ INLINE Term pk_move(Env e, Term t, u64 a, u32 NIL, u32 L) {
 // A loop that stops near the end of a String no one else holds copies what is
 // left and frees the block, which a short rest kept would hold: at 1/8 of the
 // block or less the copies add up to a part of what was read, however often a
-// loop stops. (A shared block stays with its other holders.)
+// loop stops. From a shared block, which other loops read too, it is 1/8 of
+// what this loop has just read: one that keeps every rest copies none.
 #define PK_TINY 5
 
-SLOW Term pk_trim(Env e, Term t, u64 a, u64 n) {
-  if (pk_refs(e.mem, pk_block(e.mem, t)) != 1) {
+SLOW Term pk_trim(Env e, Term t, u64 a, u64 n, u64 run) {
+  if (n > run / 8 && pk_refs(e.mem, pk_block(e.mem, t)) != 1) {
     return t;
   }
   Term c = pk_copy(e, term_aux(t), a, n, 0);
@@ -15748,7 +15749,11 @@ SLOW Term pk_trim(Env e, Term t, u64 a, u64 n) {
 INLINE Term pk_sync(Env e, Term t, DEV u8* q) {
   DEV u64* H = e.mem;
   u64 a = q - pk_bytes(H);
-  if (!pk_tag(t) || pk_at(H, t) == a) {
+  if (!pk_tag(t)) {
+    return t;
+  }
+  u64 run = a - pk_at(H, t);
+  if (run == 0) {
     return t;
   }
   t = pk_move(e, t, a, CID(SNil), PK_UTF8);
@@ -15758,7 +15763,7 @@ INLINE Term pk_sync(Env e, Term t, DEV u8* q) {
     // (its last byte is the end mark: n, without it, is under 1/8)
     u64 n = ((b + (1ull << c)) << 3) - 1 - a;
     if (c > PK_TINY && n >> c == 0) {
-      return pk_trim(e, t, a, n);
+      return pk_trim(e, t, a, n, run);
     }
   }
   return t;
