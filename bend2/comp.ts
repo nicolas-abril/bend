@@ -3314,7 +3314,8 @@ using namespace metal;
 #endif
 #endif
 #define FAR static __attribute__((noinline))
-// A counted node's take and wrap are inline on the host.
+// A counted node's take is inline on the host. Its wrap is a call: inline, it
+// makes a small spin too long for clang to inline in its caller (deltablue).
 #if DEVICE
 #define NEAR(Q) Q
 #else
@@ -3926,7 +3927,7 @@ INLINE bool term_triv(Term t) {
   return term_tag(t) <= TAG_PAK || t == TERM_HOLE || term_loc(t) < HEAP_OFF;
 }
 
-NEAR(OUTLINE) Term rfc_wrap(Env e, Term t, u32 cnt) {
+OUTLINE Term rfc_wrap(Env e, Term t, u32 cnt) {
   if (term_tag(t) == TAG_CLO || term_tag(t) == TAG_TSK) {
     err_post(e.mem, ERR_RFCS);
     return t;
