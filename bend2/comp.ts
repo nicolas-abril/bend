@@ -3931,6 +3931,10 @@ INLINE bool term_triv(Term t) {
 }
 
 OUTLINE Term rfc_wrap(Env e, Term t, u32 cnt) {
+  // a static term has no count: it is shared as it is
+  if (term_loc(t) < HEAP_OFF) {
+    return t;
+  }
   if (term_tag(t) == TAG_CLO || term_tag(t) == TAG_TSK) {
     err_post(e.mem, ERR_RFCS);
     return t;
