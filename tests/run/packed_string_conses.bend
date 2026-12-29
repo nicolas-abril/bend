@@ -1,9 +1,8 @@
-# A match on two Strings by nested patterns, each with a turn that puts chars
-# in front of what is left: the arms are copied for every way to fall through
-# them, 2,600 conses in one C function of the program this comes from, where
-# clang took 76 s. Past 128 a function calls them. (On one base the copies
-# are shared, so a def with 140 of its own stands for them, and one with 70
-# whose callee, of one site, has 70 more.)
+# A match by a pattern of five chars, whose default puts chars in front of what
+# is left: the arm is copied for every way to fall through it, hundreds of
+# conses in one C function (the program this comes from had 2,600, where clang
+# took 76 s). Past 128 a function calls them. The same for a def with 140 of
+# its own, and for one with 70 whose callee, of one site, has 70 more.
 #c+ pk_far2(e, CID_SCon
 
 import Base
@@ -20,10 +19,12 @@ def rep(n: Nat, +c: U32, acc: String) -> String:
 
 def walk(n: Nat, s: String, +t: String, +a: U32) -> U32:
   match n s t:
-    case 0n s0 +t0: hash(t0, (a * 7 + 177 : U32))
-    case 1n+m SCon{'€', r1} SCon{_, +r2}: walk(m, r1, "ab", (a * 31 + 72 : U32))
-    case 1n+m r1 SCon{'a', _}: walk(m, SCon{'€', r1}, SCon{'b', "é"}, (a * 7 + 325 : U32))
-    case 1n+m s0 +t0: walk(m, s0, SCon{'b', t0}, (a * 31 + 148 : U32))
+    case 0n s0 +t0: hash(s0, hash(t0, (a * 7 + 177 : U32)))
+    case 1n+m SCon{'€', SCon{'a', SCon{'b', SCon{'é', SCon{'c', r}}}}} +t0:
+      walk(m, r, t0, (a * 31 + 72 : U32))
+    case 1n+m r +t0:
+      walk(m, SCon{'€', SCon{'a', SCon{'b', SCon{'é', SCon{'c', r}}}}},
+        SCon{'a', SCon{'€', t0}}, (a * 7 + 325 : U32))
 
 def wide(+k: U32, t: String) -> String:
   SCon{Chr{(k + 0 : U32)}, SCon{Chr{(k + 1 : U32)}, SCon{Chr{(k + 2 : U32)},
@@ -187,8 +188,8 @@ def main() -> IO(Unit):
     IO.print(U32.show(hash(wide((40 + k : U32), "é"), 1)))
     IO.print(U32.show(hash(both(3n, (50 + k : U32), "é"), 1)))
 
-#|592274044
-#|3207820808
+#|2397949090
+#|4250949840
 #|2756329415
 #|3841833481
 #|1643222196
