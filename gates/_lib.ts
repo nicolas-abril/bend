@@ -236,17 +236,19 @@ export async function node_lock(): Promise<number[]> {
   return nodes;
 }
 
-// Packs what a node needs to build the programs under dir, as one tar.gz:
+// Packs what a node needs to build the programs in from, as one tar.gz:
 // the compiler, Base and the effect kit (not docs or pack)
-// beside dir, under its own name. A gate packs once and sends the same
-// bytes to every node: packing takes 0.35 s of the main thread, so a pack
+// beside each of from, under its own name. A gate packs once and sends the
+// same bytes to every node: packing takes 0.35 s of the main thread, so a pack
 // per shard held the last of 48 launches back by 17 s.
-export function pack(dir: string): Buffer {
+export function pack(...from: string[]): Buffer {
   const tmp = fs.mkdtempSync("/tmp/bend-pack-");
   fs.cpSync(path.join(ROOT, "bend2"), path.join(tmp, "bend2"), {
     recursive: true, filter: (p) => fs.statSync(p).isDirectory()
       ? !/\/(docs|pack)$/.test(p) : /\.(ts|bend|c|js)$/.test(p) });
-  fs.cpSync(dir, path.join(tmp, path.basename(dir)), { recursive: true });
+  for (const f of from) {
+    fs.cpSync(f, path.join(tmp, path.basename(f)), { recursive: true });
+  }
   const tar = child.spawnSync("tar", ["-czf", "-", "-C", tmp, "."],
     { maxBuffer: 1 << 28 });
   fs.rmSync(tmp, { recursive: true, force: true });

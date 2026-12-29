@@ -8,7 +8,9 @@
 // macOS's first-exec check, runs each binary with a `!` once
 // untimed (the first launch compiles its Metal shader, which the node then
 // caches by source), then runs each program once natively and once under
-// bun, each under a 5 s alarm. A test passes when its check, its interpreted
+// bun, each under a 5 s alarm. A binary with a `!` that will not exit fails
+// its test, and its shard skips the rest of its `!` runs (GPU). A test passes
+// when its check, its interpreted
 // run, its JS run and its C run all print its `#|` lines; a test whose main
 // the compiler refuses to print (a function, a Type, an erased or dependent
 // field) is checked and interpreted only; a foreign def with no twin for a
@@ -154,6 +156,12 @@ function shard_script(shard: Test[], tag: number): string {
   const probe = (kind: string, cmd: string): string =>
     `echo "${MARK} ${kind} $m"; perl -e 'alarm 5; exec @ARGV' ${cmd} 2>&1;`
     + ` echo "${MARK} exit $?";`;
+  // gpu.pl's answer: c is the exit code, s the seconds; once a program is
+  // stuck, w names it and no other runs
+  const gpu = `gpu() { if [ "$w" = $m ]; then c=stuck; elif [ -n "$w" ]; then`
+    + ` c="skip $w"; s=0; : > $m.out;`
+    + ` else perl gpu.pl $1 $m > $m.ran; read c s < $m.ran;`
+    + ` [ "$c" != stuck ] || w=$m; fi; };`;
   return `export BUN_JSC_maxPerThreadStackUsage=33554432; unset BENDRTS;`
     + ` mkdir -p $HOME/bend-test`
     + ` && d=$(mktemp -d $HOME/bend-test/${tag}.XXXXXX) && cd "$d" || exit 1;`
@@ -166,14 +174,18 @@ function shard_script(shard: Test[], tag: number): string {
     + ` || perl -e "alarm 5; exec @ARGV" ./$m +RTS --help >/dev/null 2>&1'`
     + ` -- < build.txt;`
     + ` echo "${MARK} built";`
-    + ` for m in ${bangs.join(" ")}; do perl -e 'alarm 60; exec @ARGV' ./$m`
-    + ` >/dev/null 2>&1; done; for m in ${runs.map((t) => t.name).join(" ")};`
+    + ` ${gpu} w=; for m in ${bangs.join(" ")}; do [ ! -f $m.left ]`
+    + ` || continue; gpu 60; echo "${MARK} warm $m $c $s"; : > $m.ok; done;`
+    + ` for m in $(sed "s/ .*//" build.txt);`
     + ` do if [ -f $m.left ]; then echo "${MARK} left $m"; cat $m.left;`
-    + ` else ${probe("c", "./$m")} ${probe("js", BUN + " $m.js")} fi; done;`
+    + ` else if [ -f $m.ok ]; then gpu 5; echo "${MARK} c $m";`
+    + ` cat $m.out; echo "${MARK} exit $c $s"; else ${probe("c", "./$m")} fi;`
+    + ` ${probe("js", BUN + " $m.js")} fi; done;`
     + ` cd; rm -rf "$d"`;
 }
 
-function shard_parse(shard: Test[], out: string): Map<string, Got> {
+function shard_parse(shard: Test[], out: string,
+  node: string): Map<string, Got> {
   const gots = new Map<string, Got>(shard.map((t) => [t.name, {}]));
   const parts = out.split(new RegExp("^" + MARK + " ", "m")).slice(1);
   let last: [Got, string] | null = null;
@@ -201,7 +213,10 @@ function shard_parse(shard: Test[], out: string): Map<string, Got> {
       // the interpreter and JS report the same fault with exit 1.
       const code = kind === "c" && (head[1] === "138" || head[1] === "139")
         ? "1" : head[1];
-      const tail = code === "142" ? "timeout" : "exit " + code;
+      const tail = code === "142" ? "timeout"
+        : code === "stuck" ? "stuck as it exits, on " + node
+        : code === "skip" ? "not run: " + head[2] + " is stuck on " + node
+        : "exit " + code;
       got[kind] = got[kind] === "" ? tail : got[kind] + "\n" + tail;
     }
   }
@@ -216,7 +231,7 @@ async function shard_run(shard: Test[], pack: Buffer, tag: number,
   if (!got.out.includes(MARK + " built")) {
     throw new Error("node", { cause: got.err });
   }
-  const gots = shard_parse(shard, got.out);
+  const gots = shard_parse(shard, got.out, lib.node_name(node));
   for (const t of shard) {
     fails.push(...test_judge(t, gots.get(t.name) ?? {}));
   }
@@ -343,7 +358,7 @@ if (import.meta.main) {
   const nodes = await lib.node_lock();
   // Every test's source goes to every shard: a test may import another,
   // or a module from a subdirectory.
-  const pack = lib.pack(TESTS);
+  const pack = lib.pack(TESTS, path.join(lib.ROOT, "gates", "gpu.pl"));
   const shards = shard_split(tests, nodes.length);
   const fails: Fail[] = [];
   try {
