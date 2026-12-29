@@ -3850,7 +3850,7 @@ function clo_make(c: CloDef, k: Name, ks: number[], xs: Bend.LTerm[],
     const T = caps<HTerm>((b, q, A, B) => Bend.All(q, b.k, 0, A, B),
       (env) => clo_tele(T0, left(env)));
     const e = Bend.term_lower(Bend.Ann(caps<HTerm>((b, _q, _A, B) =>
-      Bend.Lam(b.k, 0, B), (env) => clo_rm(h, left(env))), T));
+      Bend.Lam(b.k, 0, B), (env) => clo_rm(h, left(env), T0)), T));
     // a constant the copy's own calls of k all pass again, so the copy calls
     // only itself: not a count the recursion steps (binom's n 27, which
     // would unroll), nor a copy and k calling each other (coins' neg false:
@@ -3889,24 +3889,41 @@ function clo_tele(T: HTerm, left: (HTerm | null)[]): HTerm {
 
 // A def's body, its parameters that left holds a value for bound to it: a
 // match on a known constructor keeps that constructor's arm, its fields
-// known in turn.
-function clo_rm(t: HTerm, left: (HTerm | null)[]): HTerm {
+// known in turn. A match on any other value (a variable among those fields)
+// is applied to it, its arms bound to the values past it; that and any
+// other term applied here keeps its type T, which the emitter reads there.
+function clo_rm(t: HTerm, left: (HTerm | null)[], T: HTerm | null = null):
+  HTerm {
   if (!left.some((x) => x)) {
     return t;
   }
   const s = Bend.term_force(t);
-  const c = s.$ === "Mat" ? clo_ctr(left[0]) : null;
-  return s.$ === "Ann" ? Bend.Ann(clo_rm(s.x, left), clo_tele(s.T, left), s.s)
-    : s.$ === "Lam" ? left[0] ? clo_rm(s.f(left[0]), left.slice(1))
-      : Bend.Lam(s.k, s.i, (x: HTerm) => clo_rm(s.f(x), left.slice(1)), s.s,
-        s.q)
-    : s.$ === "Mat" && !left[0] ? Bend.Mat(s.k, clo_rm(s.h, [...Array(
-      FL.book.ctrs[s.k].n).fill(null), ...left.slice(1)]), clo_rm(s.m, left),
-      s.s)
-    : s.$ === "Mat" && c ? c.k === s.k ? clo_rm(s.h, [...c.xs,
-      ...left.slice(1)]) : clo_rm(s.m, left)
-    : s.$ === "Efq" ? s : left[0] ? clo_rm(Bend.App(s, left[0]), left.slice(1))
-    : clo_fail();
+  const [v, ...vs] = left;
+  const c = s.$ === "Mat" ? clo_ctr(v) : null;
+  // the type past the next parameter, x
+  const past = (x: HTerm) => T && Bend.tele_open(FL.book, T)?.B(x) || null;
+  if (s.$ === "Ann") {
+    return Bend.Ann(clo_rm(s.x, left, s.T), clo_tele(s.T, left), s.s);
+  }
+  if (s.$ === "Lam") {
+    return v ? clo_rm(s.f(v), vs, past(v)) : Bend.Lam(s.k, s.i, (x: HTerm) =>
+      clo_rm(s.f(x), vs, past(x)), s.s, s.q);
+  }
+  if (s.$ === "Efq") {
+    return s;
+  }
+  if (s.$ === "Mat" && c) {
+    return c.k === s.k ? clo_rm(s.h, [...c.xs, ...vs]) : clo_rm(s.m, left, T);
+  }
+  if (s.$ === "Mat" && !v) {
+    return Bend.Mat(s.k, clo_rm(s.h, [...Array(FL.book.ctrs[s.k].n).fill(null),
+      ...vs]), clo_rm(s.m, left, T), s.s);
+  }
+  if (!v || !T) {
+    return clo_fail();
+  }
+  return s.$ === "Mat" ? Bend.App(clo_rm(Bend.Ann(s, T), [null, ...vs]), v)
+    : clo_rm(Bend.App(Bend.Ann(s, T), v), vs, past(v));
 }
 
 function clo_fail(): never {
