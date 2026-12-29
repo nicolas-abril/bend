@@ -13792,7 +13792,8 @@ using namespace metal;
 #else
 #define HOT
 #endif
-// A counted node's take and wrap are inline on the host.
+// A counted node's take is inline on the host. Its wrap is a call: inline, it
+// makes a small spin too long for clang to inline in its caller (deltablue).
 #if DEVICE
 #define NEAR(Q) Q
 #else
@@ -13805,7 +13806,7 @@ using namespace metal;
 #define WRAP FAR
 #else
 #define DROP FAR
-#define WRAP NEAR(OUTLINE)
+#define WRAP OUTLINE
 #endif
 
 // The device inlines a spin once per caller, so a long one is a call there.
