@@ -43,14 +43,15 @@ static Term tcp_send_start(Env e, Term* f, IoWork* w, u64 at) {
 static Term tcp_send_bytes_start(Env e, Term* f, IoWork* w, u64 at) {
   w->hand = (intptr_t)io_hand_v(f[0]);
   for (Term s = f[1]; term_aux(s) == CID(Con);) {
-    u64 l = term_peek(e.mem, s);
-    if (e.mem[l] > 255) {
+    Term fb[2];
+    pk_view_any(e, s, fb);
+    if (fb[0] > 255) {
       w->code = EINVAL;
       w->time = at;
       return io_tup(e, f[0], io_poll_end(e, w, f[1], io_box(e, CID(Fail),
         io_tup(e, io_err(e, EINVAL, NULL), f[1]))));
     }
-    s = e.mem[l + 1];
+    s = fb[1];
   }
   w->data = io_cbuf(e, f[1], &w->size, CID(Con));
   w->made = 0;

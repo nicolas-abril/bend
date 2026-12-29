@@ -347,7 +347,7 @@ Term process_run_run(Env e, Term* f, IoWork* w) {
   Term xs = f[1];
   while (term_aux(xs) == CID(Con)) {
     Term pair[2];
-    spare_free(e, cls_fit(2), ctr_take(e, xs, 2, pair));
+    spare_free(e, cls_fit(2), pk_take_any(e, xs, pair));
     char* arg = io_cstr(e, pair[0], &len);
     if (io_nul(arg, len)) {
       p->code = EINVAL;
