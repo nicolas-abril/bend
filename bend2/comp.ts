@@ -1512,7 +1512,7 @@ function mat_arm(arms: [Name, HTerm][], c: Of<"Ctr">):
 }
 
 function lits_rows(t: any): any {
-  if (!t || typeof t !== "object") {
+  if (!t || typeof t !== "object" || "Var Ref Lit".includes(t.$)) {
     return t;
   }
   const s = t.$ === "Ann" && t.x.$ === "Mat" && WORDS[t.x.k] === W32
@@ -13355,43 +13355,14 @@ function book_passes(): void {
   nv_book();
 }
 
-// A checked body spells a word's literal as its constructor over 32 bits,
-// each bit annotated with its type (some 390 objects a literal; a string
-// holds one per character), and a match on literals as a match per bit: the
-// passes walk the literal it was, and the match's rows (lits_mat).
+// A book whose checked bodies hold a match on literals as rows (lits_rows).
 const LITS = new WeakMap<Bend.Book, Bend.Book>();
 
 function lits_book(book: Bend.Book): Bend.Book {
   return memo(LITS, book, () => {
-    const go = (t: any): any => {
-      if (!t || typeof t !== "object" || t.$ === "Lit" || t.$ === "Var"
-        || t.$ === "Ref") {
-        return t;
-      }
-      if (Array.isArray(t)) {
-        const out = t.map(go);
-        return out.every((x, i) => x === t[i]) ? t : out;
-      }
-      const v = t.$ === "Ctr" && (t.k === "U32" || t.k === "F32")
-        ? Bend.u32_from_term(t, t.k) : null;
-      if (v !== null) {
-        return Bend.Lit(t.k, v, t.s);
-      }
-      const m = t.$ === "Ann" && t.x.$ === "Mat" && WORDS[t.x.k] === W32
-        && lits_mat(t.x, t.T) || t;
-      let out = m;
-      for (const j in m) {
-        const y = j === "s" || j === "T" ? m[j] : go(m[j]);
-        if (y !== m[j]) {
-          out = out === m ? { ...m } : out;
-          out[j] = y;
-        }
-      }
-      return out;
-    };
     const tlds = Object.assign(Object.create(null), book.tlds);
     const lits = (d: Bend.Def): Bend.Def => {
-      const e = d.e && go(d.e);
+      const e = d.e && lits_rows(d.e);
       return e === d.e ? d : { ...d, e, v: Bend.term_higher(lits_open(e)) };
     };
     for (const k of Object.keys(tlds)) {

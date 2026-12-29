@@ -706,7 +706,7 @@ Every open fork PR in `opt/integration`, by area. Each is on `main`; PRs folded 
 - [#108](https://github.com/nicolas-abril/bend/pull/108) a match on word literals is an arm per literal and one default from `lits_book` on, where its copied defaults say the same. The checker still builds the match per bit, and a def's `v` and the bodies elaborated again are opened to it (`lits_open`).
 - [#83](https://github.com/nicolas-abril/bend/pull/83) a def is a unit once something names it, and a fact re-emits only the units that read it absent.
 - [#96](https://github.com/nicolas-abril/bend/pull/96) `term_any` walks a node's kids in place, with no array per node.
-- [#85](https://github.com/nicolas-abril/bend/pull/85) a checked body's word literals are literals again before the passes walk it.
+- [#85](https://github.com/nicolas-abril/bend/pull/85) a word a match has decided is rebuilt as one literal, U32 (bendlang/bend #2433) and F32, so a checked body never spells one bit by bit, and `lits_book` has only #108's rows to make (checker).
 - [#80](https://github.com/nicolas-abril/bend/pull/80) an imported Base checks and parses only the defs the program reads (checker and parser).
 - [#105](https://github.com/nicolas-abril/bend/pull/105) less work in every emit: node's modules load on first use, a term with nothing to raise or lower is returned as it is, and a memo hit makes no closure. Emit 0.93x on main alone; the C does not change.
 - [bendlang/bend#2433](https://github.com/bendlang/bend/pull/2433) a word a match has decided is rebuilt as one literal, not as its 32 bits (upstream, open; checker). Eight 10-character keywords whose default returns the string: 1.09 GB of memory to 0.29, 1.31 s to 0.56.
