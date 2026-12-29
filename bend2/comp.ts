@@ -4412,12 +4412,8 @@ INLINE bool term_triv(Term t) {
 OUTLINE Term pk_copy(Env e, u32 cons, u64 a, u64 n, u64 r);
 
 OUTLINE Term rfc_wrap(Env e, Term t, u32 cnt) {
-  // a String literal's view is static: shared as it is; another borrows, so
-  // what it shares is a copy
+  // a view borrows: what it shares is a copy
   if (term_tag(t) == TAG_PKV) {
-    if (term_loc(t) < HEAP_OFF) {
-      return t;
-    }
     t = pk_copy(e, term_aux(t), term_loc(t), 0, 0);
   }
   if (term_tag(t) == TAG_CLO || term_tag(t) == TAG_TSK) {
@@ -4429,10 +4425,15 @@ OUTLINE Term rfc_wrap(Env e, Term t, u32 cnt) {
   return (t & ~LOC_MASK) | RFC_BIT | r;
 }
 
+// a static term has no count: it is shared as it is
+OUTLINE Term rfc_shut(Env e, Term t) {
+  return term_loc(t) < HEAP_OFF ? t : rfc_wrap(e, t, 1);
+}
+
 INLINE Term rfc_seal(Env e, Term t) {
   u64 g = term_tag(t);
   return !term_rfc(t) && (g == TAG_CTR || (g >= TAG_PKV && g <= TAG_PKS)
-    || BLK_SHR && (g == TAG_ARR || g == TAG_BUF)) ? rfc_wrap(e, t, 1) : t;
+    || BLK_SHR && (g == TAG_ARR || g == TAG_BUF)) ? rfc_shut(e, t) : t;
 }
 
 INLINE void rfc_bump(Env e, u64 r, u32 k) {
