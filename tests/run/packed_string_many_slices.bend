@@ -1,6 +1,7 @@
 # A packed String of 66000 chars with every suffix alive at once: 66001
 # references to its block, past 16 bits. Dropping them leaves the String
 # whole (a 16-bit count freed the block at the 65536th drop).
+#c+ & 0xFFFFFF) > 0xFF0000
 
 import Base
 
