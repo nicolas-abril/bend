@@ -339,10 +339,11 @@ export type Parse = File & { book: Book; dir: string; pos: number; stk: number[]
 export type Span  = { file: File; beg: number; end: number; };
 
 // Machine
+export type Eqn   = { n: number; p: Eqn | null; t: HTerm | Name; s?: Span; m: number }
 export type LHS   = { t: HTerm; n: number; def: Name; qs: Quant[]; u?: Bool; z?: number };
 export type Frame =
   | { $: "APP"; x: HTerm; s?: Span }                                                                             // _(x)
-  | { $: "MAT"; t: Extract<HTerm, { $: "Mat" }>; e: HTerm; lhs: { t: () => HTerm; n: number } | null; s?: Span } // \{c:h;m}(_)
+  | { $: "MAT"; t: Extract<HTerm, { $: "Mat" }>; e: HTerm; lhs: Eqn | null; s?: Span } // \{c:h;m}(_)
   | { $: "VAR"; l: Extract<HTerm, { $: "Var" }>; a?: Extract<HTerm, { $: "Ann" }> }                              // a share cell being filled
   | { $: "MNA"; b: HTerm; s?: Span }                                                                             // _ <&> b
   | { $: "MNB"; a: HTerm; s?: Span }                                                                             // a <&> _
@@ -706,6 +707,16 @@ export function term_strip<X>(tm: TermOf<X>): TermOf<X> {
   return t;
 }
 
+// xs.map((x) => f(x, e)) with no closure made at every call (an index and no
+// for-of: a frame of these is on the stack per level of a term)
+function terms_map<A, B, E>(xs: A[], f: (x: A, e: E) => B, e: E): B[] {
+  const out: B[] = [];
+  for (let i = 0; i < xs.length; i++) {
+    out.push(f(xs[i], e));
+  }
+  return out;
+}
+
 export function term_higher(tm: LTerm, env: Env = null): HTerm {
   switch (tm.$) {
     case "Var": {
@@ -738,7 +749,7 @@ export function term_higher(tm: LTerm, env: Env = null): HTerm {
     }
     case "Let": {
       const b = tm;
-      const v = b.v.map((x) => term_higher(x, env));
+      const v = terms_map(b.v, term_higher, env);
       return Let(b.k, b.i, v, (xs: HTerm[]) => {
         let e = env;
         for (let j = 0; j < xs.length; j++) {
@@ -775,10 +786,10 @@ export function term_higher(tm: LTerm, env: Env = null): HTerm {
       return App(f, x, tm.s);
     }
     case "ADT": {
-      return ADT(tm.k, tm.x.map((x) => term_higher(x, env)), tm.s, tm.r);
+      return ADT(tm.k, terms_map(tm.x, term_higher, env), tm.s, tm.r);
     }
     case "Ctr": {
-      return Ctr(tm.k, tm.x.map((x) => term_higher(x, env)), tm.s);
+      return Ctr(tm.k, terms_map(tm.x, term_higher, env), tm.s);
     }
     case "Mat": {
       return Mat(tm.k, term_higher(tm.h, env), term_higher(tm.m, env), tm.s);
@@ -2898,10 +2909,25 @@ export function body_flatten(b: Body, vars: PVar[], fr: () => number): LTerm {
 // a rewrite demands its evidence and steps to its body on {==}, else
 // sticks as a value.
 
+// the equation of the def being run: its ref, then per step the argument a
+// lambda took (m < 0) or the constructor, of m fields, that an arm did
+function eqn_term(l: Eqn): HTerm {
+  const ls: Eqn[] = [];
+  for (; l.p !== null; l = l.p) {
+    ls.push(l);
+  }
+  let f = l.t as HTerm;
+  while (ls.length > 0) {
+    const { t, m, s } = ls.pop()!;
+    f = m < 0 ? term_apply(f, t as HTerm, s) : lhs_ext(f, t as Name, m);
+  }
+  return f;
+}
+
 export function term_wnf(book: Book, term: HTerm): HTerm {
   const frs: Frame[] = [];
   let tm: HTerm = term;
-  let lhs: { t: () => HTerm; n: number } | null = null;
+  let lhs: Eqn | null = null;
   main: while (true) {
     focus: switch (tm.$) {
       case "Var": {
@@ -2941,12 +2967,8 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
           break focus;
         } else {
           const fr = frs.pop() as Extract<Frame, { $: "APP" }>;
-          if (lhs !== null && lhs.n === 0) {
-            lhs = null;
-          } else if (lhs !== null) {
-            const pt: () => HTerm = lhs.t;
-            const pn: number = lhs.n;
-            lhs = { t: () => term_apply(pt(), fr.x, fr.s), n: pn - 1 };
+          if (lhs !== null) {
+            lhs = lhs.n === 0 ? null : { n: lhs.n - 1, p: lhs, t: fr.x, s: fr.s, m: -1 };
           }
           tm = tm.f(fr.x);
           continue main;
@@ -2965,7 +2987,7 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
       }
       case "Efq": {
         if (lhs !== null && lhs.n > 0 && frs.length > 0 && frs[frs.length - 1].$ === "APP") {
-          tm = lhs.t();
+          tm = eqn_term(lhs);
         }
         break focus;
       }
@@ -2995,8 +3017,7 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
         if (run < tld.n || tld.v === null) {
           break focus;
         }
-        const rf: HTerm = tm;
-        lhs = { t: () => rf, n: tld.n };
+        lhs = { n: tld.n, p: null, t: tm, s: undefined, m: -1 };
         tm = tld.v;
         continue main;
       }
@@ -3013,8 +3034,8 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
         switch (fr.$) {
           case "VAR": {
             switch (tm.$) {
-              case "Ctr": tm = Ctr(tm.k, tm.x.map((x) => term_cell(x)), tm.s); break;
-              case "ADT": tm = ADT(tm.k, tm.x.map((x) => term_cell(x)), tm.s, tm.r); break;
+              case "Ctr": tm = Ctr(tm.k, terms_map(tm.x, term_cell, "_"), tm.s); break;
+              case "ADT": tm = ADT(tm.k, terms_map(tm.x, term_cell, "_"), tm.s, tm.r); break;
               case "All": tm = All(tm.q, tm.k, tm.i, term_cell(tm.A), tm.B, tm.s); break;
               case "Mat": tm = Mat(tm.k, term_cell(tm.h), term_cell(tm.m), tm.s); break;
               case "Eql": tm = Eql(term_cell(tm.a), term_cell(tm.b), term_cell(tm.T), tm.s); break;
@@ -3066,12 +3087,8 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
                   }
                   case "Mat": {
                     if (t.k === ctr.k) {
-                      const fl = fr.lhs;
-                      if (fl === null) {
-                        lhs = null;
-                      } else {
-                        lhs = { t: () => lhs_ext(fl.t(), ctr.k, ctr.x.length), n: fl.n - 1 + ctr.x.length };
-                      }
+                      const n = ctr.x.length;
+                      lhs = fr.lhs && { n: fr.lhs.n - 1 + n, p: fr.lhs, t: ctr.k, s: undefined, m: n };
                       for (let j = ctr.x.length - 1; j >= 0; j--) {
                         frs.push({ $: "APP", x: term_cell(ctr.x[j]) });
                       }
@@ -3094,7 +3111,7 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
                 }
               }
             }
-            tm = term_apply(fr.lhs === null ? fr.t : fr.lhs.t(), fr.e, fr.s);
+            tm = term_apply(fr.lhs === null ? fr.t : eqn_term(fr.lhs), fr.e, fr.s);
             continue back;
           }
         }
@@ -3180,8 +3197,56 @@ function cell_class(t: Cell): Cell {
   return t;
 }
 
-function compare_go(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: number): boolean {
-  if (lhs === rhs) {
+// what a comparison has left to do, on the heap and not in calls, so a chain
+// may be long in any part of a term. Every item must hold: the first one that
+// does not drops the list. The parts of a pair go in last first, so they are
+// taken in the order of a recursive walk, each with all it leads to before the
+// next. ONE puts two share cells in one class: it lies under all that their
+// values lead to, so it comes up only once these were found EQ. The one "or",
+// a kind under a meet, tries its first half in a call with a list of its own,
+// which takes nothing from this one and leaves nothing in it.
+// len counts the parts gone into on the way to an item, 32768 at most, where
+// an endless comparison ends as a stack overflow. A field and a type's
+// argument count, last or not, and so does any other part but the last: an
+// endless chain of those alone (functions that answer functions) has no end.
+type Goal = { mode: "EQ" | "LE" | "ONE"; lhs: HTerm; rhs: HTerm; dep: number; len: number };
+
+function goal(todo: Goal[], mode: Goal["mode"], lhs: HTerm, rhs: HTerm, dep: number, len: number): true {
+  if (len > 32768) {
+    throw new RangeError("Maximum call stack size exceeded");
+  }
+  if (lhs !== rhs) {
+    todo.push({ mode, lhs, rhs, dep, len });
+  }
+  return true;
+}
+
+function goals(todo: Goal[], a: HTerm[], b: HTerm[], dep: number, len: number): boolean {
+  for (let j = a.length - 1; j >= 0 && a.length === b.length; j--) {
+    goal(todo, "EQ", a[j], b[j], dep, len + 1);
+  }
+  return a.length === b.length;
+}
+
+function compare_go(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: number, len: number = 0): boolean {
+  const todo: Goal[] = [];
+  goal(todo, mode, lhs, rhs, dep, len);
+  for (let g = todo.pop(); g !== undefined; g = todo.pop()) {
+    if (!compare_step(book, g, todo)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// one comparison: false, or true once what is left of it is in todo
+function compare_step(book: Book, { mode, lhs, rhs, dep, len }: Goal, todo: Goal[]): boolean {
+  if (mode === "ONE") {
+    const l = cell_class(lhs as Cell);
+    const r = cell_class(rhs as Cell);
+    if (l !== r) {
+      r.c = l;
+    }
     return true;
   }
   // two cells of one class were found EQ, and EQ implies LE
@@ -3198,17 +3263,11 @@ function compare_go(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: 
   // no value moves, since lhs's value may name rhs (Hd(D) <> Tl(D) == D),
   // and rhs holding it would name itself
   if (mode === "EQ" && lhs.$ === "Var" && lhs.i === -2 && rhs.$ === "Var" && rhs.i === -2) {
-    const same = compare_go(mode, book, a, b, dep);
-    const l = cell_class(lhs);
-    const r = cell_class(rhs);
-    if (same && l !== r) {
-      r.c = l;
-    }
-    return same;
+    return goal(todo, "ONE", lhs, rhs, dep, len) && goal(todo, mode, a, b, dep, len + 1);
   }
   if (a.$ === "Lam" || b.$ === "Lam") {
     const x: HTerm = Var("_", dep);
-    return compare_go(mode, book, term_apply(a, x), term_apply(b, x), dep + 1);
+    return goal(todo, mode, term_apply(a, x), term_apply(b, x), dep + 1, len);
   }
   if (a.$ === "Lit" && b.$ === "Ctr") {
     a = lit_step(a);
@@ -3231,14 +3290,14 @@ function compare_go(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: 
       for (let j = 0; j < n; j++) {
         [f, g] = [App(f, Var("_", dep + j)), App(g, Var("_", dep + j))];
       }
-      return n > 0 && compare_go(mode, book, f, g, dep + n);
+      return n > 0 && goal(todo, mode, f, g, dep + n, len);
     }
     case "Typ": {
       if (b.$ !== "Typ") {
         return false;
       }
       if (mode === "EQ") {
-        return compare_go("EQ", book, a.g, b.g, dep);
+        return goal(todo, "EQ", a.g, b.g, dep, len);
       }
       const g = term_wnf(book, a.g);
       const h = term_wnf(book, b.g);
@@ -3246,14 +3305,14 @@ function compare_go(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: 
         return true;
       }
       if (g.$ === "Min") {
-        return compare_go("LE", book, Typ(g.a), b, dep)
-            && compare_go("LE", book, Typ(g.b), b, dep);
+        return goal(todo, "LE", Typ(g.b), b, dep, len)
+            && goal(todo, "LE", Typ(g.a), b, dep, len + 1);
       }
       if (h.$ === "Min") {
-        return compare_go("LE", book, a, Typ(h.a), dep)
-            || compare_go("LE", book, a, Typ(h.b), dep);
+        return compare_go("LE", book, a, Typ(h.a), dep, len + 1)
+            || goal(todo, "LE", a, Typ(h.b), dep, len);
       }
-      return compare_go("LE", book, g, h, dep);
+      return goal(todo, "LE", g, h, dep, len);
     }
     case "Qnt":
     case "Efq":
@@ -3265,60 +3324,61 @@ function compare_go(mode: "EQ" | "LE", book: Book, lhs: HTerm, rhs: HTerm, dep: 
     }
     case "Min": {
       return b.$ === "Min"
-          && compare_go("EQ", book, a.a, b.a, dep)
-          && compare_go("EQ", book, a.b, b.b, dep);
+          && goal(todo, "EQ", a.b, b.b, dep, len)
+          && goal(todo, "EQ", a.a, b.a, dep, len + 1);
     }
     case "All": {
-      const x: HTerm = Var(a.k, dep);
+      // the codomains open once the domains are found to fit
       return b.$ === "All" && a.q.$ === b.q.$
-          && compare_go(mode, book, b.A, a.A, dep)
-          && compare_go(mode, book, a.B(x), b.B(x), dep + 1);
+          && goal(todo, mode, Lam(a.k, 0, a.B), Lam(b.k, 0, b.B), dep, len)
+          && goal(todo, mode, b.A, a.A, dep, len + 1);
     }
     // a stuck call is canonical: its head def compares by name, not by eta
     case "App": {
       if (b.$ !== "App") {
         return false;
       }
-      const head = a.f.$ === "Ref" && b.f.$ === "Ref" ? a.f.k === b.f.k
-        : compare_go("EQ", book, a.f, b.f, dep);
-      return head && compare_go("EQ", book, a.x, b.x, dep);
+      if (a.f.$ === "Ref" && b.f.$ === "Ref") {
+        return a.f.k === b.f.k && goal(todo, "EQ", a.x, b.x, dep, len);
+      }
+      return goal(todo, "EQ", a.x, b.x, dep, len) && goal(todo, "EQ", a.f, b.f, dep, len + 1);
     }
     case "ADT": {
-      if (b.$ !== "ADT" || a.k !== b.k || a.x.length !== b.x.length) {
+      if (b.$ !== "ADT" || a.k !== b.k || (mode === "EQ" && a.r.length !== b.r.length)) {
         return false;
       }
-      if (mode === "EQ" && a.r.length !== b.r.length) {
-        return false;
+      for (const c of b.r) {
+        if (!a.r.includes(c)) {
+          return false;
+        }
       }
-      return b.r.every((c) => a.r.includes(c))
-          && a.x.every((x, j) => compare_go("EQ", book, x, b.x[j], dep));
+      return goals(todo, a.x, b.x, dep, len);
     }
     case "Ctr": {
-      return b.$ === "Ctr" && a.k === b.k && a.x.length === b.x.length
-          && a.x.every((x, j) => compare_go("EQ", book, x, b.x[j], dep));
+      return b.$ === "Ctr" && a.k === b.k && goals(todo, a.x, b.x, dep, len);
     }
     case "Lit": {
       return b.$ === "Lit" && a.k === b.k && a.v === b.v;
     }
     case "Mat": {
       return b.$ === "Mat" && a.k === b.k
-          && compare_go("EQ", book, a.h, b.h, dep)
-          && compare_go("EQ", book, a.m, b.m, dep);
+          && goal(todo, "EQ", a.m, b.m, dep, len)
+          && goal(todo, "EQ", a.h, b.h, dep, len + 1);
     }
     case "Eql": {
       return b.$ === "Eql"
-          && compare_go("EQ", book, a.a, b.a, dep)
-          && compare_go("EQ", book, a.b, b.b, dep)
-          && compare_go("EQ", book, a.T, b.T, dep);
+          && goal(todo, "EQ", a.T, b.T, dep, len)
+          && goal(todo, "EQ", a.b, b.b, dep, len + 1)
+          && goal(todo, "EQ", a.a, b.a, dep, len + 1);
     }
     case "Hol": {
       return b.$ === "Hol" && a.k === b.k;
     }
     case "Rwt": {
       return b.$ === "Rwt"
-          && compare_go("EQ", book, a.e, b.e, dep)
-          && compare_go("EQ", book, a.p, b.p, dep)
-          && compare_go("EQ", book, a.f, b.f, dep);
+          && goal(todo, "EQ", a.f, b.f, dep, len)
+          && goal(todo, "EQ", a.p, b.p, dep, len + 1)
+          && goal(todo, "EQ", a.e, b.e, dep, len + 1);
     }
     default: {
       return false;
@@ -3616,6 +3676,41 @@ export function uses_close(book: Book, ctx: Ctx, us: Uses, i: U32, k: Name, q: Q
   return o === null ? us : pmap_set(us, i, None());
 }
 
+// check-ctr, out of term_check by a tail call and with no call to tele_check:
+// a constructor nested deep in a source keeps one small frame a level
+function term_check_ctr(book: Book, lhs: LHS, tm: Extract<HTerm, { $: "Ctr" }>, qt: Quant, ty: HTerm, ctx: Ctx, d: number): Check {
+  const t_wnf = term_wnf(book, ty);
+  if (t_wnf.$ !== "ADT") {
+    const fam = book_ctr(book, tm.k)?.f ?? null;
+    const dt = [tm.k, tm.k.slice(tm.k.lastIndexOf(":") + 1)].find((k) => book.tlds[k]?.$ === "ADT");
+    const nte = fam === null && dt !== undefined ? "Note: " + dt + " is a datatype: write its arguments as <>" : undefined;
+    throw Err(book, ctx, ty, fam === null ? "non-inferrable term" : Ref(fam, tm.s), tm.s, lhs.def, nte);
+  }
+  const adt = book_adt(book, t_wnf, ctx, lhs.def);
+  const ctr = adt.c.find((c) => c.k === tm.k);
+  if (ctr === undefined) {
+    const own = book_ctr(book, tm.k);
+    if (own === null) {
+      throw Err(book, ctx, "a declared constructor (" + name_key(t_wnf.k) + " declares " + adt.c.map((c) => name_key(c.k)).join(", ") + ")", tm, tm.s, lhs.def);
+    }
+    throw Err(book, ctx, ty, Ref(own.f, tm.s), tm.s, lhs.def);
+  }
+  if (tm.x.length !== ctr.n) {
+    throw Err(book, ctx, name_key(tm.k) + " with " + String(ctr.n) + (ctr.n === 1 ? " field" : " fields"), tm, tm.s, lhs.def);
+  }
+  const tel = tele_fill(book, ctr.T, t_wnf.x, ctx, lhs.def, tm.s);
+  const xs: LTerm[] = [];
+  let us = uses_nil();
+  let all: Extract<HTerm, { $: "All" }> | null = null;
+  for (let j = 0; j < tm.x.length; j++) {
+    all = tele_head(book, all === null ? tel : all.B(tm.x[j - 1]), ctx, lhs.def, tm.s);
+    const x = term_check(book, lhs, tm.x[j], quant_dem(all.q, qt), all.A, ctx, d);
+    xs.push(x.tm);
+    us = uses_add(us, x.us);
+  }
+  return Check(Ctr(tm.k, xs, tm.s), ty, us);
+}
+
 export function term_check(book: Book, lhs: LHS, tm: HTerm, qt: Quant, ty: HTerm, ctx: Ctx, d: number): Check {
   switch (tm.$) {
     case "Var": {
@@ -3687,28 +3782,7 @@ export function term_check(book: Book, lhs: LHS, tm: HTerm, qt: Quant, ty: HTerm
     // ------------------------------------------ check-ctr
     // Γ ⊢ k{x1, .., xn} : T ~ u1 + .. + un
     case "Ctr": {
-      const t_wnf = term_wnf(book, ty);
-      if (t_wnf.$ !== "ADT") {
-        const fam = book_ctr(book, tm.k)?.f ?? null;
-        const dt = [tm.k, tm.k.slice(tm.k.lastIndexOf(":") + 1)].find((k) => book.tlds[k]?.$ === "ADT");
-        const nte = fam === null && dt !== undefined ? "Note: " + dt + " is a datatype: write its arguments as <>" : undefined;
-        throw Err(book, ctx, ty, fam === null ? "non-inferrable term" : Ref(fam, tm.s), tm.s, lhs.def, nte);
-      }
-      const adt = book_adt(book, t_wnf, ctx, lhs.def);
-      const ctr = adt.c.find((c) => c.k === tm.k);
-      if (ctr === undefined) {
-        const own = book_ctr(book, tm.k);
-        if (own === null) {
-          throw Err(book, ctx, "a declared constructor (" + name_key(t_wnf.k) + " declares " + adt.c.map((c) => name_key(c.k)).join(", ") + ")", tm, tm.s, lhs.def);
-        }
-        throw Err(book, ctx, ty, Ref(own.f, tm.s), tm.s, lhs.def);
-      }
-      if (tm.x.length !== ctr.n) {
-        throw Err(book, ctx, name_key(tm.k) + " with " + String(ctr.n) + (ctr.n === 1 ? " field" : " fields"), tm, tm.s, lhs.def);
-      }
-      const tel = tele_fill(book, ctr.T, t_wnf.x, ctx, lhs.def, tm.s);
-      const { xs, us } = tele_check(book, lhs, tel, tm.x, qt, ctx, d, tm.s);
-      return Check(Ctr(tm.k, xs, tm.s), ty, us);
+      return term_check_ctr(book, lhs, tm, qt, ty, ctx, d);
     }
     // T == Base's type k of the literal, no constructor removed
     // where any other T checks the literal's first step, which reports
