@@ -2268,17 +2268,21 @@ function pk_loop(seg: Seg): string[] {
   const word = (w: string) => memo(words, w, () =>
     new RegExp(`\\b${w}\\b`, "g"));
   const has = (l: string, w: string) => l.search(word(w)) >= 0;
+  // (reads of Strings alone: BEND_PACK=all has other lists')
+  const read = /\bpk_(take|view)(?=\(e, ([^,]+), \w+, 1, 1, \w+, 1\))/;
   const ps = seg.params.flatMap((p, i) => ls.some((l) =>
-    /\bpk_(take|view)\(/.test(l) && l.includes(`(e, ${p}, `))
-    ? [{ p, own: seg.own[i] }] : []);
+    l.match(read)?.[2] === p) ? [{ p, own: seg.own[i] }] : []);
   let ok = ps.length > 0 && ls.length <= PK_LINES
     && !ls.some((l) => /\n|\b(WL_RUNS|WL_SPIN|for \(|while \()/.test(l));
   const spent = new Set<string>();
   const reads = ps.map(() => 0);
   let deep = false;
-  const sync = (k: number) => `${ps[k].p} = ${ps[k].own ? "pk_sync(e"
-    : "pk_rest(e.mem"}, ${ps[k].p}, _pk_q${k});`;
-  const done = (k: number) => `${ps[k].p} = pk_done(e, ${ps[k].p});`;
+  // (an owner's block may be gone after either: the cursor goes with the term)
+  const step = (k: number, fn: string) => `${ps[k].p} = ${fn});${ps[k].own
+    ? ` _pk_q${k} = pk_ptr(e.mem, ${ps[k].p});` : ""}`;
+  const sync = (k: number) => step(k, `${ps[k].own ? "pk_sync(e"
+    : "pk_rest(e.mem"}, ${ps[k].p}, _pk_q${k}`);
+  const done = (k: number) => step(k, `pk_done(e, ${ps[k].p}`);
   // b's lines by cursor: as[k] names what is left of parameter k ("" once an
   // arm before may have read it), at[k] says its term stands there, on
   // that the turn has read a char, cs[k] the chars read off k (each a name or
@@ -2329,7 +2333,6 @@ function pk_loop(seg: Seg): string[] {
         const f = b[i + 2].trim().split(" ")[1], q = `_pk_q${k}`;
         ok = ps[k].own === (tk![2] === "take");
         deep ||= as[k] !== ps[k].p;
-        ps[k].own && at[k] && out.push(`${pad}${q} = pk_ptr(e.mem, ${ps[k].p});`);
         out.push(...[`u32 ${f} = *${q};`, `if (${f} < 0x80) {`, `  ${q} += 1;`,
           "} else {", `  u64 _pk_d = pk_dec(${q});`, `  ${f} = (u32)_pk_d;`,
           `  ${q} += _pk_d >> 32;`, "}"].map((x) => pad + x));
@@ -2343,7 +2346,7 @@ function pk_loop(seg: Seg): string[] {
       } else if (t.endsWith("{")) {
         // a chain: in the arm of an owner's test for its end, or past its
         // test for a cons, the block goes
-        const was = [...reads];
+        const was = [...reads], fell: string[] = [];
         let end = -1, last = "";
         for (;;) {
           let j = i + 1;
@@ -2357,9 +2360,12 @@ function pk_loop(seg: Seg): string[] {
           const own = e >= 0 && ps[e].own && !at[e];
           own && out.push(`${pad}  ${done(e)}`);
           const is = b[i].match(/if \((\w+) == (\d+)\) \{$/);
-          out.push(...go(b.slice(i + 1, j), as, at.map((x, k) =>
+          const arm = go(b.slice(i + 1, j), as, at.map((x, k) =>
             x || own && k === e), on, cs.map((c) =>
-            c.map((x) => x === is?.[1] ? is[2] + "ull" : x))));
+            c.map((x) => x === is?.[1] ? is[2] + "ull" : x)));
+          out.push(...arm);
+          /^(return|break|continue|WL_(RETN|JMP))\b/.test(arm.at(-1)?.trim()
+            ?? "") || fell.push(...own ? [done(e)] : [], ...arm);
           end = c >= 0 && m![2] === "SCon" ? c : end;
           [last, i] = [b[i].trim(), j];
           if (b[j].trim() === "}") {
@@ -2368,10 +2374,17 @@ function pk_loop(seg: Seg): string[] {
         }
         if (end >= 0 && ps[end].own && last !== "} else {") {
           out.push(`${pad}} else {`, `${pad}  ${done(end)}`);
+          fell.push(done(end));
         }
         out.push(`${pad}}`);
         reads.forEach((n, k) => n > was[k] && past(k, b.slice(i + 1)));
         as = as.map((a, k) => reads[k] === was[k] ? a : "");
+        // (a term an arm went on with may have a new block: no char is before
+        // it; a cursor it stepped back is not at the rest)
+        cs = cs.map((c, k) => fell.some((x) =>
+          x.trim().startsWith(ps[k].p + " = pk_")) ? [] : c);
+        ps.forEach((_, k) => fell.some((x) => x.includes(`_pk_q${k} -= `))
+          && past(k, b.slice(i + 1)));
       } else if (/^r\d+ = /.test(t) && b[b.length - 1].includes("WL_AGAIN(")
         && !b.slice(i).some((x) => x.endsWith("{"))) {
         const run = b.slice(i, -1).filter((x) => !spent.has(x.trim()));
@@ -2389,10 +2402,7 @@ function pk_loop(seg: Seg): string[] {
           out.splice(at0, out.length, ...out.slice(at0).map((x) =>
             x.replace(/^( *)(r\d+ = )/, "$1Term $2")));
         }
-        // (a synced owner's block may be gone: its cursor is read again)
-        out.push(...kept ? [...ps.flatMap((x, k) => x.own && at[k]
-          ? [`${pad}_pk_q${k} = pk_ptr(e.mem, ${x.p});`] : []),
-          `${pad}continue;`]
+        out.push(...kept ? [`${pad}continue;`]
           : [`${pad}_pk_e = 0;`, `${pad}break;`]);
         break;
       } else if (!spent.has(t)) {
@@ -2411,8 +2421,8 @@ function pk_loop(seg: Seg): string[] {
     ...seg_text(body.map((l) => ps.some((x) => l.trim()
       === `term_sink(e, ${x.p});`) ? l.replace("term", "pk") : l), 2),
     "    break;", "  }", "  PK_OUT(_pk_e)",
-    `  WL_AGAIN(${seg.fid});`, "}", ...pk_reuse(ls).map((l) => l.replace(
-      /\bpk_(take|view)\(/, "pk_$1_far("))];
+    `  WL_AGAIN(${seg.fid});`, "}", ...pk_reuse(ls).map((l) =>
+      l.replace(read, "pk_$1_far"))];
 }
 
 // How many of the lines name each word, but to free a spare.
@@ -2524,7 +2534,7 @@ function pk_near(seg: Seg, name: Name, all: Seg): Seg[] {
   if (n < 0 || ls[n] !== "  PK_OUT(_pk_e)") {
     return [all];
   }
-  const far = name + "_far";
+  const far = name_id("", name + " far");
   const sig = (x: string, y: string) => all.head!
     .replace(/^.*? Term \w+/, `${x} Term ${y}`);
   return [{ ...all, fid: far, head: sig("SLOW", far),
@@ -4952,6 +4962,20 @@ INLINE u64 ctr_take(Env e, Term t, u32 n, THR Term* out) {
   return term_rfc(t) ? span_fade(e, t, src, n) : src;
 }
 
+// a slice of block b from a; a copy where b's count is near its end
+INLINE Term pk_slice(Env e, u32 cons, u64 a, u64 b) {
+  DEV u64* H = e.mem;
+  a32_store(a32_at(H, b + 1), 1);
+  if ((a32_add(pk_hi(H, b), 1) & 0xFFFFFF) > 0xFF0000) {
+    a32_sub_rel(pk_hi(H, b), 1);
+    return pk_copy(e, cons, a, 0, 0);
+  }
+  u64 s = heap_alloc(e, 1);
+  H[s] = a;
+  H[s + 1] = b;
+  return term_make(TAG_PKS, cons, s);
+}
+
 // one holder's part of a counted list, its cursor at a: the last one's term
 // goes on in place, any other gets a slice
 FAR Term pk_fork(Env e, Term t, u64 a) {
@@ -4964,13 +4988,9 @@ FAR Term pk_fork(Env e, Term t, u64 a) {
     H[w] = a;
     return (t & ~(RFC_BIT | LOC_MASK)) | w;
   }
-  u64 s = heap_alloc(e, 1);
-  H[s] = a;
-  H[s + 1] = b;
-  a32_store(a32_at(H, b + 1), 1);
-  a32_add(pk_hi(H, b), 1);
+  Term r = pk_slice(e, term_aux(t), a, b);
   term_drop(e, t);
-  return term_make(TAG_PKS, term_aux(t), s);
+  return r;
 }
 
 // what is left of an owned list, its cursor now at a: at the end it goes
