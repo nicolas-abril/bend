@@ -5172,9 +5172,10 @@ function flow_analyse(defs: Name[], es: Map<Name, any>) {
 function book_facts(): void {
   FL.made = Object.create(null);
   for (const m of [FL.lays, FL.nodes, FL.holds, FL.hold, FL.funs, FL.idioms,
-    FL.sames, FL.raws, FL.fuses, FL.fusable]) {
+    FL.sames, FL.raws, FL.fuses, FL.fusable, FL.spines, FL.uses]) {
     m.clear();
   }
+  FL.teles = new WeakMap();
 }
 
 function flow_book(roots: Name[]): void {
@@ -5319,7 +5320,6 @@ function flow_book(roots: Name[]): void {
   }
   FL.book = book;
   book_facts();
-  FL.teles = new WeakMap();
 }
 
 const FLOWED = new WeakSet<object>();
