@@ -696,7 +696,7 @@ Every open fork PR in `opt/integration`, by area. Each is on `main`; PRs folded 
 - [#43](https://github.com/nicolas-abril/bend/pull/43) a grow defers a forking def's leaf loop instead of running it whole (merged into `opt/integration`; no main-based PR).
 - [#44](https://github.com/nicolas-abril/bend/pull/44) adaptive yield budget for idle pool workers.
 - [#65](https://github.com/nicolas-abril/bend/pull/65) the IO wake pipe opens with the first IO helper, not at startup (replaces #46, whose other parts went to #16 and #34).
-- [#6](https://github.com/nicolas-abril/bend/pull/6) a large device program splits its dispatch into parts by call order (bendlang/bend#1979); a part keeps the stop flag itself and hands it back as it leaves.
+- [#6](https://github.com/nicolas-abril/bend/pull/6) the device's dispatch is cut into parts where lanes would drift apart (bendlang/bend#1979): a recursive def called from outside its cycle has a part of its own, unless its number of turns is the same in every lane, by a constant or by an argument handed down unchanged; any other def goes with its first caller. A grouped copy of a cycle (`d~grp`) is a cycle of its own to this. The number of segments decides no cut; it only caps a part at 16 (32 for one def), for Metal's compile time. A part keeps the stop flag itself and hands it back as it leaves.
 - [#87](https://github.com/nicolas-abril/bend/pull/87) a native spin on the device polls the error word between runs of 4096 turns, not in every turn (histogram on the GPU 0.88 of integration before it).
 - [#39](https://github.com/nicolas-abril/bend/pull/39) `--gpu-build` makes its Metal pipeline before archiving it, so a rebuild reads Metal's shader cache (replaces #37).
 
