@@ -4294,6 +4294,10 @@ INLINE Term task_deliver(DEV u64* H, Term cont, u32 idx, THR Term* v, u32 n) {
   return 0;
 }
 
+// Every word of a join with a task's tag is taken for a fork, so no result
+// or captured word may carry that tag. None does: each is a 32-bit value, a
+// checked Nat (under 2^48) or a tagged pointer. A 64-bit type that can hold
+// any bits would break this.
 INLINE void task_deal(DEV u64* H, Term join, u32 base, u32 stride, TG u32* cur) {
   u64 loc = term_loc(join);
   u32 ar  = fid_arity(term_aux(join));
