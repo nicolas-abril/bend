@@ -176,10 +176,9 @@ type Fun = { n: number; h: HTerm | null; live: Dom[]; lays: Lay[]; ret: Lay };
 // HOT_MAX lines, nor one into or out of a body of over HOT_OWN, nor one of
 // a loop grown past HOT_LOOP, nor one in a worklist segment of a spin grown
 // past it (hot_cap), nor a copy that costs clang more than a call costs the
-// run (hot_same); a node past WIDE pads to its size class. A device
-// that needs more than one part of 2^PART segments splits into calls of them:
-// Metal is superlinear in one switch, and a call costs with its callee's size.
-// 8 runs fastest; a bigger part compiles slower and gains nothing.
+// run (hot_same); a node past WIDE pads to its size class. A part
+// of the device's switch (dev_parts) is filled up to 2 << PART segments, for
+// Metal is superlinear in one switch.
 // A literal count entering an innermost cycle of several defs is hidden from
 // clang if it times the cycle's terms passes HIDE_BIG (emit_spin).
 
