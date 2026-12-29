@@ -711,6 +711,7 @@ Every open fork PR in `opt/integration`, by area. Each is on `main`; PRs folded 
 - [#80](https://github.com/nicolas-abril/bend/pull/80) an imported Base checks and parses only the defs the program reads (checker and parser).
 - [#105](https://github.com/nicolas-abril/bend/pull/105) less work in every emit: node's modules load on first use, a term with nothing to raise or lower is returned as it is, and a memo hit makes no closure. Emit 0.93x on main alone; the C does not change.
 - [bendlang/bend#2433](https://github.com/bendlang/bend/pull/2433) a word a match has decided is rebuilt as one literal, not as its 32 bits (upstream, open; checker). Eight 10-character keywords whose default returns the string: 1.09 GB of memory to 0.29, 1.31 s to 0.56.
+- [bendlang/bend#2406](https://github.com/bendlang/bend/pull/2406) on the host a call's frame waits on the stack until its work goes to another thread; only then do the stacked frames become tasks (upstream, open; its second commit, with fixes). parallel calls of small tasks 0.17x the time at 4 and 10 threads (#2382), i2376_tree 0.56x (#2376), the collection level. A def that may fork now has the depth of one thread at any thread count: 60M frames of 2 words run, 160M overflow the 2 GB stack; before, 2 threads and up took them from the heap.
 - [#70](https://github.com/nicolas-abril/bend/pull/70) lazy delta in conversion (checker).
 - [#5](https://github.com/nicolas-abril/bend/pull/5) a `+` binder reads its type's kind off the head (checker).
 
