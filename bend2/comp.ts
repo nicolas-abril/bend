@@ -2523,6 +2523,26 @@ function pk_hot(segs: Seg[]): void {
         return `${pad}HOT ${c}`;
       }));
   }
+  // Clang's time grows faster than the conses inline in one function: a match
+  // on many Strings with 2,600 took it 76 s, and 2 s as calls. So one with over
+  // 128, those of its callees of one site too, calls them all. (The benchmarks
+  // have 107 at most; past the limit a cons is a call, and nothing else.)
+  const cons = /\bpk_cons(?=(?:2|_in)\()/g;
+  const size = new Map<Seg, number>(), far = new Set<Seg>();
+  const subs = (s: Seg) => s.lines.flatMap((l) =>
+    [...l.matchAll(/\b(spin_\w+)\(e,/g)].flatMap((m) =>
+      n.get(m[1]) === 2 ? by.get(m[1]) ?? [] : []));
+  const count = (s: Seg): number => size.get(s) ?? (size.set(s, 0),
+    size.set(s, subs(s).reduce((z, c) => z + count(c),
+      s.lines.join().match(cons)?.length ?? 0)), size.get(s)!);
+  const call = (s: Seg): void => {
+    if (!far.has(s)) {
+      far.add(s);
+      subs(s).forEach(call);
+      s.lines = s.lines.map((l) => l.replace(cons, "pk_far"));
+    }
+  };
+  segs.filter((s) => count(s) > 128).forEach(call);
 }
 
 // A native spin with a cursor loop is that loop alone, short enough to
@@ -5318,6 +5338,16 @@ FAR Term pk_cons_str(Env e, u32 CONS, Term w0, Term w1, u64 sp) {
 #define PK_CONS1(E, K, TI, N, A, B, S) pk_cons_str(E, K, A, B, S)
 #define pk_cons2(E, K, TI, N, L, A, B) PK_CONS##L(E, K, TI, N, A, B, 0)
 #define pk_cons_in(E, K, TI, N, L, A, B, S) PK_CONS##L(E, K, TI, N, A, B, S)
+#define pk_far_in pk_cons_in
+#define pk_far2   pk_cons2
+#else
+// a cons as a call, for a function of very many (pk_hot)
+FAR Term pk_far_in(Env e, u32 CONS, u32 TI, u32 NIL, u32 L, Term w0, Term w1,
+  u64 sp) {
+  return pk_cons_in(e, CONS, TI, NIL, L, w0, w1, sp);
+}
+
+#define pk_far2(...) pk_far_in(__VA_ARGS__, 0)
 #endif
 
 
