@@ -3875,12 +3875,15 @@ INLINE void heap_free(Env e, u32 cls, u64 loc) {
     e.mem[loc + i] = RFC_BIT | TAG_CTR << 56 | LOC_MASK;
   }
 #endif
-  // The count goes first: with the pointer first, a program that frees a node
-  // and allocates it at once runs 12% slower (closures/twolevel). Nobody else
-  // can see the order: the row and the node are this lane's until heap_hand.
-  ALC_LEN(e, cls) += 1ull << cls;
-  e.mem[loc]       = ALC_AT(e, cls);
+  // The head, the node, the count, in this order: with the node first, a
+  // program that frees a node and allocates it at once runs 20% slower
+  // (closures/twolevel), and with the count first k-nucleotide runs 5% slower.
+  // Nobody else can see it: the row and the node are this lane's until
+  // heap_hand (dev_cut on the device) banks the chain.
+  u64 next = ALC_AT(e, cls);
   ALC_AT(e, cls)   = loc;
+  e.mem[loc]       = next;
+  ALC_LEN(e, cls) += 1ull << cls;
   if (!DEVICE && ALC_LEN(e, cls) >> 63 == 0) {
     heap_hand(e, cls);
   }
