@@ -14849,10 +14849,6 @@ INLINE bool ctr_raw(DEV u64* H, Term t) {
 }
 
 WRAP Term rfc_wrap(Env e, Term t, u32 cnt) {
-  // a static term has no count: it is shared as it is
-  if (term_loc(t) < HEAP_OFF) {
-    return t;
-  }
   if (term_tag(t) == TAG_PKO || term_tag(t) == TAG_PKV) {
     t = pk_slice(e, t);
   }
@@ -14869,10 +14865,15 @@ WRAP Term rfc_wrap(Env e, Term t, u32 cnt) {
   return (t & ~LOC_MASK) | RFC_BIT | r;
 }
 
+// a static term has no count: it is shared as it is
+WRAP Term rfc_shut(Env e, Term t) {
+  return term_loc(t) < HEAP_OFF ? t : rfc_wrap(e, t, 1);
+}
+
 INLINE Term rfc_seal(Env e, Term t) {
   u64 g = term_tag(t);
   return !term_rfc(t) && (g == TAG_CTR || (g >= TAG_PKO && g <= TAG_PKV)
-    || BLK_SHR && (g == TAG_ARR || g == TAG_BUF)) ? rfc_wrap(e, t, 1) : t;
+    || BLK_SHR && (g == TAG_ARR || g == TAG_BUF)) ? rfc_shut(e, t) : t;
 }
 
 INLINE void rfc_bump(Env e, u64 r, u32 k) {
