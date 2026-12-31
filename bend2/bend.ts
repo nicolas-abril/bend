@@ -684,11 +684,32 @@ export function term_unapply<X>(tm: TermOf<X>): [TermOf<X>, TermOf<X>[]] {
   return [cur, xs.reverse()];
 }
 
+// While CELLS.log is set, every cell made or passed on is pushed to it (a
+// def's body can hold cells of its own): the compiler's compile-time runs
+// read each in full afterwards, as a strict run would, but a value only
+// lambdas that never name it take (CELLS.dead; term_higher keeps a
+// lambda's LOW form meanwhile). A cell's d is the run while only such
+// lambdas took it, minus the run once a let, another lambda or an arm's
+// lambda past its fields (an argument the match passes on, which another
+// arm may read) did.
+export const LOW = Symbol();
+export const CELLS = { log: null as HTerm[] | null, run: 0,
+  dead: (f: HTerm): boolean => false };
+
+function cell_take(c: any, f: HTerm | null): void {
+  if (c.$ === "Var" && c.i === -1 && c.d !== -CELLS.run) {
+    c.d = f && CELLS.dead(f) ? CELLS.run : -CELLS.run;
+  }
+}
+
 export function term_cell(t: HTerm, k: Name = "_"): HTerm {
   if (t.$ === "Var" && t.i < 0) {
+    CELLS.log?.push(t);
     return t;
   }
-  return Var(k, -1, t.s, t);
+  const c: HTerm = Var(k, -1, t.s, t);
+  CELLS.log?.push(c);
+  return c;
 }
 
 export function term_force<X>(t: TermOf<X>): TermOf<X> {
@@ -756,9 +777,11 @@ export function term_higher(tm: LTerm, env: Env = null): HTerm {
     }
     case "Lam": {
       const b = tm;
-      return Lam(b.k, b.i, (x: HTerm) => {
+      const l: any = Lam(b.k, b.i, (x: HTerm) => {
         return term_higher(b.f, list_set(env, b.i, x));
       }, b.s, b.q);
+      CELLS.log && (l[LOW] = b);
+      return l;
     }
     case "Typ": {
       return Typ(term_higher(tm.g, env), tm.s);
@@ -2902,7 +2925,11 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
   const frs: Frame[] = [];
   let tm: HTerm = term;
   let lhs: { t: () => HTerm; n: number } | null = null;
+  let arm = -1; // the fields an arm's lambdas take before what it passes on
   main: while (true) {
+    if (arm >= 0 && tm.$ !== "Lam" && tm.$ !== "Ann") {
+      arm = -1;
+    }
     focus: switch (tm.$) {
       case "Var": {
         if (tm.v === undefined) {
@@ -2927,7 +2954,9 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
       }
       case "Let": {
         const l = tm;
-        tm = l.f(l.v.map((v, j) => term_cell(v, l.k[j])));
+        const xs = l.v.map((v, j) => term_cell(v, l.k[j]));
+        CELLS.log && xs.forEach((x) => cell_take(x, null));
+        tm = l.f(xs);
         continue main;
       }
       case "App": {
@@ -2947,6 +2976,10 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
             const pt: () => HTerm = lhs.t;
             const pn: number = lhs.n;
             lhs = { t: () => term_apply(pt(), fr.x, fr.s), n: pn - 1 };
+          }
+          if (CELLS.log) {
+            cell_take(fr.x, arm === 0 ? null : tm);
+            arm -= arm > 0 ? 1 : 0;
           }
           tm = tm.f(fr.x);
           continue main;
@@ -3075,6 +3108,7 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
                       for (let j = ctr.x.length - 1; j >= 0; j--) {
                         frs.push({ $: "APP", x: term_cell(ctr.x[j]) });
                       }
+                      arm = CELLS.log ? ctr.x.length : -1;
                       tm = t.h;
                       continue main;
                     } else {
@@ -3088,6 +3122,7 @@ export function term_wnf(book: Book, term: HTerm): HTerm {
                   default: {
                     lhs = fr.lhs;
                     frs.push({ $: "APP", x: ctr });
+                    arm = CELLS.log ? 1 : -1;
                     tm = t;
                     continue main;
                   }
